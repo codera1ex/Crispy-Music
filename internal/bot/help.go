@@ -1,17 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
+	"html"
 	"strings"
 
 	td "github.com/AshokShau/gotdbot"
@@ -146,14 +145,17 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	helpCategories := getHelpCategories()
 
 	if strings.Contains(data, "help_all") {
-		_ = cb.Answer(c, "Opening help menu...", nil)
+		_ = cb.Answer(c, "Commands", nil)
+		botName := html.EscapeString(c.Me().FirstName)
+		if botName == "" {
+			botName = "Crispy Music"
+		}
 		response := fmt.Sprintf(
-			"<h3>Welcome, %s!</h3>\n"+
-				"<p><b>%s</b> is a fast, reliable, and feature-rich Web Player music bot for Telegram.</p>\n\n"+
-				"<p><b>Supported platforms:</b> YouTube, Spotify, Apple Music, SoundCloud, Deezer, Twitch, and many more.</p>\n\n"+
-				"<p>Select a category below to browse the available commands.</p>",
-			user.FirstName,
-			c.Me().FirstName,
+			"<h3>◈ %s · Command Guide</h3>\n"+
+				"<p>Welcome, <b>%s</b>. Pick a category below to view available commands and permissions.</p>\n"+
+				"<p><b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>Apple Music</code> · <code>SoundCloud</code> · <code>Telegram Audio</code></p>",
+			botName,
+			html.EscapeString(user.FirstName),
 		)
 
 		richMessage := &td.InputRichMessage{
@@ -166,17 +168,21 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if strings.Contains(data, "help_back") {
-		_ = cb.Answer(c, "Returning to main menu...", nil)
+		_ = cb.Answer(c, "Home", nil)
+		botName := html.EscapeString(c.Me().FirstName)
+		if botName == "" {
+			botName = "Crispy Music"
+		}
 
 		response := fmt.Sprintf(
 			"<img src=\"%s\"/>\n"+
-				"<h3>Welcome, %s!</h3>\n"+
-				"<p><b>%s</b> lets you stream high-quality synchronized music via Telegram Web Player.</p>\n\n"+
-				"<p><b>Supported platforms:</b> YouTube, Spotify, Apple Music, SoundCloud, Deezer, Twitch, and many more.</p>\n\n"+
-				"<p>Use the buttons below to add the bot to your group or explore the available commands.</p>",
-			config.StartImg,
-			user.FirstName,
-			c.Me().FirstName,
+				"<h3>Welcome, %s</h3>\n"+
+				"<p><b>%s</b> delivers ultra-synchronized Web Player rooms and live voice chat right inside Telegram.</p>\n"+
+				"<p><b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>Apple Music</code> · <code>SoundCloud</code> · <code>Deezer</code></p>\n"+
+				"<p>Add the bot to a group, send <code>/play</code>, and open the Mini App room.</p>",
+			html.EscapeString(config.StartImg),
+			html.EscapeString(user.FirstName),
+			botName,
 		)
 
 		richMessage := &td.InputRichMessage{

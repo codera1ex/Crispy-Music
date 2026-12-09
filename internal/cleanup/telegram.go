@@ -1,9 +1,9 @@
 package cleanup
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"strconv"
 	"sync"
@@ -22,13 +22,13 @@ func Start(c *td.Client) (*Scheduler, func()) {
 	s := New(func(chatID int64, ids []int64) error {
 		return c.DeleteMessages(chatID, ids, &td.DeleteMessagesOpts{Revoke: true})
 	}, func(chatID int64) bool {
-		settings, err := db.Instance.GetCleanSettings(chatID)
+		settings, err := store.Instance.GetCleanSettings(chatID)
 		// A storage outage must not throw away pending jobs.
 		return err != nil || settings.AutoDelete
 	})
 
 	events := make(chan sent, 8192)
-	groupTypes := cache.NewCache[bool](10 * time.Minute)
+	groupTypes := room.NewCache[bool](10 * time.Minute)
 	enqueue := func(m *td.Message, oldID int64) {
 		event, valid := sentEvent(m, oldID)
 		if !valid {
@@ -67,7 +67,7 @@ func Start(c *td.Client) (*Scheduler, func()) {
 			return td.ContinueGroups
 		}
 
-		cache.UpdateAdminCache(u.ChatId, u.NewChatMember)
+		room.UpdateAdminCache(u.ChatId, u.NewChatMember)
 		if u.NewChatMember == nil || u.ChatId >= 0 {
 			return td.ContinueGroups
 		}
@@ -86,7 +86,7 @@ func Start(c *td.Client) (*Scheduler, func()) {
 			case <-ctx.Done():
 				return
 			case event := <-events:
-				settings, err := db.Instance.GetCleanSettings(event.chatID)
+				settings, err := store.Instance.GetCleanSettings(event.chatID)
 				if err != nil {
 					c.Logger.Warn("auto-delete settings lookup failed", "chat_id", event.chatID)
 					continue

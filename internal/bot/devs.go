@@ -1,18 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
 	"html"
 	"strings"
@@ -25,7 +23,7 @@ func activeVcHandler(c *td.Client, m *td.Message) error {
 		return td.EndGroups
 	}
 
-	activeChats := cache.ChatCache.GetActiveChats()
+	activeChats := room.ChatCache.GetActiveChats()
 	var sb strings.Builder
 	sb.WriteString("<h3>🎵 Active Voice Chats</h3>")
 
@@ -45,14 +43,14 @@ func activeVcHandler(c *td.Client, m *td.Message) error {
 		sb.WriteString("</tr>")
 
 		for i, chatID := range activeChats {
-			queueLength := cache.ChatCache.GetQueueLength(chatID)
-			currentSong := cache.ChatCache.GetPlayingTrack(chatID)
+			queueLength := room.ChatCache.GetQueueLength(chatID)
+			currentSong := room.ChatCache.GetPlayingTrack(chatID)
 			var trackLink string
 			if currentSong != nil {
 				trackName := html.EscapeString(currentSong.Name)
 				trackURL := html.EscapeString(currentSong.URL)
 				if trackURL == "" {
-					trackURL = "https://t.me/FallenProjects"
+					trackURL = config.SupportChannel
 				}
 				durStr := utils.SecToMin(currentSong.Duration)
 				trackLink = fmt.Sprintf("<a href='%s'>%s</a> (%s)", trackURL, trackName, durStr)
@@ -89,7 +87,7 @@ func loggerHandler(c *td.Client, m *td.Message) error {
 		return td.EndGroups
 	}
 
-	loggerStatus := db.Instance.GetLoggerStatus()
+	loggerStatus := store.Instance.GetLoggerStatus()
 	args := strings.ToLower(Args(m))
 	if len(args) == 0 {
 		_, _ = m.ReplyText(c, fmt.Sprintf("Usage: /logger [enable|disable|on|off]\nCurrent status: %t", loggerStatus), nil)
@@ -98,10 +96,10 @@ func loggerHandler(c *td.Client, m *td.Message) error {
 
 	switch args {
 	case "enable", "on":
-		_ = db.Instance.SetLoggerStatus(true)
+		_ = store.Instance.SetLoggerStatus(true)
 		_, _ = m.ReplyText(c, "Logger Enabled", nil)
 	case "disable", "off":
-		_ = db.Instance.SetLoggerStatus(false)
+		_ = store.Instance.SetLoggerStatus(false)
 		_, _ = m.ReplyText(c, "Logger disabled", nil)
 	default:
 		_, _ = m.ReplyText(c, "Invalid argument. Use 'enable', 'disable', 'on', or 'off'.", nil)

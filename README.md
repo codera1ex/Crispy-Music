@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1>🎵 Telegram Web Player</h1>
+<h1>🎵 Crispy Music</h1>
 
 <p>
   <b>A modern, high-performance Telegram web music player with real-time synchronized playback, built-in WebRTC Voice Chat, live room chat, personal playlists, and smart recommendations.</b>
@@ -13,21 +13,21 @@
   <a href="https://www.docker.com/">
     <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
   </a>
-  <a href="https://github.com/AshokShau/telegram-web-player/blob/master/LICENSE">
+  <a href="https://github.com/codera1ex/crispy-music/blob/master/LICENSE">
     <img src="https://img.shields.io/badge/License-GPL%20v3-4bc51d?style=for-the-badge" alt="License">
   </a>
-  <a href="https://github.com/AshokShau/telegram-web-player/stargazers">
-    <img src="https://img.shields.io/github/stars/AshokShau/telegram-web-player?style=for-the-badge&color=ffd700&logo=github" alt="Stars">
+  <a href="https://github.com/codera1ex/crispy-music/stargazers">
+    <img src="https://img.shields.io/github/stars/codera1ex/crispy-music?style=for-the-badge&color=ffd700&logo=github" alt="Stars">
   </a>
-  <a href="https://github.com/AshokShau/telegram-web-player/network/members">
-    <img src="https://img.shields.io/github/forks/AshokShau/telegram-web-player?style=for-the-badge&color=blue&logo=github" alt="Forks">
+  <a href="https://github.com/codera1ex/crispy-music/network/members">
+    <img src="https://img.shields.io/github/forks/codera1ex/crispy-music?style=for-the-badge&color=blue&logo=github" alt="Forks">
   </a>
 </p>
 
 ---
 
 <p align="center">
-  <img src=".github/images/dark.png" width="100%" alt="SyncTune desktop room" />
+  <img src=".github/images/dark.png" width="100%" alt="Crispy Music desktop room" />
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@
 
 
 <p align="center">
-  Telegram Web Player delivers low-latency, ultra-synchronized web playback and voice communication for chat rooms.<br>
+  Crispy Music delivers low-latency, ultra-synchronized web playback and voice communication for Telegram chat rooms.<br>
   Engineered with <b>Go</b>, <code>gotdbot</code> (TDLib), <b>Pion WebRTC SFU</b>, WebSockets, MongoDB, and a responsive music application.
 </p>
 
@@ -59,8 +59,7 @@
 - **Responsive workspaces**: Desktop sidebar and queue rail; tablet queue workspace; mobile bottom navigation and
   compact player. Search, Library, Queue, and Profile are application workspaces.
 
-- **Unified UI**: Shared styles, grouped settings, and responsive controls across the player and public pages. Dark
-  Neumorphic is the default, with an optional Light theme using the same components and blue controls. Settings →
+- **Unified UI**: Shared styles, grouped settings, and responsive controls across the player and public pages. Dark-matte glassmorphism (`#09090b`) with Electric Violet (`#8b5cf6`) accents is the default, with an optional Light theme using the same components and controls. Settings →
   Appearance offers Dark/Light selection and fullscreen controls. Theme choice syncs across Telegram devices through
   CloudStorage where available; volume and audio preferences remain local. Mobile Telegram clients request fullscreen on
   launch where supported; browsers retain manual control.
@@ -195,7 +194,7 @@ cp sample.env .env
 | `API_URL`             |    No    | `https://api.onegrab.fun`     | Downloader API endpoint URL.                                                                |
 | `API_KEY`             |    No    | -                             | Optional API Key for downloader API.                                                        |
 | `DL_BOT_TOKEN`        |    No    | -                             | Optional secondary downloader bot token for Telegram file fetching.                         |
-| `DB_NAME`             |    No    | `Anon`                        | Database name inside MongoDB.                                                               |
+| `DB_NAME`             |    No    | `crispy_music`                | Database name inside MongoDB.                                                               |
 | `LOGGER_ID`           |    No    | `0`                           | Telegram chat/channel ID where bot startup logs and errors are sent.                        |
 | `DEFAULT_SERVICE`     |    No    | `youtube`                     | Default search engine for track queries (`youtube` or `spotify`).                           |
 | `SONG_DURATION_LIMIT` |    No    | `3600`                        | Maximum track duration allowed in seconds (default: 1 hour).                                |
@@ -203,9 +202,9 @@ cp sample.env .env
 | `DOWNLOADS_DIR`       |    No    | `downloads`                   | Local temporary directory for media downloads.                                              |
 | `PROXY`               |    No    | -                             | Optional HTTP/SOCKS proxy URL for external media downloads.                                 |
 | `COOKIES_URL`         |    No    | -                             | Comma-separated HTTP URLs pointing to raw YouTube `cookies.txt` files.                      |
-| `SUPPORT_GROUP`       |    No    | `https://t.me/FallenSupport`  | Support group URL shown in help menus.                                                      |
+| `SUPPORT_GROUP`       |    No    | `https://t.me/pplitsme`       | Support group URL shown in help menus.                                                      |
 | `PRIVACY_POLICY_URL`  |    No    | -                             | Public HTTPS policy URL, e.g. `https://music.yourdomain.com/privacy`, linked by `/privacy`. |
-| `SUPPORT_CHANNEL`     |    No    | `https://t.me/FallenProjects` | Updates channel URL shown in help menus.                                                    |
+| `SUPPORT_CHANNEL`     |    No    | `https://t.me/pplitsme`       | Updates channel URL shown in help menus.                                                    |
 | `START_IMG`           |    No    | (default URL)                 | Direct image URL displayed in `/start` command response.                                    |
 | `DEVS`                |    No    | -                             | Space or comma separated list of additional developer user IDs.                             |
 
@@ -231,12 +230,12 @@ firewall ports or configuring SSL manually.
    ```env
    TUNNEL_TOKEN=eyJh...
    ```
-3. Route your hostname (e.g. `music.yourdomain.com`) to HTTP service `tg-web:6060` (or `localhost:6060`).
+3. Route your hostname (e.g. `music.yourdomain.com`) to HTTP service `crispy-music:6060` (or `localhost:6060`).
 4. Update your `docker-compose.yml` to include the Cloudflare Tunnel service:
 
 ```yaml
 services:
-  tg-web:
+  crispy-music:
     build: .
     env_file: .env
     ports:
@@ -255,14 +254,14 @@ services:
 
 #### Optional: cache room audio with a Cloudflare Worker
 
-Deploy the current Go app first. The Worker checks each listener's room session before serving shared cached audio. This reduces repeated downloads from your VPS when many people play the same track. It requires a proxied hostname; the example below uses `sync.onegrab.fun`. Replace the hostname and zone with your own. Use Node.js 22.12 or newer; the example commands assume `nvm` is installed.
+Deploy the current Go app first. The Worker checks each listener's room session before serving shared cached audio. This reduces repeated downloads from your VPS when many people play the same track. It requires a proxied hostname; replace the example hostname and zone in `wrangler.example.jsonc` with your own. Use Node.js 22.12 or newer; the example commands assume `nvm` is installed.
 
 ```bash
 cd cloudflare
 nvm install 24 && nvm use 24
 ```
 
-Edit `wrangler.example.jsonc`: change `sync.onegrab.fun` and `onegrab.fun` to your proxied hostname and Cloudflare zone.
+Edit `wrangler.example.jsonc` with your proxied hostname and Cloudflare zone.
 
 ```bash
 npx wrangler@latest login
@@ -346,7 +345,7 @@ BotFather:
 Creating a new web app for @YourMusicBot.
 Please enter a title for the web app.
 
-SyncTune Player
+Crispy Music Player
 
 BotFather:
 Please enter a short description of the web app.
@@ -409,8 +408,8 @@ sudo systemctl enable --now docker
 #### 2. Clone Repository & Configure Environment
 
 ```bash
-git clone https://github.com/AshokShau/telegram-web-player.git
-cd telegram-web-player
+git clone https://github.com/codera1ex/crispy-music.git
+cd crispy-music
 cp sample.env .env
 nano .env
 ```
@@ -429,8 +428,8 @@ docker compose up -d --build
 Or using standard Docker CLI:
 
 ```bash
-docker build -t tgweb .
-docker run -d --name tgweb --env-file .env -p 6060:6060 --restart unless-stopped tgweb
+docker build -t crispy-music .
+docker run -d --name crispy-music --env-file .env -p 6060:6060 --restart unless-stopped crispy-music
 ```
 
 #### 4. Container Management
@@ -490,8 +489,8 @@ source ~/.bashrc
 #### 2. Clone Repository & Prepare Configuration
 
 ```bash
-git clone https://github.com/AshokShau/telegram-web-player.git
-cd telegram-web-player
+git clone https://github.com/codera1ex/crispy-music.git
+cd crispy-music
 cp sample.env .env
 nano .env
 ```
@@ -505,7 +504,7 @@ Fill in your configuration settings in `.env`.
 go generate
 
 # Build binary
-go build -o tgweb main.go
+go build -o crispy-music main.go
 ```
 
 #### 4. Run the Bot
@@ -513,7 +512,7 @@ go build -o tgweb main.go
 Test run directly in terminal:
 
 ```bash
-./tgweb
+./crispy-music
 ```
 
 #### 5. Background Execution
@@ -524,27 +523,27 @@ To keep the bot running after disconnecting from SSH, use `tmux` or `screen`.
 
 ```bash
 # Start new session
-tmux new -s tgweb
+tmux new -s crispy-music
 
 # Run bot
-./tgweb
+./crispy-music
 ```
 
 Detach with `Ctrl + B`, then press `D`.
-Reattach later: `tmux attach -t tgweb`
+Reattach later: `tmux attach -t crispy-music`
 
 ##### Option B: Using `screen`
 
 ```bash
 # Start new screen session
-screen -S tgweb
+screen -S crispy-music
 
 # Run bot
-./tgweb
+./crispy-music
 ```
 
 Detach with `Ctrl + A`, then press `D`.
-Reattach later: `screen -r tgweb`
+Reattach later: `screen -r crispy-music`
 
 </details>
 
@@ -632,7 +631,7 @@ When new updates are released, update your deployment using the steps below:
 ### Docker Deployment Update
 
 ```bash
-cd telegram-web-player
+cd crispy-music
 git pull origin master
 docker compose down
 docker compose up -d --build
@@ -641,7 +640,7 @@ docker compose up -d --build
 ### Linux Deployment Update
 
 ```bash
-cd telegram-web-player
+cd crispy-music
 # Stop running instance (e.g. exit tmux/screen session)
 
 # Pull latest commits
@@ -652,7 +651,7 @@ go mod download
 go generate
 
 # Recompile binary
-go build -o tgweb main.go
+go build -o crispy-music main.go
 
 # Restart process inside tmux or screen
 ```
@@ -716,23 +715,11 @@ details.
 
 ## 💬 Support & Updates
 
-- **Support Group**: [Telegram Support](https://t.me/FallenSupport)
-- **Updates Channel**: [Telegram Channel](https://t.me/FallenProjects)
-
----
-
-## ❤️ Donate
-
-If you find this project useful, consider supporting its development with a donation:
-
-- **GRAM (TON) / USDT-GRAM:** `UQD8rsWDh3VD9pXVNuEbM_rIAKzV07xDhx-gzdDe0tTWGXan`
-- **USDT (TRC20):** `TJWZqPK5haSE8ZdSQeWBPR5uxPSUnS8Hcq`
-- **Telegram Wallet:** [@Ashokshau](https://t.me/Ashokshau)
-
-Thank you for supporting the project!
+- **Support Group**: [Telegram Support](https://t.me/pplitsme)
+- **Updates Channel**: [Telegram Channel](https://t.me/pplitsme)
 
 ---
 
 <p align="center">
-  Made with 🖤 by <a href="https://github.com/ashokshau">Ashok Shau</a>
+  Crispy Music · <a href="https://github.com/codera1ex/crispy-music">GitHub</a>
 </p>

@@ -1,10 +1,10 @@
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/utils"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"strconv"
 	"sync"
 	"time"
@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	profileTracksCache = cache.NewCache[[]utils.GetUrlTrack](30 * time.Minute)
+	profileTracksCache = room.NewCache[[]utils.GetUrlTrack](30 * time.Minute)
 	profileTracksMu    sync.Mutex
 	profileRetryAt     time.Time
 )
@@ -69,7 +69,7 @@ func getProfileTracks(c *td.Client, userID int64) []utils.GetUrlTrack {
 				Duration: audio.Duration,
 				Channel:  audio.Performer,
 				Platform: utils.Telegram,
-				Thumbnail: webapp.TelegramThumbnail(
+				Thumbnail: web.TelegramThumbnail(
 					audio.AlbumCoverThumbnail,
 					audio.AlbumCoverMinithumbnail,
 				),

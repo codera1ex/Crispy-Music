@@ -1,17 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
+	"html"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,20 +26,20 @@ func removeHandler(c *td.Client, m *td.Message) error {
 
 	chatID := m.ChatId
 
-	if !cache.ChatCache.IsActive(chatID) {
-		_, _ = m.ReplyText(c, "The bot is not streaming.", nil)
+	if !room.ChatCache.IsActive(chatID) {
+		_, _ = m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return nil
 	}
 
-	queue := cache.ChatCache.GetQueue(chatID)
+	queue := room.ChatCache.GetQueue(chatID)
 	if len(queue) == 0 {
-		_, _ = m.ReplyText(c, "The queue is currently empty.", nil)
+		_, _ = m.ReplyText(c, "▸ <b>Queue Empty</b> · There are no tracks to remove.", replyOpts)
 		return nil
 	}
 
 	args := Args(m)
 	if args == "" {
-		_, _ = m.ReplyText(c, "<b>Usage:</b> <code>/remove [track number or range]</code>\n\nExamples:\n- <code>/remove 1</code> (removes track #1)\n- <code>/remove 1-5</code> (removes tracks 1 to 5)\n- <code>/remove 1,3,5</code> (removes tracks 1, 3, and 5)", replyOpts)
+		_, _ = m.ReplyText(c, "▸ <b>Remove from Queue</b>\n────────────────────\n<b>Usage:</b> <code>/remove &lt;index or range&gt;</code>\n• <code>/remove 1</code> · Single track\n• <code>/remove 1-5</code> · Range\n• <code>/remove 1,3,5</code> · List", replyOpts)
 		return nil
 	}
 
@@ -100,16 +99,16 @@ func removeHandler(c *td.Client, m *td.Message) error {
 	})
 
 	for _, t := range sortedTracks {
-		cache.ChatCache.RemoveTrack(chatID, t)
+		room.ChatCache.RemoveTrack(chatID, t)
 	}
 
-	webapp.HubInstance.BroadcastRoomState(c, chatID)
+	web.HubInstance.BroadcastRoomState(c, chatID)
 
 	var err error
 	if len(sortedTracks) == 1 {
-		_, err = m.ReplyText(c, fmt.Sprintf("Track #%d has been removed by %s.", sortedTracks[0], firstName(c, m)), replyOpts)
+		_, err = m.ReplyText(c, fmt.Sprintf("🗑 <b>Removed Track</b> · <code>#%d</code>\n👤 <b>By</b> · %s", sortedTracks[0], html.EscapeString(firstName(c, m))), replyOpts)
 	} else {
-		_, err = m.ReplyText(c, fmt.Sprintf("%d tracks have been removed by %s.", len(sortedTracks), firstName(c, m)), replyOpts)
+		_, err = m.ReplyText(c, fmt.Sprintf("🗑 <b>Removed Tracks</b> · <code>%d</code> items\n👤 <b>By</b> · %s", len(sortedTracks), html.EscapeString(firstName(c, m))), replyOpts)
 	}
 
 	return err

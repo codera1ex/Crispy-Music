@@ -1,21 +1,19 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package main
 
 import (
-	"ashokshau/tg-web/internal/bot"
-	"ashokshau/tg-web/internal/cleanup"
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/disk"
-	"ashokshau/tg-web/internal/downloader"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/bot"
+	"github.com/codera1ex/crispy-music/internal/cleanup"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"context"
 	"os"
 	"path/filepath"
@@ -38,7 +36,7 @@ func main() {
 	defer stopDisk()
 	disk.Start(diskContext, downloadsDir)
 
-	if err := db.InitDatabase(); err != nil {
+	if err := store.InitDatabase(); err != nil {
 		panic("failed to connect database: " + err.Error())
 	}
 
@@ -88,9 +86,9 @@ func main() {
 		dlClient, err := manager.RegisterClient(config.ApiId, config.ApiHash, config.DlBotToken, dlClientConfig)
 		if err != nil {
 			client.Logger.Warnf("failed to register dl client: %s", err.Error())
-			downloader.DlBot = client
+			stream.DlBot = client
 		} else {
-			downloader.DlBot = dlClient
+			stream.DlBot = dlClient
 			dlClient.Logger.Infof("dl client registered")
 		}
 	}
@@ -98,10 +96,10 @@ func main() {
 	cleanupScheduler, stopCleanup := cleanup.Start(client)
 	bot.LoadModules(client, cleanupScheduler.CancelChat)
 	_, _ = client.SendMessage(config.LoggerId, "The bot has started!", nil)
-	webapp.RegisterRoutes(client, cleanupScheduler.CancelChat)
+	web.RegisterRoutes(client, cleanupScheduler.CancelChat)
 
 	manager.Idle()
 	stopCleanup()
-	_ = db.Instance.Close()
+	_ = store.Instance.Close()
 	client.Logger.Info("The bot is shutting down...")
 }

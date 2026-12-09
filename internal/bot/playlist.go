@@ -1,16 +1,14 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/downloader"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/stream"
 	"fmt"
 	"html"
 	"strconv"
@@ -30,7 +28,7 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	userPlaylists, err := db.Instance.GetUserPlaylists(userID)
+	userPlaylists, err := store.Instance.GetUserPlaylists(userID)
 	if err != nil {
 		_, err = m.ReplyText(c, "Unable to fetch your playlists. Please try again later.", nil)
 		return err
@@ -45,7 +43,7 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		args = string([]rune(args)[:40])
 	}
 
-	playlistID, err := db.Instance.CreatePlaylist(args, userID)
+	playlistID, err := store.Instance.CreatePlaylist(args, userID)
 	if err != nil {
 		_, err = m.ReplyText(c, "Failed to create playlist: Please try again later.", nil)
 		return err
@@ -54,9 +52,9 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 	_, err = m.ReplyText(
 		c,
 		fmt.Sprintf(
-			"Playlist <b>%s</b> has been created successfully.\nID: <code>%s</code>",
-			args,
-			playlistID,
+			"✓ <b>Playlist Created</b>\n────────────────────\n🎵 <b>Name</b> · %s\n🆔 <b>ID</b> · <code>%s</code>",
+			html.EscapeString(args),
+			html.EscapeString(playlistID),
 		),
 		replyOpts,
 	)
@@ -82,7 +80,7 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	playlist, err := db.Instance.GetPlaylist(args)
+	playlist, err := store.Instance.GetPlaylist(args)
 	if err != nil {
 		_, err := m.ReplyText(
 			c,
@@ -101,7 +99,7 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	err = db.Instance.DeletePlaylist(args, userID)
+	err = store.Instance.DeletePlaylist(args, userID)
 	if err != nil {
 		_, err := m.ReplyText(
 			c,
@@ -113,8 +111,8 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 
 	_, err = m.ReplyText(
 		c,
-		fmt.Sprintf("Playlist <b>%s</b> has been deleted successfully.", playlist.Name),
-		&td.SendMessageOpts{ParseMode: "HTML"},
+		fmt.Sprintf("🗑 <b>Playlist Deleted</b> · %s", html.EscapeString(playlist.Name)),
+		replyOpts,
 	)
 
 	return err
@@ -137,7 +135,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 	playlistID := args[0]
 	songURL := args[1]
 
-	playlist, err := db.Instance.GetPlaylist(playlistID)
+	playlist, err := store.Instance.GetPlaylist(playlistID)
 	if err != nil {
 		_, err := m.ReplyText(
 			c,
@@ -156,7 +154,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	wrapper := downloader.NewDlWrapper(songURL)
+	wrapper := stream.NewDlWrapper(songURL)
 	if !wrapper.IsValid() {
 		_, err := m.ReplyText(
 			c,
@@ -185,7 +183,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	song := db.Song{
+	song := store.Song{
 		URL:      trackInfo.Results[0].Url,
 		Name:     trackInfo.Results[0].Title,
 		TrackID:  trackInfo.Results[0].Id,
@@ -193,7 +191,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		Platform: trackInfo.Results[0].Platform,
 	}
 
-	err = db.Instance.AddSongToPlaylist(playlistID, song, userID)
+	err = store.Instance.AddSongToPlaylist(playlistID, song, userID)
 	if err != nil {
 		_, err := m.ReplyText(
 			c,
@@ -206,9 +204,9 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 	_, err = m.ReplyText(
 		c,
 		fmt.Sprintf(
-			"Track <b>%s</b> has been added to playlist <b>%s</b>.",
-			song.Name,
-			playlist.Name,
+			"✓ <b>Track Saved</b>\n────────────────────\n🎵 <b>Track</b> · %s\n📁 <b>Playlist</b> · %s",
+			html.EscapeString(song.Name),
+			html.EscapeString(playlist.Name),
 		),
 		replyOpts,
 	)
@@ -234,7 +232,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 	playlistID := args[0]
 	songIdentifier := args[1]
 
-	playlist, err := db.Instance.GetPlaylist(playlistID)
+	playlist, err := store.Instance.GetPlaylist(playlistID)
 	if err != nil {
 		_, err = m.ReplyText(c, "Playlist not found.", nil)
 		return err
@@ -268,7 +266,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	err = db.Instance.RemoveSongFromPlaylist(playlistID, trackID, userID)
+	err = store.Instance.RemoveSongFromPlaylist(playlistID, trackID, userID)
 	if err != nil {
 		_, err = m.ReplyText(c, "Error removing song: Please try again later.", nil)
 		return err
@@ -291,7 +289,7 @@ func playlistInfoHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	playlist, err := db.Instance.GetPlaylist(args)
+	playlist, err := store.Instance.GetPlaylist(args)
 	if err != nil {
 		_, err = m.ReplyText(c, "Playlist not found.", nil)
 		return err
@@ -308,9 +306,9 @@ func playlistInfoHandler(c *td.Client, m *td.Message) error {
 	}
 
 	text := fmt.Sprintf(
-		"<b>Playlist Info</b>\n\n<b>Name:</b> %s\n<b>Owner:</b> %s\n<b>Songs:</b> %d\n\n%s",
-		playlist.Name,
-		ownerName,
+		"▸ <b>Playlist · %s</b>\n────────────────────\n👤 <b>Owner</b> · %s\n📦 <b>Tracks</b> · <code>%d</code>\n\n%s",
+		html.EscapeString(playlist.Name),
+		html.EscapeString(ownerName),
 		len(playlist.Songs),
 		strings.Join(songs, "\n"),
 	)
@@ -360,7 +358,7 @@ func myPlaylistsHandler(c *td.Client, m *td.Message) error {
 
 	userID := m.SenderID()
 
-	playlists, err := db.Instance.GetUserPlaylists(userID)
+	playlists, err := store.Instance.GetUserPlaylists(userID)
 	if err != nil {
 		_, err := m.ReplyText(c, "Error fetching playlists: Please try again later.", nil)
 		return err
@@ -375,14 +373,14 @@ func myPlaylistsHandler(c *td.Client, m *td.Message) error {
 	for _, playlist := range playlists {
 		playlistInfo = append(
 			playlistInfo,
-			fmt.Sprintf("- %s (<code>%s</code>)", playlist.Name, playlist.ID),
+			fmt.Sprintf("• %s · <code>%s</code>", html.EscapeString(playlist.Name), html.EscapeString(playlist.ID)),
 		)
 	}
 
 	_, err = m.ReplyText(
 		c,
-		fmt.Sprintf("<b>My Playlists</b>\n\n%s", strings.Join(playlistInfo, "\n")),
-		&td.SendMessageOpts{ParseMode: "HTML"},
+		fmt.Sprintf("▸ <b>Your Playlists</b> · <code>%d</code>\n────────────────────\n%s", len(playlists), strings.Join(playlistInfo, "\n")),
+		replyOpts,
 	)
 
 	return err

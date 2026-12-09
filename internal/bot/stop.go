@@ -1,16 +1,15 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
+	"html"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -23,7 +22,11 @@ func stopHandler(c *td.Client, m *td.Message) error {
 
 	chatID := m.ChatId
 
-	webapp.StopPlayback(c, chatID)
-	_, _ = m.ReplyText(c, fmt.Sprintf("<b>Stream ended by</b> %s", firstName(c, m)), replyOpts)
+	web.StopPlayback(c, chatID)
+	_, _ = m.ReplyText(
+		c,
+		fmt.Sprintf("⏹ <b>Session Ended</b> · <code>STOPPED</code>\n────────────────────\n👤 <b>Stopped by</b> · %s", html.EscapeString(firstName(c, m))),
+		replyOpts,
+	)
 	return nil
 }

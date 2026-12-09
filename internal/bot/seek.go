@@ -1,18 +1,17 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/utils"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
+	"html"
 	"strconv"
 
 	td "github.com/AshokShau/gotdbot"
@@ -25,52 +24,56 @@ func seekHandler(c *td.Client, m *td.Message) error {
 	}
 	chatID := m.ChatId
 
-	if !cache.ChatCache.IsActive(chatID) {
-		_, err := m.ReplyText(c, "The bot is not streaming.", nil)
+	if !room.ChatCache.IsActive(chatID) {
+		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return err
 	}
 
-	playingSong := cache.ChatCache.GetPlayingTrack(chatID)
+	playingSong := room.ChatCache.GetPlayingTrack(chatID)
 	if playingSong == nil {
-		_, err := m.ReplyText(c, "The bot is not streaming.", nil)
+		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return err
 	}
 
 	args := Args(m)
 	if args == "" {
-		_, _ = m.ReplyText(c, "<b>Usage:</b> /seek duration\n<b>Example:</b> <code>/seek 15</code>", replyOpts)
+		_, _ = m.ReplyText(c, "▸ <b>Seek</b>\n────────────────────\n<b>Usage:</b> <code>/seek &lt;seconds&gt;</code>\n<b>Example:</b> <code>/seek 15</code>", replyOpts)
 		return nil
 	}
 
 	seekTime, err := strconv.Atoi(args)
 	if err != nil {
-		_, _ = m.ReplyText(c, "Invalid seek time provided. Please use a valid number of seconds.", nil)
+		_, _ = m.ReplyText(c, "✕ <b>Invalid Offset</b> · Enter a valid number of seconds.", replyOpts)
 		return nil
 	}
 
 	if seekTime < 10 {
-		_, _ = m.ReplyText(c, "Minimum seek time is 10 seconds.", nil)
+		_, _ = m.ReplyText(c, "⚠ Minimum seek step is <code>10s</code>.", replyOpts)
 		return nil
 	}
 
-	currDurInt, err := webapp.Manager.PlayedTime(c, chatID)
+	currDurInt, err := web.Manager.PlayedTime(c, chatID)
 	if err != nil {
-		_, _ = m.ReplyText(c, "Failed to fetch the duration of the ongoing stream.", nil)
+		_, _ = m.ReplyText(c, "⚠ Unable to read current playback timestamp.", replyOpts)
 		return nil
 	}
 
 	currDur := float64(currDurInt)
 	toSeek := int32(currDur) + int32(seekTime)
 	if toSeek >= playingSong.Duration {
-		_, _ = m.ReplyText(c, fmt.Sprintf("You cannot seek beyond the track duration. Maximum allowed is %s.", utils.SecToMin(playingSong.Duration)), nil)
+		_, _ = m.ReplyText(c, fmt.Sprintf("⚠ Cannot seek past track end (<code>%s</code>).", utils.SecToMin(playingSong.Duration)), replyOpts)
 		return nil
 	}
 
-	if _, err = webapp.Manager.SeekRoom(c, chatID, float64(toSeek)); err != nil {
-		_, _ = m.ReplyText(c, "An error occurred while seeking the track: Please try again later.", replyOpts)
+	if _, err = web.Manager.SeekRoom(c, chatID, float64(toSeek)); err != nil {
+		_, _ = m.ReplyText(c, "⚠ Unable to seek right now. Try again shortly.", replyOpts)
 		return nil
 	}
 
-	_, _ = m.ReplyText(c, fmt.Sprintf("<b>Stream skipped %s and started from %s seconds by</b> %s", utils.SecToMin(int32(seekTime)), utils.SecToMin(toSeek), firstName(c, m)), replyOpts)
+	_, _ = m.ReplyText(
+		c,
+		fmt.Sprintf("⏩ <b>Seeked</b> · <code>+%s</code> → <code>%s</code>\n👤 <b>By</b> · %s", utils.SecToMin(int32(seekTime)), utils.SecToMin(toSeek), html.EscapeString(firstName(c, m))),
+		replyOpts,
+	)
 	return nil
 }

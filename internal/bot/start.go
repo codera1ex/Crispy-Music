@@ -1,17 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
+	"html"
 	"runtime"
 	"time"
 
@@ -24,7 +23,7 @@ func pingHandler(c *td.Client, m *td.Message) error {
 
 	start := time.Now()
 
-	msg, err := m.ReplyText(c, "Pinging… please wait…", nil)
+	msg, err := m.ReplyText(c, "⏳ <b>Checking latency…</b>", replyOpts)
 	if err != nil {
 		return err
 	}
@@ -33,10 +32,11 @@ func pingHandler(c *td.Client, m *td.Message) error {
 	uptime := getFormattedDuration(time.Since(startTime))
 
 	response := fmt.Sprintf(
-		"<b>📊 System Performance Metrics</b>\n\n"+
-			"<b>Bot Latency:</b> <code>%d ms</code>\n"+
-			"<b>Uptime:</b> <code>%s</code>\n"+
-			"<b>Go Routines:</b> <code>%d</code>\n",
+		"◈ <b>Crispy Music · Diagnostics</b>\n"+
+			"────────────────────\n"+
+			"⚡ <b>Latency</b> · <code>%d ms</code>\n"+
+			"⏱ <b>Uptime</b> · <code>%s</code>\n"+
+			"⚙ <b>Goroutines</b> · <code>%d</code>",
 		latency, uptime, runtime.NumGoroutine(),
 	)
 
@@ -55,16 +55,19 @@ func startHandler(c *td.Client, m *td.Message) error {
 		} else {
 			c.Logger.Warnf("start widget unavailable, using rich message: %v", err)
 		}
+		botName := html.EscapeString(c.Me().FirstName)
+		if botName == "" {
+			botName = "Crispy Music"
+		}
 		response := fmt.Sprintf(
 			"<img src=\"%s\"/>\n"+
-				"<h3>Welcome, %s!</h3>\n"+
-				"<p><b>%s</b> lets you stream high-quality synchronized music via Telegram Web Player.</p>\n\n"+
-				"<p><b>Supported platforms:</b> YouTube, Spotify, Apple Music, SoundCloud, Deezer, Twitch, and many more.</p>\n\n"+
-				"<p>Use the buttons below to add the bot to your group or explore the available commands.</p>\n"+
-				"<p>Read /privacy for data use, shared-room visibility, and deletion requests.</p>",
-			config.StartImg,
-			firstName(c, m),
-			c.Me().FirstName,
+				"<h3>Welcome, %s</h3>\n"+
+				"<p><b>%s</b> delivers ultra-synchronized Web Player rooms and live voice chat right inside Telegram.</p>\n"+
+				"<p><b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>Apple Music</code> · <code>SoundCloud</code> · <code>Deezer</code></p>\n"+
+				"<p>Add the bot to a group, send <code>/play</code>, and open the Mini App room. Use <code>/privacy</code> for data details.</p>",
+			html.EscapeString(config.StartImg),
+			html.EscapeString(firstName(c, m)),
+			botName,
 		)
 
 		richMessage := &td.InputRichMessage{
@@ -83,15 +86,19 @@ func startHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 
 	uptime := getFormattedDuration(time.Since(startTime))
+	botName := html.EscapeString(c.Me().FirstName)
+	if botName == "" {
+		botName = "Crispy Music"
+	}
 	htmlText := fmt.Sprintf(
-		"<h3>%s is ready!</h3>\n"+
-			"<p><b>Uptime:</b> <code>%s</code></p>\n"+
-			"<p><i>A feature-rich Web Player music bot for your Telegram groups. Play your favorite tracks seamlessly.</i></p>\n\n"+
-			"<p><tg-button type=\"url\" url=\"%s\">Updates</tg-button> <tg-button type=\"url\" url=\"%s\">Group</tg-button></p>",
-		c.Me().FirstName,
+		"<h3>◈ %s · Online</h3>\n"+
+			"<p><b>Uptime:</b> <code>%s</code> · <b>Status:</b> <code>READY</code></p>\n"+
+			"<p>Use <code>/play &lt;song or link&gt;</code> to start a track, or <code>/player</code> to launch the Mini App room.</p>\n"+
+			"<p><tg-button type=\"url\" url=\"%s\">Updates</tg-button> <tg-button type=\"url\" url=\"%s\">Support</tg-button></p>",
+		botName,
 		uptime,
-		config.SupportChannel,
-		config.SupportGroup,
+		html.EscapeString(config.SupportChannel),
+		html.EscapeString(config.SupportGroup),
 	)
 
 	richMessage := &td.InputRichMessage{

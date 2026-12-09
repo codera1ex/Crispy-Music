@@ -1,20 +1,18 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/downloader"
-	"ashokshau/tg-web/internal/utils"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"html"
 	"strings"
@@ -48,7 +46,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 	if isReply {
 		rMsg, err = getRepliedMessage(c, m)
 		if err != nil {
-			_, err = m.ReplyText(c, "Invalid reply message.", nil)
+			_, err = m.ReplyText(c, "⚠ <b>Invalid Reply</b> · Unable to read the replied message.", replyOpts)
 			return err
 		}
 	}
@@ -60,19 +58,19 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 	input := coalesce(url, args)
 
 	if strings.HasPrefix(input, "tgpl_") {
-		playlist, err := db.Instance.GetPlaylist(input)
+		playlist, err := store.Instance.GetPlaylist(input)
 		if err != nil {
-			_, err = m.ReplyText(c, "❌ Playlist not found.", nil)
+			_, err = m.ReplyText(c, "✕ <b>Playlist Not Found</b> · Check the playlist ID and try again.", replyOpts)
 			return err
 		}
 
-		tracks := db.ConvertSongsToTracks(playlist.Songs)
+		tracks := store.ConvertSongsToTracks(playlist.Songs)
 		if len(tracks) == 0 {
-			_, err = m.ReplyText(c, "❌ Playlist is empty.", nil)
+			_, err = m.ReplyText(c, "✕ <b>Empty Playlist</b> · Add tracks before starting playback.", replyOpts)
 			return err
 		}
 
-		updater, err := m.ReplyText(c, "🔍 Searching playlist...", nil)
+		updater, err := m.ReplyText(c, "🔎 <b>Loading playlist…</b>", replyOpts)
 		if err != nil {
 			c.Logger.Warn("failed to send message", "error", err)
 			return td.EndGroups
@@ -85,7 +83,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 		rMsg, err = utils.GetMessage(c, input)
 		if err != nil {
 			c.Logger.Warn("failed to parse message", "error", err.Error())
-			_, err = m.ReplyText(c, "Invalid Telegram link.", nil)
+			_, err = m.ReplyText(c, "✕ <b>Invalid Link</b> · Unable to resolve that Telegram message link.", replyOpts)
 			return err
 		}
 	}
@@ -95,11 +93,11 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 	}
 
 	if url == "" && args == "" && (!isReply || !isValidMedia(rMsg)) {
-		if !force && !isReply && !m.IsPrivate() && m.SenderID() > 0 && !cache.ChatCache.IsActive(chatID) {
-			if _, adminErr := cache.GetUserAdmin(c, chatID, m.SenderID(), false); adminErr == nil {
+		if !force && !isReply && !m.IsPrivate() && m.SenderID() > 0 && !room.ChatCache.IsActive(chatID) {
+			if _, adminErr := room.GetUserAdmin(c, chatID, m.SenderID(), false); adminErr == nil {
 				tracks := getProfileTracks(c, m.SenderID())
-				if len(tracks) > 0 && !cache.ChatCache.IsActive(chatID) {
-					updater, sendErr := m.ReplyText(c, "🔍 Loading profile songs...", nil)
+				if len(tracks) > 0 && !room.ChatCache.IsActive(chatID) {
+					updater, sendErr := m.ReplyText(c, "🔎 <b>Loading profile tracks…</b>", replyOpts)
 					if sendErr != nil {
 						return sendErr
 					}
@@ -107,11 +105,19 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 				}
 			}
 		}
-		_, _ = m.ReplyText(c, "<b>Usage:</b>\n/play [song or URL]\n\n<b>Supported Platforms:</b>\n- YouTube\n- Spotify\n- JioSaavn\n- Apple Music", &td.SendMessageOpts{ReplyMarkup: utils.SupportKeyboard(), ParseMode: "HTML"})
+		_, _ = m.ReplyText(
+			c,
+			"◈ <b>Crispy Music · Play</b>\n"+
+				"────────────────────\n"+
+				"<b>Usage:</b> <code>/play &lt;song or URL&gt;</code>\n"+
+				"<b>Force:</b> <code>/fplay &lt;song or URL&gt;</code>\n\n"+
+				"<b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>JioSaavn</code> · <code>Apple Music</code>",
+			&td.SendMessageOpts{ReplyMarkup: utils.SupportKeyboard(), ParseMode: "HTML", DisableWebPagePreview: true},
+		)
 		return td.EndGroups
 	}
 
-	updater, err := m.ReplyText(c, "🔍 Searching and downloading...", nil)
+	updater, err := m.ReplyText(c, "🔎 <b>Searching…</b>", replyOpts)
 	if err != nil {
 		c.Logger.Warn("failed to send message", "error", err)
 		return td.EndGroups
@@ -121,22 +127,28 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 		return handleMedia(c, m, updater, rMsg, chatID, force)
 	}
 
-	wrapper := downloader.NewDlWrapper(input)
+	wrapper := stream.NewDlWrapper(input)
 	if url != "" {
 		if !wrapper.IsValid() {
-			_, _ = updater.EditText(c, "Invalid URL or unsupported platform.\n\n<b>Supported Platforms:</b>\n- YouTube\n- Spotify\n- JioSaavn\n- Apple Music", &td.EditMessageTextOpts{ReplyMarkup: utils.SupportKeyboard(), ParseMode: "HTML"})
+			_, _ = updater.EditText(
+				c,
+				"✕ <b>Unsupported Link</b>\n"+
+					"────────────────────\n"+
+					"<b>Supported:</b> <code>YouTube</code> · <code>Spotify</code> · <code>JioSaavn</code> · <code>Apple Music</code>",
+				&td.EditMessageTextOpts{ReplyMarkup: utils.SupportKeyboard(), ParseMode: "HTML", DisableWebPagePreview: true},
+			)
 			return td.EndGroups
 		}
 
 		trackInfo, err := wrapper.GetInfo()
 		if err != nil {
 			c.Logger.Warnf("play: failed to fetch track info chat_id=%d: %v", chatID, err)
-			_, _ = updater.EditText(c, "❌ Error fetching track info: Please try again later.", nil)
+			_, _ = updater.EditText(c, "⚠ <b>Lookup Failed</b> · Could not retrieve track details. Try again.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			return td.EndGroups
 		}
 
 		if trackInfo.Results == nil || len(trackInfo.Results) == 0 {
-			_, _ = updater.EditText(c, "No tracks found.", nil)
+			_, _ = updater.EditText(c, "✕ <b>No Tracks Found</b> · Try another link or search query.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			return td.EndGroups
 		}
 
@@ -149,12 +161,12 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Message, chatId int64, force bool) error {
 	file, fileName := getFile(dlMsg)
 	if file == nil {
-		_, err := updater.EditText(c, "No valid media found in the message.", nil)
+		_, err := updater.EditText(c, "✕ <b>No Playable Media</b> · Reply to an audio or video file.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
 	if file.Size > config.MaxFileSize {
-		_, err := updater.EditText(c, fmt.Sprintf("File too large. Max size: %d MB.", config.MaxFileSize/(1024*1024)), nil)
+		_, err := updater.EditText(c, fmt.Sprintf("⚠ <b>File Too Large</b> · Limit is <code>%d MB</code>.", config.MaxFileSize/(1024*1024)), &td.EditMessageTextOpts{ParseMode: "HTML"})
 		if err != nil {
 			c.Logger.Warn("Edit message failed", "error", err)
 		}
@@ -162,8 +174,8 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	}
 
 	fileId := dlMsg.RemoteFileID()
-	if _track := cache.ChatCache.GetTrackIfExists(chatId, fileId); _track != nil {
-		_, err := updater.EditText(c, "Track already in queue or playing.", nil)
+	if _track := room.ChatCache.GetTrackIfExists(chatId, fileId); _track != nil {
+		_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -204,18 +216,18 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 
 	saveCache := utils.PlayerCache{
 		URL: linkURL, Name: fileName, User: firstName(c, m), TrackID: fileId,
-		Duration: dur, Platform: utils.Telegram, Channel: artist, Thumbnail: webapp.TelegramThumbnail(thumbnail, mini),
+		Duration: dur, Platform: utils.Telegram, Channel: artist, Thumbnail: web.TelegramThumbnail(thumbnail, mini),
 	}
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
 		return err
 	}
 
-	filePath, err := downloader.DlCachedTrack(&saveCache, c, dlMsg)
+	filePath, err := stream.DlCachedTrack(&saveCache, c, dlMsg)
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
-		cache.ChatCache.RemoveCurrentSong(chatId)
-		_, err = updater.EditText(c, "Download failed: Please try again later.", nil)
+		room.ChatCache.RemoveCurrentSong(chatId)
+		_, err = updater.EditText(c, "⚠ <b>Download Failed</b> · Please try again later.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -226,25 +238,25 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 
 	saveCache.FilePath = filePath
 
-	return webapp.PlayTrackWithMessage(c, updater, chatId, &saveCache)
+	return web.PlayTrackWithMessage(c, updater, chatId, &saveCache)
 }
 
-func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *downloader.DlWrapper, chatId int64, force bool) error {
+func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
 	searchResult, err := wrapper.Search()
 	if err != nil {
 		c.Logger.Warnf("play: search failed chat_id=%d: %v", chatId, err)
-		_, err = updater.EditText(c, "❌ Search failed: Please try again later.", nil)
+		_, err = updater.EditText(c, "⚠ <b>Search Failed</b> · Please try again later.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
 	if searchResult.Results == nil || len(searchResult.Results) == 0 {
-		_, err = updater.EditText(c, "😕 No results found. Try a different query.", nil)
+		_, err = updater.EditText(c, "✕ <b>No Results</b> · Try a different song title or link.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
 	song := searchResult.Results[0]
-	if _track := cache.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
-		_, err := updater.EditText(c, "Track already in queue or playing.", nil)
+	if _track := room.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
+		_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -254,8 +266,8 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 func handleUrl(c *td.Client, m *td.Message, updater *td.Message, trackInfo *utils.PlatformTracks, chatId int64, force bool) error {
 	if len(trackInfo.Results) == 1 {
 		track := trackInfo.Results[0]
-		if _track := cache.ChatCache.GetTrackIfExists(chatId, track.Id); _track != nil {
-			_, err := updater.EditText(c, "Track already in queue or playing.", nil)
+		if _track := room.ChatCache.GetTrackIfExists(chatId, track.Id); _track != nil {
+			_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			return err
 		}
 		return handleSingleTrack(c, m, updater, track, "", chatId, force)
@@ -266,7 +278,7 @@ func handleUrl(c *td.Client, m *td.Message, updater *td.Message, trackInfo *util
 
 func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song utils.GetUrlTrack, filePath string, chatId int64, force bool) error {
 	if song.Duration > config.SongDurationLimit {
-		_, err := updater.EditText(c, fmt.Sprintf("Sorry, song exceeds max duration of %d minutes.", config.SongDurationLimit/60), nil)
+		_, err := updater.EditText(c, fmt.Sprintf("⚠ <b>Duration Limit</b> · Tracks must be under <code>%d min</code>.", config.SongDurationLimit/60), &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -281,27 +293,27 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	}
 
 	if saveCache.FilePath == "" {
-		dlResult, err := downloader.DlCachedTrack(&saveCache, c, nil)
+		dlResult, err := stream.DlCachedTrack(&saveCache, c, nil)
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
-			cache.ChatCache.RemoveCurrentSong(chatId)
-			_, err = updater.EditText(c, "Download failed: Please try again later.", nil)
+			room.ChatCache.RemoveCurrentSong(chatId)
+			_, err = updater.EditText(c, "⚠ <b>Download Failed</b> · Please try again later.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			return err
 		}
 
 		saveCache.FilePath = dlResult
 	}
 
-	return webapp.PlayTrackWithMessage(c, updater, chatId, &saveCache)
+	return web.PlayTrackWithMessage(c, updater, chatId, &saveCache)
 }
 
 func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, tracks []utils.GetUrlTrack, chatId int64, force bool) error {
 	if len(tracks) == 0 {
-		_, err := updater.EditText(c, "No tracks found.", nil)
+		_, err := updater.EditText(c, "✕ <b>No Tracks Found</b>", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
-	queueHeader := "<u><b>Added to Queue:</b></u>\n<blockquote expandable>\n"
+	queueHeader := "▸ <b>Queued Tracks</b>\n────────────────────\n<blockquote expandable>\n"
 	var tracksToAdd []*utils.PlayerCache
 	var skippedTracks []string
 
@@ -320,39 +332,35 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 	}
 
 	if len(tracksToAdd) == 0 {
-		_, err := updater.EditText(c, fmt.Sprintf("All tracks were skipped (max duration %d min).", config.SongDurationLimit/60), nil)
+		_, err := updater.EditText(c, fmt.Sprintf("⚠ <b>All Tracks Skipped</b> · Max track length is <code>%d min</code>.", config.SongDurationLimit/60), &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
-	}
-
-	if len(skippedTracks) > 0 {
-		_, _ = m.ReplyText(c, fmt.Sprintf("Skipped %d tracks because they exceed the duration limit.", len(skippedTracks)), nil)
 	}
 
 	var qLenAfter int
 	var startLen int
 
 	if force {
-		webapp.SetPlaybackSequence(c, chatId, tracksToAdd[1:], true)
-		qLenAfter = cache.ChatCache.AddSongToFront(chatId, tracksToAdd[0])
+		web.SetPlaybackSequence(c, chatId, tracksToAdd[1:], true)
+		qLenAfter = room.ChatCache.AddSongToFront(chatId, tracksToAdd[0])
 		startLen = qLenAfter - 1
 		if startLen > 0 {
-			if err := webapp.PlayNext(c, chatId); err != nil {
+			if err := web.PlayNext(c, chatId); err != nil {
 				return err
 			}
 			if updater.Id != 0 {
 				_ = c.DeleteMessages(chatId, []int64{updater.Id}, &td.DeleteMessagesOpts{Revoke: true})
 			}
-			webapp.HubInstance.BroadcastRoomState(c, chatId)
+			web.HubInstance.BroadcastRoomState(c, chatId)
 			return nil
 		}
 	} else {
-		qLenAfter = cache.ChatCache.AddSongs(chatId, tracksToAdd)
+		qLenAfter = room.ChatCache.AddSongs(chatId, tracksToAdd)
 		startLen = qLenAfter - len(tracksToAdd)
 	}
 
 	if startLen == 0 {
 		firstTrack := tracksToAdd[0]
-		return webapp.PlayTrackWithMessage(c, updater, chatId, firstTrack)
+		return web.PlayTrackWithMessage(c, updater, chatId, firstTrack)
 	}
 
 	var sb strings.Builder
@@ -362,16 +370,20 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 	for i, track := range tracksToAdd {
 		currentQLen := startLen + i + 1
 		escTrackName := html.EscapeString(track.Name)
-		fmt.Fprintf(&sb, "<b>%d.</b> %s\n└ Duration: %s\n",
+		fmt.Fprintf(&sb, "<b>%d.</b> %s · <code>%s</code>\n",
 			currentQLen, escTrackName, utils.SecToMin(track.Duration))
 		totalDuration += track.Duration
 	}
 
 	sb.WriteString("</blockquote>")
 	escRequester := html.EscapeString(firstName(c, m))
+	skippedNote := ""
+	if len(skippedTracks) > 0 {
+		skippedNote = fmt.Sprintf("\n⚠ <b>Skipped</b> · <code>%d</code> over limit", len(skippedTracks))
+	}
 	queueSummary := fmt.Sprintf(
-		"\n<b>Queue Total:</b> %d\n<b>Duration:</b> %s min\n<b>Requested by:</b> %s",
-		qLenAfter, utils.SecToMin(totalDuration), escRequester,
+		"\n📦 <b>Queue Total</b> · <code>%d</code>\n⏱ <b>Duration</b> · <code>%s</code>\n👤 <b>Requested by</b> · %s%s",
+		qLenAfter, utils.SecToMin(totalDuration), escRequester, skippedNote,
 	)
 
 	sb.WriteString(queueSummary)
@@ -382,7 +394,7 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		fullMessage = queueSummary
 	}
 
-	webapp.HubInstance.BroadcastRoomState(c, chatId)
+	web.HubInstance.BroadcastRoomState(c, chatId)
 
 	_, err := updater.EditText(c, fullMessage, &td.EditMessageTextOpts{
 		ParseMode:             "HTML",
@@ -396,17 +408,17 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool) (bool, error) {
 	var qLen int
 	if force {
-		webapp.SetPlaybackSequence(c, chatId, nil, false)
-		qLen = cache.ChatCache.AddSongToFront(chatId, saveCache)
+		web.SetPlaybackSequence(c, chatId, nil, false)
+		qLen = room.ChatCache.AddSongToFront(chatId, saveCache)
 	} else {
-		qLen = cache.ChatCache.AddSong(chatId, saveCache)
+		qLen = room.ChatCache.AddSong(chatId, saveCache)
 	}
 
-	webapp.HubInstance.BroadcastRoomState(c, chatId)
+	web.HubInstance.BroadcastRoomState(c, chatId)
 
 	if qLen > 1 {
 		if force {
-			if err := webapp.PlayNext(c, chatId); err != nil {
+			if err := web.PlayNext(c, chatId); err != nil {
 				return true, err
 			}
 			if updater.Id != 0 {
@@ -419,9 +431,17 @@ func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *ut
 		if strings.TrimSpace(saveCache.URL) != "" {
 			title = fmt.Sprintf("<a href='%s'>%s</a>", html.EscapeString(saveCache.URL), title)
 		}
+		durTag := "LIVE"
+		if saveCache.Duration > 0 {
+			durTag = utils.SecToMin(saveCache.Duration)
+		}
 		queueInfo := fmt.Sprintf(
-			"<u><b>Added to queue: %d</b></u>\n\n<b>Title:</b> %s\n\n<b>Duration:</b> %s min\n<b>Requested by:</b> %s",
-			qLen, title, utils.SecToMin(saveCache.Duration), escUser,
+			"▸ <b>Queued · #%d</b>  <code>QUEUED</code>\n"+
+				"────────────────────\n"+
+				"🎵 %s\n"+
+				"⏱ <b>Duration</b> · <code>%s</code>\n"+
+				"👤 <b>Requested by</b> · %s",
+			qLen, title, durTag, escUser,
 		)
 		_, err := updater.EditText(c, queueInfo, &td.EditMessageTextOpts{
 			ReplyMarkup:           utils.QueueMarkup(saveCache.TrackID, c.Me().Usernames.EditableUsername, chatId),

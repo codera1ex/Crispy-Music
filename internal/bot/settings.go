@@ -1,18 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/utils"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"html"
 	"strconv"
@@ -34,26 +32,26 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 
 	deleteCmd(c, m)
 
-	if accessErr := cache.SettingsAccess(c, chatID, m.SenderID(), "main"); accessErr != nil {
+	if accessErr := room.SettingsAccess(c, chatID, m.SenderID(), "main"); accessErr != nil {
 		_, _ = m.ReplyText(c, accessErr.Error(), nil)
 		return td.EndGroups
 	}
-	if _, err := db.Instance.GetCleanSettings(chatID); err != nil {
+	if _, err := store.Instance.GetCleanSettings(chatID); err != nil {
 		_, _ = m.ReplyText(c, "Unable to load settings. Please try again later.", nil)
 		return td.EndGroups
 	}
 	var err error
 
 	// Get current settings
-	getPlayMode := db.Instance.GetPlayMode(chatID)
+	getPlayMode := store.Instance.GetPlayMode(chatID)
 	playModeStr := utils.Everyone
 	if getPlayMode {
 		playModeStr = utils.Admins
 	}
-	getAdminMode := db.Instance.GetAdminMode(chatID)
-	cmdDelete := db.Instance.GetCmdDelete(chatID)
-	language, _ := db.Instance.GetLanguage(chatID)
-	chatEnabled := db.Instance.GetChatEnabled(chatID)
+	getAdminMode := store.Instance.GetAdminMode(chatID)
+	cmdDelete := store.Instance.GetCmdDelete(chatID)
+	language, _ := store.Instance.GetLanguage(chatID)
+	chatEnabled := store.Instance.GetChatEnabled(chatID)
 
 	chat, err := m.GetChat(c)
 	if err != nil {
@@ -61,8 +59,12 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 		return nil
 	}
 
-	text := fmt.Sprintf("<u><b>%s settings</b></u>\n\nClick the buttons below to change this chat's current settings.",
-		html.EscapeString(chat.Title))
+	text := fmt.Sprintf(
+		"⚙ <b>Room Settings · %s</b>\n"+
+			"────────────────────\n"+
+			"Tap any row below to update governance, auto-clean, or chat options.",
+		html.EscapeString(chat.Title),
+	)
 
 	_, err = m.ReplyText(c, text, &td.SendMessageOpts{ReplyMarkup: cleanSettingsKeyboard(chatID, playModeStr, getAdminMode, cmdDelete, language, chatEnabled), ParseMode: td.ParseModeHTML})
 	return err
@@ -79,7 +81,7 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 	if err != nil || !utils.IsGroup(chat) {
 		return cb.Answer(c, "These settings are available only in groups.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-	if accessErr := cache.SettingsAccess(c, chatID, cb.SenderUserId, "main"); accessErr != nil {
+	if accessErr := room.SettingsAccess(c, chatID, cb.SenderUserId, "main"); accessErr != nil {
 		return cb.Answer(c, accessErr.Error(), &td.CallbackAnswerOpts{ShowAlert: true})
 	}
 
@@ -93,10 +95,10 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 		return cb.Answer(c, "Invalid settings button. Open /settings again.", nil)
 	}
 	settingType := parts[1]
-	if accessErr := cache.SettingsAccess(c, chatID, cb.SenderUserId, settingType); accessErr != nil {
+	if accessErr := room.SettingsAccess(c, chatID, cb.SenderUserId, settingType); accessErr != nil {
 		return cb.Answer(c, accessErr.Error(), nil)
 	}
-	_, err = db.Instance.GetCleanSettings(chatID)
+	_, err = store.Instance.GetCleanSettings(chatID)
 	if err != nil {
 		return cb.Answer(c, "Unable to load settings. Try again later.", nil)
 	}
@@ -107,42 +109,42 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 		}
 		switch settingType {
 		case "autodelete":
-			err = db.Instance.SetAutoDelete(chatID, value == 1)
+			err = store.Instance.SetAutoDelete(chatID, value == 1)
 			if err == nil && value == 0 && cancelCleanup != nil {
 				cancelCleanup(chatID)
 			}
 		case "timer":
-			err = db.Instance.SetAutoDeleteMinutes(chatID, value)
+			err = store.Instance.SetAutoDeleteMinutes(chatID, value)
 		}
 	} else if len(parts) != 2 {
 		return cb.Answer(c, "This settings button is outdated. Open /settings again.", &td.CallbackAnswerOpts{ShowAlert: true})
 	} else {
 		switch settingType {
 		case "delete":
-			cmdDelete := db.Instance.GetCmdDelete(chatID)
+			cmdDelete := store.Instance.GetCmdDelete(chatID)
 			if !cmdDelete {
-				if !cache.BotCanDeleteCommands(c, chatID) {
+				if !room.BotCanDeleteCommands(c, chatID) {
 					_ = cb.Answer(c, "I don't have permission to delete messages in this chat.", &td.CallbackAnswerOpts{ShowAlert: true})
 					return nil
 				}
-				err = db.Instance.SetCmdDelete(chatID, true)
+				err = store.Instance.SetCmdDelete(chatID, true)
 			} else {
-				err = db.Instance.SetCmdDelete(chatID, false)
+				err = store.Instance.SetCmdDelete(chatID, false)
 			}
 		case "play":
-			getPlayMode := db.Instance.GetPlayMode(chatID)
-			err = db.Instance.SetPlayMode(chatID, !getPlayMode)
+			getPlayMode := store.Instance.GetPlayMode(chatID)
+			err = store.Instance.SetPlayMode(chatID, !getPlayMode)
 		case "admin":
-			getAdminMode := db.Instance.GetAdminMode(chatID)
+			getAdminMode := store.Instance.GetAdminMode(chatID)
 			newMode := utils.Everyone
 			if getAdminMode == utils.Everyone {
 				newMode = utils.Admins
 			}
-			err = db.Instance.SetAdminMode(chatID, newMode)
+			err = store.Instance.SetAdminMode(chatID, newMode)
 		case "chat":
-			chatEnabled := db.Instance.GetChatEnabled(chatID)
+			chatEnabled := store.Instance.GetChatEnabled(chatID)
 			newEnabled := !chatEnabled
-			err = db.Instance.SetChatEnabled(chatID, newEnabled)
+			err = store.Instance.SetChatEnabled(chatID, newEnabled)
 		case "lang":
 			return cb.Answer(c, "Language selection is not yet implemented via this menu.", &td.CallbackAnswerOpts{ShowAlert: true})
 		default:
@@ -153,17 +155,17 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 	if err != nil {
 		return cb.Answer(c, "Unable to save settings. Please try again.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-	webapp.HubInstance.BroadcastChatSettings(c, chatID)
+	web.HubInstance.BroadcastChatSettings(c, chatID)
 
-	getPlayMode := db.Instance.GetPlayMode(chatID)
+	getPlayMode := store.Instance.GetPlayMode(chatID)
 	playModeStr := utils.Everyone
 	if getPlayMode {
 		playModeStr = utils.Admins
 	}
-	getAdminMode := db.Instance.GetAdminMode(chatID)
-	cmdDelete := db.Instance.GetCmdDelete(chatID)
-	language, _ := db.Instance.GetLanguage(chatID)
-	chatEnabled := db.Instance.GetChatEnabled(chatID)
+	getAdminMode := store.Instance.GetAdminMode(chatID)
+	cmdDelete := store.Instance.GetCmdDelete(chatID)
+	language, _ := store.Instance.GetLanguage(chatID)
+	chatEnabled := store.Instance.GetChatEnabled(chatID)
 
 	chat, err = c.GetChat(chatID)
 	if err != nil {
@@ -171,8 +173,12 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 		return nil
 	}
 
-	text := fmt.Sprintf("<u><b>%s settings</b></u>\n\nClick the buttons below to change this chat's current settings.",
-		html.EscapeString(chat.Title))
+	text := fmt.Sprintf(
+		"⚙ <b>Room Settings · %s</b>\n"+
+			"────────────────────\n"+
+			"Tap any row below to update governance, auto-clean, or chat options.",
+		html.EscapeString(chat.Title),
+	)
 
 	_, err = cb.EditMessageText(c, text, &td.EditMessageTextOpts{ReplyMarkup: cleanSettingsKeyboard(chatID, playModeStr, getAdminMode, cmdDelete, language, chatEnabled), ParseMode: td.ParseModeHTML})
 	if err != nil {
@@ -194,7 +200,7 @@ func parseCleanCallback(data string) (int, error) {
 	}
 	switch parts[1] {
 	case "timer":
-		if err := db.ValidateAutoDeleteMinutes(value); err != nil {
+		if err := store.ValidateAutoDeleteMinutes(value); err != nil {
 			return 0, err
 		}
 	case "autodelete":
@@ -208,7 +214,7 @@ func parseCleanCallback(data string) (int, error) {
 }
 func cleanSettingsKeyboard(chatID int64, playMode, adminMode string, cmdDelete bool, language string, chatEnabled bool) *td.ReplyMarkupInlineKeyboard {
 	keyboard := utils.SettingsKeyboard(playMode, adminMode, cmdDelete, language, chatEnabled)
-	settings, err := db.Instance.GetCleanSettings(chatID)
+	settings, err := store.Instance.GetCleanSettings(chatID)
 	if err != nil {
 		return keyboard
 	}

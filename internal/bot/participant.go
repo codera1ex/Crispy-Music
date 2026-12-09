@@ -1,17 +1,16 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
-	"ashokshau/tg-web/internal/config"
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -48,7 +47,7 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 	newStatus := update.NewChatMember.Status
 
 	if isAdmin(oldStatus) || isAdmin(newStatus) {
-		cache.UpdateAdminCache(chatID, update.NewChatMember)
+		room.UpdateAdminCache(chatID, update.NewChatMember)
 	}
 
 	if userID == client.Me().Id {
@@ -59,8 +58,8 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 			}
 		}
 
-		if !hasDeleteRights && db.Instance.GetCmdDelete(chatID) {
-			_ = db.Instance.SetCmdDelete(chatID, false)
+		if !hasDeleteRights && store.Instance.GetCmdDelete(chatID) {
+			_ = store.Instance.SetCmdDelete(chatID, false)
 			client.Logger.Info("Bot lost delete message rights; disabled cmd_delete", "chat_id", chatID)
 		}
 	}
@@ -160,7 +159,7 @@ func onLeave(client *gotdbot.Client, chatID, userID int64) error {
 	client.Logger.Info("User left chat", "user_id", userID, "chat_id", chatID)
 
 	if userID == client.Me().Id {
-		webapp.StopPlayback(client, chatID)
+		web.StopPlayback(client, chatID)
 	}
 
 	return nil
@@ -170,7 +169,7 @@ func onBan(client *gotdbot.Client, chatID, userID int64) error {
 	client.Logger.Debug("User banned from chat", "user_id", userID, "chat_id", chatID)
 
 	if userID == client.Me().Id {
-		webapp.StopPlayback(client, chatID)
+		web.StopPlayback(client, chatID)
 	}
 
 	return nil
@@ -241,12 +240,12 @@ func storeChatToDB(chatID int64) {
 	slog.Debug("Storing chat reference", "chat_id", chatID)
 	switch {
 	case chatID > 0:
-		if err := db.Instance.AddUser(chatID); err != nil {
+		if err := store.Instance.AddUser(chatID); err != nil {
 			slog.Error("Failed to store user reference", "chat_id", chatID, "error", err)
 		}
 
 	case chatID < 0:
-		if err := db.Instance.AddChat(chatID); err != nil {
+		if err := store.Instance.AddChat(chatID); err != nil {
 			slog.Error("Failed to add chat to database", "chat_id", chatID, "error", err)
 		}
 

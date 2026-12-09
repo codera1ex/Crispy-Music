@@ -1,16 +1,15 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"fmt"
+	"html"
 	"strconv"
 
 	td "github.com/AshokShau/gotdbot"
@@ -23,37 +22,35 @@ func loopHandler(c *td.Client, m *td.Message) error {
 
 	chatID := m.ChatId
 
-	if !cache.ChatCache.IsActive(chatID) {
-		_, err := m.ReplyText(c, "There is no active playback.", nil)
+	if !room.ChatCache.IsActive(chatID) {
+		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return err
 	}
 
 	args := Args(m)
 	if args == "" {
-		_, err := m.ReplyText(c, "<b>Loop Control</b>\n\n<b>Usage:</b> <code>/loop [count]</code>\n0 to disable looping\n1-10 to set the number of repeats", &td.SendMessageOpts{ParseMode: "HTML"})
+		_, err := m.ReplyText(c, "🔁 <b>Loop Control</b>\n────────────────────\n<b>Usage:</b> <code>/loop &lt;0-10&gt;</code>\n<code>0</code> disables repeat · <code>1–10</code> sets repeats", replyOpts)
 		return err
 	}
 
 	argsInt, err := strconv.Atoi(args)
 	if err != nil {
-		_, _ = m.ReplyText(c, "Invalid loop value. Please provide a number between 0 and 10.", nil)
+		_, _ = m.ReplyText(c, "✕ Enter a valid number between <code>0</code> and <code>10</code>.", replyOpts)
 		return nil
 	}
 
 	if argsInt < 0 || argsInt > 10 {
-		_, err = m.ReplyText(c, "Loop count must be between 0 and 10.", nil)
+		_, err = m.ReplyText(c, "⚠ Loop count must be between <code>0</code> and <code>10</code>.", replyOpts)
 		return err
 	}
 
-	cache.ChatCache.SetLoopCount(chatID, argsInt)
+	room.ChatCache.SetLoopCount(chatID, argsInt)
 
-	var action string
+	badge := fmt.Sprintf("REPEAT ×%d", argsInt)
 	if argsInt == 0 {
-		action = "Looping has been disabled"
-	} else {
-		action = fmt.Sprintf("Looping has been set to %d time(s)", argsInt)
+		badge = "OFF"
 	}
 
-	_, err = m.ReplyText(c, fmt.Sprintf("%s.\nChanged by: %s", action, firstName(c, m)), nil)
+	_, err = m.ReplyText(c, fmt.Sprintf("🔁 <b>Loop Updated</b> · <code>%s</code>\n👤 <b>By</b> · %s", badge, html.EscapeString(firstName(c, m))), replyOpts)
 	return err
 }

@@ -1,9 +1,7 @@
 /*
- * TgMusicBot - Telegram Music Bot
- * Copyright (c) 2025-2026 Ashok Shau
- *
+ * Crispy Music - Synchronized Telegram Web Music Player
  * Licensed under GNU GPL v3
- * See https://github.com/AshokShau/TgMusicBot
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package config
@@ -50,7 +48,7 @@ func fetchContent(rawURL string) (string, error) {
 		return "", fmt.Errorf("create request for %q: %w", downloadURL, err)
 	}
 
-	req.Header.Set("User-Agent", "TgMusicBot/1.0")
+	req.Header.Set("User-Agent", "CrispyMusic/1.0")
 
 	resp, err := cookieHTTPClient.Do(req)
 	if err != nil {

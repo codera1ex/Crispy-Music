@@ -9,7 +9,7 @@ RUN go mod download
 
 COPY . .
 RUN go generate ./...
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o tgweb .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o crispy-music .
 
 FROM alpine:3.23
 
@@ -17,7 +17,7 @@ WORKDIR /app
 
 RUN apk add --no-cache ca-certificates libstdc++ ffmpeg
 
-COPY --from=builder /app/tgweb ./
+COPY --from=builder /app/crispy-music ./
 COPY --from=builder /app/libtdjson.so.* ./
 
-CMD ["./tgweb"]
+CMD ["./crispy-music"]

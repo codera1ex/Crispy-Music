@@ -1,15 +1,13 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/db"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"fmt"
 	"os"
 	"runtime"
@@ -175,15 +173,15 @@ func statsHandler(c *td.Client, m *td.Message) error {
 	}
 
 	msg := m
-	sysMsg, err := msg.ReplyText(c, "Collecting system statistics...", nil)
+	sysMsg, err := msg.ReplyText(c, "⏳ <b>Collecting runtime metrics…</b>", replyOpts)
 	if err != nil {
 		return err
 	}
 
 	stats := gatherAppStats()
 
-	chats, _ := db.Instance.GetAllChats()
-	users, _ := db.Instance.GetAllUsers()
+	chats, _ := store.Instance.GetAllChats()
+	users, _ := store.Instance.GetAllUsers()
 
 	memLine := fmt.Sprintf("• Ram usage: %s\n", stats.AppMemUsed)
 	if stats.MemLimit != "" {

@@ -1,4 +1,4 @@
-module ashokshau/tg-web
+module github.com/codera1ex/crispy-music
 
 go 1.27
 

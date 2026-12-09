@@ -1,0 +1,434 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package web
+
+import (
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"context"
+	"fmt"
+	"html"
+	"log/slog"
+	"math/rand"
+	"strings"
+	"time"
+
+	td "github.com/AshokShau/gotdbot"
+)
+
+// PlayNext plays the next song in the queue or handles loop/autoplay.
+func PlayNext(bot *td.Client, chatID int64) error {
+	return playNextForTrack(bot, chatID, "")
+}
+
+func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+
+	if activeRoom.isTransitioning {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+
+	if fromTrackID != "" && activeRoom.currentTrackID != "" && activeRoom.currentTrackID != fromTrackID {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+
+	activeRoom.isTransitioning = true
+	activeRoom.transitionID++
+	transitionID := activeRoom.transitionID
+	activeRoom.cancelTrackEndTimerLocked()
+
+	loop := room.ChatCache.GetLoopCount(chatID)
+	if loop > 0 {
+		room.ChatCache.SetLoopCount(chatID, loop-1)
+		if currentsSong := room.ChatCache.GetPlayingTrack(chatID); currentsSong != nil {
+			activeRoom.currentTrackID = currentsSong.TrackID
+			activeRoom.Status = "playing"
+			activeRoom.Position = 0
+			activeRoom.ServerTime = time.Now().UnixMilli()
+			activeRoom.isTransitioning = false
+			activeRoom.mu.Unlock()
+			return playTrack(bot, chatID, currentsSong)
+		}
+	}
+
+	finishedTrack := room.ChatCache.RemoveCurrentSong(chatID)
+	if nextSong := activeRoom.nextQueuedOrPrepared(chatID); nextSong != nil {
+		activeRoom.startNextLocked(nextSong)
+		activeRoom.mu.Unlock()
+		return playTrack(bot, chatID, nextSong)
+	}
+
+	shouldFetch := finishedTrack != nil && room.ChatCache.GetAutoplay(chatID)
+	var fetchContext context.Context
+	if shouldFetch {
+		var cancel context.CancelFunc
+		fetchContext, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+		activeRoom.autoplayCancel = cancel
+	}
+	activeRoom.mu.Unlock()
+
+	if shouldFetch {
+		return prepareAutoplay(bot, chatID, finishedTrack, transitionID, fetchContext)
+	}
+
+	return handleNoSong(bot, chatID)
+}
+
+func (r *RoomState) nextQueuedOrPrepared(chatID int64) *utils.PlayerCache {
+	if next := room.ChatCache.GetPlayingTrack(chatID); next != nil {
+		if room.ChatCache.GetAutoplay(chatID) && next.User != utils.AutoPlay {
+			r.nextTracks = nil
+			r.autoplaySeed = nil
+		}
+		return next
+	}
+	for len(r.nextTracks) > 0 {
+		next := r.nextTracks[0]
+		r.nextTracks[0] = nil
+		r.nextTracks = r.nextTracks[1:]
+		if next == nil || (next.User == utils.AutoPlay && !room.ChatCache.GetAutoplay(chatID)) {
+			continue
+		}
+		room.ChatCache.AddSong(chatID, next)
+		return next
+	}
+	return nil
+}
+
+func (r *RoomState) selectUpNext(chatID int64, index int, trackID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queue := room.ChatCache.GetQueue(chatID)
+	if r.isTransitioning || len(queue) == 0 {
+		return false
+	}
+	queued := len(queue) - 1
+	if index < 0 || trackID == "" || index >= queued+len(r.nextTracks) {
+		return false
+	}
+	if index < queued {
+		return queue[index+1] != nil && queue[index+1].TrackID == trackID && room.ChatCache.MoveTrackToFront(chatID, trackID)
+	}
+	index -= queued
+	next := r.nextTracks[index]
+	if next == nil || next.TrackID != trackID {
+		return false
+	}
+	r.nextTracks = r.nextTracks[index+1:]
+	room.ChatCache.AddSongToFront(chatID, next)
+	return true
+}
+
+func (r *RoomState) shuffleUpNext(chatID int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isTransitioning {
+		return false
+	}
+
+	queue := room.ChatCache.GetQueue(chatID)
+	if len(queue) == 0 {
+		return false
+	}
+	upcoming := make([]*utils.PlayerCache, 0, len(queue)-1+len(r.nextTracks))
+	for _, track := range append(queue[1:], r.nextTracks...) {
+		if track != nil {
+			upcoming = append(upcoming, track)
+		}
+	}
+	if len(upcoming) < 2 {
+		return false
+	}
+	first, second := upcoming[0], upcoming[1]
+	rand.Shuffle(len(upcoming), func(i, j int) { upcoming[i], upcoming[j] = upcoming[j], upcoming[i] })
+	if upcoming[0] == first && upcoming[1] == second {
+		upcoming[0], upcoming[1] = upcoming[1], upcoming[0]
+	}
+	if !room.ChatCache.ReplaceUpcoming(chatID, upcoming) {
+		return false
+	}
+	r.nextTracks = nil
+	return true
+}
+
+func (r *RoomState) removeUpNext(chatID int64, index int, trackID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queue := room.ChatCache.GetQueue(chatID)
+	if index < 1 {
+		return false
+	}
+	if index < len(queue) {
+		return queue[index] != nil && (trackID == "" || queue[index].TrackID == trackID) && room.ChatCache.RemoveTrack(chatID, index)
+	}
+	index -= max(1, len(queue))
+	if index >= len(r.nextTracks) || r.nextTracks[index] == nil || (trackID != "" && r.nextTracks[index].TrackID != trackID) {
+		return false
+	}
+	copy(r.nextTracks[index:], r.nextTracks[index+1:])
+	r.nextTracks[len(r.nextTracks)-1] = nil
+	r.nextTracks = r.nextTracks[:len(r.nextTracks)-1]
+	return true
+}
+
+func (r *RoomState) clearUpNext(chatID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queue := room.ChatCache.GetQueue(chatID)
+	for i := len(queue) - 1; i >= 1; i-- {
+		room.ChatCache.RemoveTrack(chatID, i)
+	}
+	r.nextTracks = nil
+}
+
+func (r *RoomState) startNextLocked(next *utils.PlayerCache) {
+	r.currentTrackID = next.TrackID
+	r.Status = "playing"
+	r.Position = 0
+	r.ServerTime = time.Now().UnixMilli()
+	r.isTransitioning = false
+}
+
+func recommendationSeed(track *utils.PlayerCache) string {
+	if track == nil {
+		return ""
+	}
+	if track.Platform != utils.Telegram && track.URL != "" {
+		return track.URL
+	}
+	return strings.TrimSpace(track.Name + " " + track.Channel)
+}
+
+func setAutoplay(bot *td.Client, chatID int64, enabled bool) {
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	if room.ChatCache.GetAutoplay(chatID) == enabled {
+		activeRoom.mu.Unlock()
+		return
+	}
+	room.ChatCache.SetAutoplay(chatID, enabled)
+	activeRoom.nextTracks = nil
+	activeRoom.autoplaySeed = nil
+	if activeRoom.autoplayCancel != nil {
+		activeRoom.autoplayCancel()
+		activeRoom.autoplayCancel = nil
+	}
+	activeRoom.transitionID++
+	activeRoom.isTransitioning = false
+	activeRoom.mu.Unlock()
+}
+
+func SetPlaybackSequence(bot *td.Client, chatID int64, tracks []*utils.PlayerCache, collection bool) {
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	if activeRoom.autoplayCancel != nil {
+		activeRoom.autoplayCancel()
+		activeRoom.autoplayCancel = nil
+	}
+	activeRoom.isTransitioning = false
+	activeRoom.transitionID++
+	if collection {
+		room.ChatCache.SetAutoplay(chatID, false)
+	}
+	activeRoom.nextTracks = tracks
+	activeRoom.autoplaySeed = nil
+	activeRoom.mu.Unlock()
+}
+
+func roomRecommendations(ctx context.Context, chatID int64, seed string, limit int) ([]utils.GetUrlTrack, error) {
+	if tracks := room.ChatCache.GetRecommendations(chatID, seed, limit); tracks != nil {
+		return tracks, nil
+	}
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	revision := activeRoom.transitionID
+	activeRoom.mu.Unlock()
+	tracks, err := stream.GetRecommendations(ctx, seed, maxRecommendationTracks)
+	activeRoom.mu.Lock()
+	if err == nil && ctx.Err() == nil && activeRoom.transitionID == revision {
+		room.ChatCache.SetRecommendations(chatID, seed, tracks)
+	}
+	activeRoom.mu.Unlock()
+	return tracks[:min(limit, len(tracks))], err
+}
+
+func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, transitionID uint64, ctx context.Context) error {
+	seed := recommendationSeed(finished)
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	defer func() {
+		activeRoom.mu.Lock()
+		if activeRoom.transitionID == transitionID && activeRoom.autoplayCancel != nil {
+			activeRoom.autoplayCancel()
+			activeRoom.autoplayCancel = nil
+		}
+		activeRoom.mu.Unlock()
+	}()
+	tracks, err := roomRecommendations(ctx, chatID, seed, 10)
+	activeRoom.mu.Lock()
+	if activeRoom.transitionID != transitionID || !activeRoom.isTransitioning {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+	if err == nil && room.ChatCache.GetAutoplay(chatID) {
+		activeRoom.autoplaySeed = finished
+		for _, track := range tracks {
+			if track.Id == "" || track.Title == "" || track.Duration > config.SongDurationLimit || track.Id == finished.TrackID || room.ChatCache.GetTrackIfExists(chatID, track.Id) != nil {
+				continue
+			}
+			platform := track.Platform
+			if platform == "" {
+				platform = utils.YouTube
+			}
+			activeRoom.nextTracks = append(activeRoom.nextTracks, &utils.PlayerCache{URL: track.Url, Name: track.Title, User: utils.AutoPlay, Thumbnail: track.Thumbnail, TrackID: track.Id, Duration: track.Duration, Channel: track.Channel, Views: track.Views, Platform: platform})
+		}
+	}
+	if next := activeRoom.nextQueuedOrPrepared(chatID); next != nil {
+		activeRoom.startNextLocked(next)
+		activeRoom.mu.Unlock()
+		return playTrack(bot, chatID, next)
+	}
+	activeRoom.mu.Unlock()
+	return handleNoSong(bot, chatID)
+}
+
+func StopPlayback(c *td.Client, chatID int64) {
+	Manager.Stop(c, chatID)
+}
+
+func handleNoSong(bot *td.Client, chatID int64) error {
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	alreadyStopped := activeRoom.Status == "stopped"
+	activeRoom.Status = "stopped"
+	activeRoom.currentTrackID = ""
+	activeRoom.isTransitioning = false
+	activeRoom.mu.Unlock()
+
+	StopPlayback(bot, chatID)
+
+	if !alreadyStopped && bot != nil {
+		_, _ = bot.SendMessage(chatID, "▸ <b>Queue Complete</b>  <code>IDLE</code>\n────────────────────\nUse <code>/play</code> to start another track.", &td.SendMessageOpts{ParseMode: "HTML"})
+	}
+	return nil
+}
+
+func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
+	if song == nil {
+		return nil
+	}
+	var reply *td.Message
+	var err error
+	if bot != nil {
+		reply, err = bot.SendMessage(chatID, fmt.Sprintf("⏳ <b>Syncing room…</b>\n<code>%s</code>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML"})
+		if err != nil {
+			slog.Info("[PlayTrack] Failed to send message", "error", err)
+			return err
+		}
+	}
+
+	return PlayTrackWithMessage(bot, reply, chatID, song)
+}
+
+func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error {
+	if song == nil {
+		return nil
+	}
+	value := *song
+	song = &value
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	current := room.ChatCache.GetPlayingTrack(chatID)
+	if current == nil || current.TrackID != song.TrackID {
+		activeRoom.mu.Unlock()
+		if reply != nil && reply.Id != 0 && bot != nil {
+			_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+		}
+		return nil
+	}
+	activeRoom.currentTrackID = song.TrackID
+	activeRoom.cancelTrackEndTimerLocked()
+	activeRoom.Status = "loading"
+	activeRoom.Position = 0
+	activeRoom.ServerTime = time.Now().UnixMilli()
+	activeRoom.isTransitioning = false
+	activeRoom.mu.Unlock()
+	HubInstance.BroadcastRoomState(bot, chatID)
+
+	if song.FilePath == "" {
+		dlPath, err := stream.DlCachedTrack(song, bot, nil)
+		song.FilePath = dlPath
+		if err != nil || song.FilePath == "" {
+			if reply != nil && reply.Id != 0 {
+				_, _ = reply.EditText(bot, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
+			} else if bot != nil {
+				_, _ = bot.SendMessage(chatID, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.SendMessageOpts{ParseMode: "HTML"})
+			}
+			activeRoom.mu.Lock()
+			activeRoom.isTransitioning = false
+			activeRoom.mu.Unlock()
+			return playNextForTrack(bot, chatID, song.TrackID)
+		}
+	}
+	release := disk.Hold(song.FilePath)
+	defer release()
+
+	if song.Duration == 0 {
+		song.Duration = utils.GetMediaDuration(song.FilePath)
+	}
+
+	if !room.ChatCache.UpdatePlayingMedia(chatID, song.TrackID, song.FilePath, song.Duration) {
+		if reply != nil && reply.Id != 0 && bot != nil {
+			_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+		}
+		return nil
+	}
+	if song.Platform == utils.Telegram && song.Thumbnail != "" {
+		room.ChatCache.UpdatePlayingArtwork(chatID, song.TrackID, song.Thumbnail)
+	}
+
+	title := html.EscapeString(song.Name)
+	if strings.TrimSpace(song.URL) != "" {
+		title = fmt.Sprintf("<a href='%s'>%s</a>", html.EscapeString(song.URL), title)
+	}
+	durTag := "LIVE"
+	if song.Duration > 0 {
+		durTag = utils.SecToMin(song.Duration)
+	}
+	text := fmt.Sprintf(
+		"▸ <b>Now Playing</b>  <code>PLAYING</code>\n"+
+			"────────────────────\n"+
+			"🎵 %s\n"+
+			"⏱ <b>Duration</b> · <code>%s</code>\n"+
+			"👤 <b>Requested by</b> · %s",
+		title,
+		durTag,
+		html.EscapeString(song.User),
+	)
+
+	Manager.playTrack(bot, chatID, song)
+	if reply == nil || reply.Id == 0 || bot == nil {
+		return nil
+	}
+	markup := WebAppControlButtons("play", bot.Me().Usernames.EditableUsername, chatID)
+
+	if _, err := reply.EditText(bot, text, &td.EditMessageTextOpts{
+		ReplyMarkup:           markup,
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+	}); err != nil {
+		bot.Logger.Error("Failed to update playback message", "chatID", chatID, "error", err)
+		return err
+	}
+
+	return nil
+}

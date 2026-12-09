@@ -1,9 +1,7 @@
 /*
- * TgMusicBot - Telegram Music Bot
- * Copyright (c) 2025-2026 Ashok Shau
- *
+ * Crispy Music - Synchronized Telegram Web Music Player
  * Licensed under GNU GPL v3
- * See https://github.com/AshokShau/TgMusicBot
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package config
@@ -19,11 +17,11 @@ import (
 )
 
 const (
-	defaultDBName         = "Anon"
+	defaultDBName         = "crispy_music"
 	defaultAPIURL         = "https://api.onegrab.fun"
 	defaultDownloadsDir   = "downloads"
-	defaultSupportGroup   = "https://t.me/FallenSupport"
-	defaultSupportChannel = "https://t.me/FallenProjects"
+	defaultSupportGroup   = "https://t.me/pplitsme"
+	defaultSupportChannel = "https://t.me/pplitsme"
 	defaultStartImage     = "https://i.pinimg.com/736x/0d/f4/65/0df465d1e98239ecb6283400605fc813.jpg"
 	defaultMaxFileSize    = int64(500 * 1024 * 1024)
 	defaultSongDuration   = int32(3600)
@@ -52,7 +50,7 @@ var (
 	SupportGroup     = getEnv("SUPPORT_GROUP", defaultSupportGroup)
 	SupportChannel   = getEnv("SUPPORT_CHANNEL", defaultSupportChannel)
 	StartImg         = getEnv("START_IMG", defaultStartImage)
-	PrivacyPolicyURL = getEnv("PRIVACY_POLICY_URL", "https://sync.onegrab.fun/privacy")
+	PrivacyPolicyURL = getEnv("PRIVACY_POLICY_URL", "")
 
 	Port = getEnv("PORT", "6060")
 

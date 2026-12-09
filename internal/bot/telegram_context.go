@@ -1,7 +1,7 @@
 package bot
 
 import (
-	"ashokshau/tg-web/internal/db"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"errors"
 	"strconv"
 
@@ -12,19 +12,19 @@ type telegramChatInstanceBinder interface {
 	BindTelegramChatInstance(chatID int64, instance string) error
 }
 
-func rememberTelegramChatContext(cb *td.UpdateNewCallbackQuery, store telegramChatInstanceBinder) error {
+func rememberTelegramChatContext(cb *td.UpdateNewCallbackQuery, binder telegramChatInstanceBinder) error {
 	if cb == nil || cb.ChatId >= 0 || cb.ChatInstance == 0 {
 		return nil
 	}
-	if store == nil {
+	if binder == nil {
 		return errors.New("chat_binding_unavailable")
 	}
 
-	return store.BindTelegramChatInstance(cb.ChatId, strconv.FormatInt(cb.ChatInstance, 10))
+	return binder.BindTelegramChatInstance(cb.ChatId, strconv.FormatInt(cb.ChatInstance, 10))
 }
 
 func recordTelegramChatContext(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
-	if err := rememberTelegramChatContext(cb, db.Instance); err != nil {
+	if err := rememberTelegramChatContext(cb, store.Instance); err != nil {
 		c.Logger.Warn("Unable to save Telegram chat context", "chat_id", cb.ChatId, "reason", "chat_binding_failed")
 	}
 

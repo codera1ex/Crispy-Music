@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "ai-color-palette",
+        "value": "*",
+        "files": [
+          "internal/web/static/room.html"
+        ],
+        "createdAt": "2026-12-09T17:45:34.806Z",
+        "reason": "User confirmed: Electric Violet (#8b5cf6) with soft cyan/indigo ambient glow"
+      },
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "internal/web/static/room.html"
+        ],
+        "createdAt": "2026-12-09T17:45:35.098Z",
+        "reason": "False positive: .player-atmosphere::before is an ambient backdrop gradient drift, not scrolling text"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "internal/web/static/room.html"
+        ],
+        "createdAt": "2026-12-09T17:45:35.306Z",
+        "reason": "User confirmed: Electric Violet (#8b5cf6) ambient glow behind active artwork and WebRTC speaking rings"
+      }
+    ]
+  }
+}

@@ -1,15 +1,13 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/cache"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"fmt"
 	"time"
 
@@ -18,7 +16,7 @@ import (
 
 const reloadCooldown = 2 * time.Minute
 
-var reloadRateLimit = cache.NewCache[time.Time](reloadCooldown)
+var reloadRateLimit = room.NewCache[time.Time](reloadCooldown)
 
 func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if m.IsPrivate() {
@@ -31,14 +29,14 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if lastUsed, ok := reloadRateLimit.Get(reloadKey); ok {
 		if elapsed := now.Sub(lastUsed); elapsed < reloadCooldown {
 			remaining := int32((reloadCooldown - elapsed).Seconds())
-			_, _ = m.ReplyText(c, fmt.Sprintf("Please wait %s before using this command again.", secondsToMinutes(remaining)), nil)
+			_, _ = m.ReplyText(c, fmt.Sprintf("⏳ <b>Cooldown Active</b> · Try again in <code>%s</code>.", secondsToMinutes(remaining)), replyOpts)
 			return nil
 		}
 	}
 
 	reloadRateLimit.Set(reloadKey, now)
 
-	reply, err := m.ReplyText(c, "Reloading administrator cache...", nil)
+	reply, err := m.ReplyText(c, "⏳ <b>Refreshing administrator cache…</b>", replyOpts)
 	if err != nil {
 		c.Logger.Warn(
 			"Failed to send reloading message",
@@ -48,9 +46,9 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return gotdbot.EndGroups
 	}
 
-	cache.ClearAdminCache(m.ChatId)
+	room.ClearAdminCache(m.ChatId)
 
-	admins, err := cache.GetAdmins(c, m.ChatId, true)
+	admins, err := room.GetAdmins(c, m.ChatId, true)
 	if err != nil {
 		c.Logger.Warn(
 			"Failed to reload administrator cache",
@@ -58,15 +56,15 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			"error", err,
 		)
 		if reply.Id != 0 {
-			_, _ = reply.EditText(c, "Failed to reload administrator cache.", nil)
+			_, _ = reply.EditText(c, "✕ <b>Refresh Failed</b> · Unable to reload administrator cache.", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 		} else {
-			_, _ = m.ReplyText(c, "Failed to reload administrator cache.", nil)
+			_, _ = m.ReplyText(c, "✕ <b>Refresh Failed</b> · Unable to reload administrator cache.", replyOpts)
 		}
 		return gotdbot.EndGroups
 	}
 
 	c.Logger.Info("Reloaded administrator cache", "chat_id", m.ChatId, "count", len(admins))
-	_, _ = reply.EditText(c, "Administrator cache reloaded successfully.", nil)
+	_, _ = reply.EditText(c, fmt.Sprintf("✓ <b>Admin Cache Refreshed</b> · <code>%d</code> admin(s) synced.", len(admins)), &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 	return gotdbot.EndGroups
 }
 

@@ -1,37 +1,38 @@
 /*
- * TgMusicBot - Telegram Music Bot
- *  Copyright (c) 2025-2026 Ashok Shau
- *
- *  Licensed under GNU GPL v3
- *  See https://github.com/AshokShau/TgMusicBot
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
  */
 
 package bot
 
 import (
-	"ashokshau/tg-web/internal/db"
-	"ashokshau/tg-web/internal/utils"
-	"ashokshau/tg-web/internal/webapp"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"strconv"
 
 	td "github.com/AshokShau/gotdbot"
 )
 
 func webAppCommandHandler(c *td.Client, m *td.Message) error {
+	deleteCmd(c, m)
 	chatID := m.ChatId
 	botUsername := c.Me().Usernames.EditableUsername
 
-	text := "🌐 <b>Web App Player</b>\n\nClick the button below to open the synchronized Web App player for this chat room."
+	text := "◈ <b>Crispy Music · Room Player</b>\n" +
+		"────────────────────\n" +
+		"Tap below to launch the synchronized Mini App player and voice lounge for this chat."
 	_, err := m.ReplyText(c, text, &td.SendMessageOpts{
 		ParseMode:   "HTML",
-		ReplyMarkup: webapp.WebAppControlButtons("webapp", botUsername, chatID),
+		ReplyMarkup: web.WebAppControlButtons("webapp", botUsername, chatID),
 	})
 
 	return err
 }
 
 func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
-	mode, valid := webapp.PlayerContextCallbackMode(cb.DataString())
+	mode, valid := web.PlayerContextCallbackMode(cb.DataString())
 	if !valid {
 		return cb.Answer(c, "Open a fresh player message from this group.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
@@ -40,7 +41,7 @@ func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) er
 		return cb.Answer(c, "Open the player from the Telegram group you want to use.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
 
-	instance, err := db.Instance.GetTelegramChatInstance(cb.ChatId)
+	instance, err := store.Instance.GetTelegramChatInstance(cb.ChatId)
 	if err != nil || instance != strconv.FormatInt(cb.ChatInstance, 10) {
 		return cb.Answer(c, "Unable to verify this group right now. Try again later.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}

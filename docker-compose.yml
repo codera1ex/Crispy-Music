@@ -1,6 +1,7 @@
 services:
-  tg-web:
+  crispy-music:
     build: .
     env_file: .env
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "${PORT:-6060}:${PORT:-6060}"
+    restart: unless-stopped
