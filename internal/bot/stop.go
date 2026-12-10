@@ -8,8 +8,6 @@ package bot
 
 import (
 	"github.com/codera1ex/crispy-music/internal/web"
-	"fmt"
-	"html"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -23,10 +21,6 @@ func stopHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	web.StopPlayback(c, chatID)
-	_, _ = m.ReplyText(
-		c,
-		fmt.Sprintf("⏹ <b>Session Ended</b> · <code>STOPPED</code>\n────────────────────\n👤 <b>Stopped by</b> · %s", html.EscapeString(firstName(c, m))),
-		replyOpts,
-	)
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "⏹ <b>sᴛʀᴇᴀᴍ sᴛᴏᴘᴘᴇᴅ</b>")
 	return nil
 }

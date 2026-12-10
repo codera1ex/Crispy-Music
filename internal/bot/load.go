@@ -9,6 +9,8 @@ package bot
 import (
 	"time"
 
+	"github.com/codera1ex/crispy-music/internal/web"
+
 	"github.com/AshokShau/gotdbot"
 	"github.com/AshokShau/gotdbot/filters/callbackquery"
 )
@@ -53,6 +55,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("ping", pingHandler)
 	register("play", playHandler)
 	register("p", playHandler)
+	register("playing", playingHandler)
 	register("fplay", fPlayHandler)
 	register("fp", fPlayHandler)
 	register("remove", removeHandler)
@@ -67,6 +70,8 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("myplaylists", myPlaylistsHandler)
 	register("myplist", myPlaylistsHandler)
 	register("stats", statsHandler)
+
+	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 
 	c.AddUpdateNewCallbackQueryHandlerGroup(recordTelegramChatContext, nil, -1)
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))

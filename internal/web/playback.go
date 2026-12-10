@@ -18,10 +18,32 @@ import (
 	"log/slog"
 	"math/rand"
 	"strings"
+	"sync"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
 )
+
+// NowPlayingNotifier sends or updates the chat Now Playing card when a track begins playing.
+type NowPlayingNotifier func(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error
+
+var (
+	nowPlayingNotifierMu sync.RWMutex
+	nowPlayingNotifier   NowPlayingNotifier
+)
+
+// RegisterNowPlayingNotifier sets a custom UI handler for active track announcements.
+func RegisterNowPlayingNotifier(fn NowPlayingNotifier) {
+	nowPlayingNotifierMu.Lock()
+	nowPlayingNotifier = fn
+	nowPlayingNotifierMu.Unlock()
+}
+
+// SetAutoplay updates the room's autoplay state and notifies connected WebSocket clients.
+func SetAutoplay(bot *td.Client, chatID int64, enabled bool) {
+	setAutoplay(bot, chatID, enabled)
+	HubInstance.BroadcastRoomState(bot, chatID)
+}
 
 // PlayNext plays the next song in the queue or handles loop/autoplay.
 func PlayNext(bot *td.Client, chatID int64) error {
@@ -416,6 +438,18 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	)
 
 	Manager.playTrack(bot, chatID, song)
+
+	nowPlayingNotifierMu.RLock()
+	notifier := nowPlayingNotifier
+	nowPlayingNotifierMu.RUnlock()
+	if notifier != nil && bot != nil {
+		if err := notifier(bot, reply, chatID, song); err != nil {
+			bot.Logger.Error("Failed to send custom playback message", "chatID", chatID, "error", err)
+			return err
+		}
+		return nil
+	}
+
 	if reply == nil || reply.Id == 0 || bot == nil {
 		return nil
 	}

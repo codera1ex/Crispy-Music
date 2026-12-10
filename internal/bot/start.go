@@ -75,6 +75,77 @@ func isRemoteBannerURL(banner string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
+func encodeBannerMP4(ffmpegPath, srcPath, outPath string) error {
+	tmpPath := strings.TrimSuffix(outPath, ".mp4") + ".tmp.mp4"
+	_ = os.Remove(tmpPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		ctx,
+		ffmpegPath,
+		"-y",
+		"-loop", "1",
+		"-i", srcPath,
+		"-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,scale=2560:1440:flags=lanczos,zoompan=z='min(zoom+0.0007,1.08)':d=120:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1280x720:fps=30,format=yuv420p",
+		"-t", "4",
+		"-c:v", "libx264",
+		"-preset", "medium",
+		"-crf", "20",
+		"-movflags", "+faststart",
+		"-an",
+		tmpPath,
+	)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func isDedicatedFeatureBanner(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, "play_guide") || strings.HasPrefix(lower, "playing_bg")
+}
+
+// ensureSingleAnimatedBanner converts a named static image in bannersDir to a 16:9 (1280x720)
+// looping MP4 if ffmpeg is available, falling back to the static file path or "" if missing.
+func ensureSingleAnimatedBanner(fileName string) string {
+	srcPath := filepath.Join(bannersDir, fileName)
+	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+	outPath := filepath.Join(bannersDir, stem+"_anim.mp4")
+
+	srcInfo, srcErr := os.Stat(srcPath)
+	outInfo, outErr := os.Stat(outPath)
+	if outErr == nil && outInfo.Size() > 0 {
+		if srcErr != nil || !outInfo.ModTime().Before(srcInfo.ModTime()) {
+			return outPath
+		}
+	}
+
+	if srcErr != nil {
+		return ""
+	}
+
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return srcPath
+	}
+
+	if err := encodeBannerMP4(ffmpegPath, srcPath, outPath); err != nil {
+		slog.Warn("[StartBanners] Failed to animate banner image; falling back to static image", "source", srcPath, "error", err)
+		return srcPath
+	}
+	slog.Info("[StartBanners] Generated 16:9 looping banner animation", "source", srcPath, "output", outPath)
+	return outPath
+}
+
 // ensureAnimatedBanners converts static images in bannersDir into smooth 4s 16:9 (1280x720)
 // looping *_anim.mp4 files via ffmpeg when available, falling back silently if ffmpeg is absent.
 func ensureAnimatedBanners() {
@@ -117,40 +188,11 @@ func ensureAnimatedBanners() {
 				continue
 			}
 
-			tmpPath := filepath.Join(bannersDir, stem+"_anim.tmp.mp4")
-			_ = os.Remove(tmpPath)
-
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			cmd := exec.CommandContext(
-				ctx,
-				ffmpegPath,
-				"-y",
-				"-loop", "1",
-				"-i", srcPath,
-				"-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,scale=2560:1440:flags=lanczos,zoompan=z='min(zoom+0.0007,1.08)':d=120:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1280x720:fps=30,format=yuv420p",
-				"-t", "4",
-				"-c:v", "libx264",
-				"-preset", "medium",
-				"-crf", "20",
-				"-movflags", "+faststart",
-				"-an",
-				tmpPath,
-			)
-			runErr := cmd.Run()
-			cancel()
-
-			if runErr != nil {
+			if runErr := encodeBannerMP4(ffmpegPath, srcPath, outPath); runErr != nil {
 				slog.Warn("[StartBanners] Failed to animate banner image; falling back to static image", "source", srcPath, "error", runErr)
-				_ = os.Remove(tmpPath)
 				continue
 			}
-
-			if err := os.Rename(tmpPath, outPath); err != nil {
-				slog.Warn("[StartBanners] Failed to finalize animated banner", "target", outPath, "error", err)
-				_ = os.Remove(tmpPath)
-			} else {
-				slog.Info("[StartBanners] Generated 16:9 looping banner animation", "source", srcPath, "output", outPath)
-			}
+			slog.Info("[StartBanners] Generated 16:9 looping banner animation", "source", srcPath, "output", outPath)
 		}
 	})
 }
@@ -170,7 +212,7 @@ func scanBannerDir() []string {
 			continue
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, ".tmp.mp4") {
+		if strings.HasSuffix(name, ".tmp.mp4") || isDedicatedFeatureBanner(name) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))

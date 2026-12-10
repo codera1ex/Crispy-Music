@@ -26,5 +26,6 @@ func skipHandler(c *td.Client, m *td.Message) error {
 		return nil
 	}
 
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "⏭ <b>ᴛʀᴀᴄᴋ sᴋɪᴘᴘᴇᴅ</b>")
 	return web.PlayNext(c, chatID)
 }

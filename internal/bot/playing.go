@@ -1,0 +1,681 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package bot
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"html"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
+
+	td "github.com/AshokShau/gotdbot"
+)
+
+var trackRequesterCache = room.NewCache[int64](6 * time.Hour)
+
+var thumbHTTPClient = &http.Client{
+	Timeout: 5 * time.Second,
+}
+
+func trackRequesterKey(chatID int64, trackID string) string {
+	return fmt.Sprintf("%d:%s", chatID, trackID)
+}
+
+func recordTrackRequester(chatID int64, trackID string, userID int64) {
+	if trackID == "" || userID <= 0 {
+		return
+	}
+	trackRequesterCache.Set(trackRequesterKey(chatID, trackID), userID)
+}
+
+func getTrackRequester(chatID int64, trackID string) int64 {
+	if trackID == "" {
+		return 0
+	}
+	if uid, ok := trackRequesterCache.Get(trackRequesterKey(chatID, trackID)); ok {
+		return uid
+	}
+	return 0
+}
+
+func formatRequesterHTML(chatID int64, trackID, fallbackName string) string {
+	name := strings.TrimSpace(fallbackName)
+	if name == "" {
+		name = "Listener"
+	}
+	escaped := html.EscapeString(name)
+	if uid := getTrackRequester(chatID, trackID); uid > 0 && name != utils.AutoPlay {
+		return fmt.Sprintf("<a href=\"tg://user?id=%d\">%s</a>", uid, escaped)
+	}
+	return escaped
+}
+
+func formatUserMention(userID int64, displayName string) string {
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = "Listener"
+	}
+	escaped := html.EscapeString(name)
+	if userID > 0 {
+		return fmt.Sprintf("<a href=\"tg://user?id=%d\">%s</a>", userID, escaped)
+	}
+	return escaped
+}
+
+func closeOnlyKeyboard() *td.ReplyMarkupInlineKeyboard {
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "ᴄʟᴏsᴇ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+					Style: td.ButtonStyleDanger{},
+				},
+			},
+		},
+	}
+}
+
+func actionFeedbackKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
+	closeBtn := td.InlineKeyboardButton{
+		Text:  "ᴄʟᴏsᴇ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+		Style: td.ButtonStyleDanger{},
+	}
+	if botUsername == "" {
+		return &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{{closeBtn}},
+		}
+	}
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅs",
+					Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", botUsername)},
+					Style: td.ButtonStylePrimary{},
+				},
+				closeBtn,
+			},
+		},
+	}
+}
+
+func sendActionFeedback(c *td.Client, chatID, userID int64, userName, actionText string) {
+	if c == nil || chatID == 0 {
+		return
+	}
+	_, botUsername := botIdentity(c)
+	text := fmt.Sprintf("%s ʙʏ %s", actionText, formatUserMention(userID, userName))
+	_, _ = c.SendMessage(chatID, text, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           actionFeedbackKeyboard(botUsername),
+	})
+}
+
+func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64) *td.ReplyMarkupInlineKeyboard {
+	toggleBtn := td.InlineKeyboardButton{
+		Text:  "ᴘᴀᴜsᴇ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_pause")},
+		Style: td.ButtonStyleDefault{},
+	}
+	if paused {
+		toggleBtn = td.InlineKeyboardButton{
+			Text:  "ʀᴇsᴜᴍᴇ",
+			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_resume")},
+			Style: td.ButtonStylePrimary{},
+		}
+	}
+
+	restartBtn := td.InlineKeyboardButton{
+		Text:  "ʀᴇsᴛᴀʀᴛ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_restart")},
+		Style: td.ButtonStyleDefault{},
+	}
+	skipBtn := td.InlineKeyboardButton{
+		Text:  "sᴋɪᴘ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_skip")},
+		Style: td.ButtonStyleDefault{},
+	}
+	stopBtn := td.InlineKeyboardButton{
+		Text:  "sᴛᴏᴘ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_stop")},
+		Style: td.ButtonStyleDanger{},
+	}
+
+	autoplayLabel := "ᴀᴜᴛᴏᴘʟᴀʏ : ᴏꜰꜰ"
+	var autoplayStyle td.ButtonStyle = td.ButtonStyleDefault{}
+	if autoplay {
+		autoplayLabel = "ᴀᴜᴛᴏᴘʟᴀʏ : ᴏɴ"
+		autoplayStyle = td.ButtonStylePrimary{}
+	}
+	autoplayBtn := td.InlineKeyboardButton{
+		Text:  autoplayLabel,
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_autoplay")},
+		Style: autoplayStyle,
+	}
+
+	var row2 []td.InlineKeyboardButton
+	if botUsername != "" {
+		row2 = append(row2, td.InlineKeyboardButton{
+			Text:  "ᴏᴘᴇɴ ʀᴏᴏᴍ",
+			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
+			Style: td.ButtonStylePrimary{},
+		})
+	}
+	row2 = append(row2, autoplayBtn)
+
+	channelBtn := td.InlineKeyboardButton{
+		Text:  "ᴄʜᴀɴɴᴇʟ",
+		Type:  &td.InlineKeyboardButtonTypeUrl{Url: channelURL},
+		Style: td.ButtonStyleDefault{},
+	}
+	closeBtn := td.InlineKeyboardButton{
+		Text:  "ᴄʟᴏsᴇ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+		Style: td.ButtonStyleDanger{},
+	}
+
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{toggleBtn, restartBtn, skipBtn, stopBtn},
+			row2,
+			{channelBtn, closeBtn},
+		},
+	}
+}
+
+func buildNowPlayingCaption(chatID int64, song *utils.PlayerCache) string {
+	title := html.EscapeString(truncate(song.Name, 54))
+	if strings.TrimSpace(song.URL) != "" {
+		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+	}
+
+	durTag := "<code>LIVE</code>"
+	if song.Duration > 0 {
+		durTag = fmt.Sprintf("<code>%s</code>", utils.SecToMin(song.Duration))
+	}
+
+	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
+
+	return fmt.Sprintf(
+		"🎧 <b>𝓢𝓽𝓪𝓻𝓽𝓮𝓭 𝓢𝓽𝓻𝓮𝓪𝓶𝓲𝓷𝓰</b>\n\n"+
+			"✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
+			"✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> %s\n"+
+			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s",
+		title,
+		durTag,
+		requester,
+	)
+}
+
+func downloadToTempFile(url string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+
+	resp, err := thumbHTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("thumbnail HTTP %d", resp.StatusCode)
+	}
+
+	tmp, err := os.CreateTemp("", "crispy-thumb-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+
+	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, 10<<20)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+func cropImageTo16x9(srcPath, outPath string) error {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+
+	tmpOut := outPath + ".tmp.jpg"
+	_ = os.Remove(tmpOut)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		ctx,
+		ffmpegPath,
+		"-y",
+		"-i", srcPath,
+		"-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
+		"-frames:v", "1",
+		"-q:v", "3",
+		tmpOut,
+	)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+
+	if err := os.Rename(tmpOut, outPath); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	return nil
+}
+
+// prepareTrackBanner16x9 resolves the track thumbnail cropped to 16:9 (1280x720)
+// or falls back to a default 16:9 music banner when unavailable.
+func prepareTrackBanner16x9(song *utils.PlayerCache) string {
+	thumb := ""
+	if song != nil {
+		thumb = strings.TrimSpace(song.Thumbnail)
+	}
+
+	if thumb != "" {
+		sum := sha256.Sum256([]byte(thumb))
+		cacheDir := filepath.Join(config.DownloadsDir, "thumbs")
+		cachedPath := filepath.Join(cacheDir, fmt.Sprintf("%x_16x9.jpg", sum[:12]))
+		if info, err := os.Stat(cachedPath); err == nil && info.Size() > 0 {
+			return cachedPath
+		}
+
+		if isRemoteBannerURL(thumb) {
+			if rawTmp, err := downloadToTempFile(thumb); err == nil {
+				cropErr := cropImageTo16x9(rawTmp, cachedPath)
+				_ = os.Remove(rawTmp)
+				if cropErr == nil {
+					return cachedPath
+				}
+			}
+			return thumb
+		}
+
+		if info, err := os.Stat(thumb); err == nil && !info.IsDir() {
+			if err := cropImageTo16x9(thumb, cachedPath); err == nil {
+				return cachedPath
+			}
+			return thumb
+		}
+	}
+
+	if playingBg := ensureSingleAnimatedBanner("playing_bg.png"); playingBg != "" {
+		return playingBg
+	}
+	return nextStartBanner()
+}
+
+func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error {
+	if c == nil || song == nil {
+		return nil
+	}
+
+	if reply != nil && reply.Id != 0 {
+		_ = c.DeleteMessages(chatID, []int64{reply.Id}, &td.DeleteMessagesOpts{Revoke: true})
+	}
+
+	_, botUsername := botIdentity(c)
+	caption := buildNowPlayingCaption(chatID, song)
+	autoplay := room.ChatCache.GetAutoplay(chatID)
+	markup := nowPlayingKeyboard(false, autoplay, botUsername, chatID)
+	banner := prepareTrackBanner16x9(song)
+
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	if banner != "" {
+		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		} else {
+			slog.Warn("[NowPlaying] SendPhoto failed; falling back to text card", "banner", banner, "error", err)
+		}
+	}
+
+	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+	return err
+}
+
+func sendPlayGuideCard(c *td.Client, m *td.Message) error {
+	_, botUsername := botIdentity(c)
+
+	caption := "🎵 <b>ʜᴏᴡ ᴛᴏ ᴘʟᴀʏ ᴍᴜsɪᴄ</b>\n\n" +
+		"Please enter a song name, artist, or link after the command.\n\n" +
+		"<blockquote><b>✦ Examples</b>\n" +
+		"<code>/play Kesariya</code>\n" +
+		"<code>/play https://youtu.be/...</code>\n" +
+		"<code>/fplay Believer</code></blockquote>"
+
+	closeBtn := td.InlineKeyboardButton{
+		Text:  "ᴄʟᴏsᴇ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+		Style: td.ButtonStyleDanger{},
+	}
+
+	var rows [][]td.InlineKeyboardButton
+	if botUsername != "" {
+		rows = append(rows, []td.InlineKeyboardButton{
+			{
+				Text:  "ᴀʟʟ ᴄᴏᴍᴍᴀɴᴅs",
+				Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", botUsername)},
+				Style: td.ButtonStylePrimary{},
+			},
+			closeBtn,
+		})
+	} else {
+		rows = append(rows, []td.InlineKeyboardButton{closeBtn})
+	}
+	markup := &td.ReplyMarkupInlineKeyboard{Rows: rows}
+
+	banner := ensureSingleAnimatedBanner("play_guide.png")
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := c.SendAnimation(m.ChatId, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	if banner != "" {
+		if _, err := c.SendPhoto(m.ChatId, bannerInputFile(banner), &td.SendPhotoOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	_, err := c.SendMessage(m.ChatId, caption, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+	return err
+}
+
+func buildProgressTimeline(elapsed, total int32) string {
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	pos := 0
+	if total > 0 {
+		if elapsed > total {
+			elapsed = total
+		}
+		pos = int(math.Round(float64(elapsed) / float64(total) * 8))
+		if pos < 0 {
+			pos = 0
+		}
+		if pos > 8 {
+			pos = 8
+		}
+	}
+
+	var bar strings.Builder
+	for i := 0; i < 9; i++ {
+		if i == pos {
+			bar.WriteRune('●')
+		} else if i < pos {
+			bar.WriteRune('━')
+		} else {
+			bar.WriteRune('─')
+		}
+	}
+
+	endTag := "LIVE"
+	if total > 0 {
+		endTag = utils.SecToMin(total)
+	}
+	return fmt.Sprintf("%s %s %s", utils.SecToMin(elapsed), bar.String(), endTag)
+}
+
+func streamTypeLabel(song *utils.PlayerCache) string {
+	kind := "Audio"
+	if song.IsVideo {
+		kind = "Video"
+	}
+	platform := strings.TrimSpace(song.Platform)
+	switch strings.ToLower(platform) {
+	case "", "unknown":
+		return kind
+	case utils.YouTube:
+		return "YouTube · " + kind
+	case utils.Spotify:
+		return "Spotify · " + kind
+	case utils.Apple:
+		return "Apple Music · " + kind
+	case utils.SoundCloud:
+		return "SoundCloud · " + kind
+	case utils.JioSaavn:
+		return "JioSaavn · " + kind
+	case utils.Telegram:
+		return "Telegram · " + kind
+	default:
+		return strings.ToUpper(platform[:1]) + platform[1:] + " · " + kind
+	}
+}
+
+func playingKeyboard() *td.ReplyMarkupInlineKeyboard {
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "ǫᴜᴇᴜᴇ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_queue")},
+					Style: td.ButtonStylePrimary{},
+				},
+				{
+					Text:  "ᴄʟᴏsᴇ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+					Style: td.ButtonStyleDanger{},
+				},
+			},
+		},
+	}
+}
+
+// playingHandler handles the /playing command.
+func playingHandler(c *td.Client, m *td.Message) error {
+	deleteCmd(c, m)
+	chatID := m.ChatId
+
+	if !room.ChatCache.IsActive(chatID) {
+		_, err := c.SendMessage(
+			chatID,
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
+			&td.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           closeOnlyKeyboard(),
+			},
+		)
+		return err
+	}
+
+	song := room.ChatCache.GetPlayingTrack(chatID)
+	if song == nil {
+		_, err := c.SendMessage(
+			chatID,
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
+			&td.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           closeOnlyKeyboard(),
+			},
+		)
+		return err
+	}
+
+	botName, _ := botIdentity(c)
+	callerID := m.SenderID()
+	if callerID == 0 && m.IsPrivate() {
+		callerID = chatID
+	}
+	callerMention := formatUserMention(callerID, firstName(c, m))
+
+	title := html.EscapeString(truncate(song.Name, 54))
+	if strings.TrimSpace(song.URL) != "" {
+		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+	}
+
+	playedSec, _ := web.Manager.PlayedTime(c, chatID)
+	var elapsed int32
+	if playedSec > 0 && playedSec < math.MaxInt {
+		elapsed = int32(playedSec)
+	}
+	timeline := buildProgressTimeline(elapsed, song.Duration)
+
+	caption := fmt.Sprintf(
+		"🎶 <b>%s</b> · ɴᴏᴡ ᴘʟᴀʏɪɴɢ\n"+
+			"👤 ᴄʜᴇᴄᴋᴇᴅ ʙʏ :- %s\n\n"+
+			"✦ <b>sᴛʀᴇᴀᴍɪɴɢ :-</b> %s\n"+
+			"✦ <b>sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :-</b> %s\n"+
+			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s\n\n"+
+			"<code>%s</code>",
+		botName,
+		callerMention,
+		title,
+		html.EscapeString(streamTypeLabel(song)),
+		formatRequesterHTML(chatID, song.TrackID, song.User),
+		html.EscapeString(timeline),
+	)
+
+	markup := playingKeyboard()
+	banner := ensureSingleAnimatedBanner("playing_bg.png")
+
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	if banner != "" {
+		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+	return err
+}
+
+func buildCompactQueueMessage(c *td.Client, chatID int64) string {
+	queue := room.ChatCache.GetQueue(chatID)
+	if len(queue) == 0 || !room.ChatCache.IsActive(chatID) {
+		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\nNothing is queued in this room right now."
+	}
+
+	current := queue[0]
+	playedTime, _ := web.Manager.PlayedTime(c, chatID)
+	progress := "00:00"
+	if playedTime > 0 && playedTime < math.MaxInt {
+		progress = utils.SecToMin(int32(playedTime))
+	}
+
+	var b strings.Builder
+	b.WriteString("☰ <b>ʀᴏᴏᴍ ǫᴜᴇᴜᴇ</b>\n\n")
+	b.WriteString(fmt.Sprintf("▸ <b>ɴᴏᴡ :-</b> <code>%s</code>\n", html.EscapeString(truncate(current.Name, 45))))
+	b.WriteString(fmt.Sprintf("  <code>%s / %s</code> · %s\n", progress, utils.SecToMin(current.Duration), formatRequesterHTML(chatID, current.TrackID, current.User)))
+
+	if len(queue) > 1 {
+		b.WriteString(fmt.Sprintf("\n<b>ᴜᴘ ɴᴇxᴛ</b> · <code>%d</code>\n", len(queue)-1))
+		for i, song := range queue[1:] {
+			if i >= 10 {
+				break
+			}
+			b.WriteString("<b>")
+			b.WriteString(strconv.Itoa(i + 1))
+			b.WriteString(".</b> ")
+			b.WriteString(html.EscapeString(truncate(song.Name, 42)))
+			b.WriteString(" · <code>")
+			b.WriteString(utils.SecToMin(song.Duration))
+			b.WriteString("</code>\n")
+		}
+		if len(queue) > 11 {
+			b.WriteString(fmt.Sprintf("… +%d more track(s)\n", len(queue)-11))
+		}
+	} else {
+		b.WriteString("\nNo upcoming tracks queued.")
+	}
+
+	return strings.TrimSpace(b.String())
+}

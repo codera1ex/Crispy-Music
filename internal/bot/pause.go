@@ -9,8 +9,6 @@ package bot
 import (
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/web"
-	"fmt"
-	"html"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -32,13 +30,8 @@ func pauseHandler(c *td.Client, m *td.Message) error {
 		return nil
 	}
 
-	markup := web.WebAppControlButtons("pause", c.Me().Usernames.EditableUsername, chatID)
-	_, err := m.ReplyText(
-		c,
-		fmt.Sprintf("⏸ <b>Playback Paused</b> · <code>PAUSED</code>\n────────────────────\n👤 <b>Paused by</b> · %s", html.EscapeString(firstName(c, m))),
-		&td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: markup},
-	)
-	return err
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "⏸ <b>sᴛʀᴇᴀᴍ ᴘᴀᴜsᴇᴅ</b>")
+	return nil
 }
 
 func resumeHandler(c *td.Client, m *td.Message) error {
@@ -58,11 +51,6 @@ func resumeHandler(c *td.Client, m *td.Message) error {
 		return nil
 	}
 
-	markup := web.WebAppControlButtons("resume", c.Me().Usernames.EditableUsername, chatID)
-	_, err := m.ReplyText(
-		c,
-		fmt.Sprintf("▶ <b>Playback Resumed</b> · <code>PLAYING</code>\n────────────────────\n👤 <b>Resumed by</b> · %s", html.EscapeString(firstName(c, m))),
-		&td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: markup},
-	)
-	return err
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "▶️ <b>sᴛʀᴇᴀᴍ ʀᴇsᴜᴍᴇᴅ</b>")
+	return nil
 }

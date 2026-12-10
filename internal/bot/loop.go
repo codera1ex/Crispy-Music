@@ -46,11 +46,11 @@ func loopHandler(c *td.Client, m *td.Message) error {
 
 	room.ChatCache.SetLoopCount(chatID, argsInt)
 
-	badge := fmt.Sprintf("REPEAT ×%d", argsInt)
+	badge := fmt.Sprintf("×%d", argsInt)
 	if argsInt == 0 {
-		badge = "OFF"
+		badge = "ᴏꜰꜰ"
 	}
 
-	_, err = m.ReplyText(c, fmt.Sprintf("🔁 <b>Loop Updated</b> · <code>%s</code>\n👤 <b>By</b> · %s", badge, html.EscapeString(firstName(c, m))), replyOpts)
-	return err
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), fmt.Sprintf("🔁 <b>ʟᴏᴏᴘ sᴇᴛ ᴛᴏ %s</b>", html.EscapeString(badge)))
+	return nil
 }

@@ -105,15 +105,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 				}
 			}
 		}
-		_, _ = m.ReplyText(
-			c,
-			"◈ <b>Crispy Music · Play</b>\n"+
-				"────────────────────\n"+
-				"<b>Usage:</b> <code>/play &lt;song or URL&gt;</code>\n"+
-				"<b>Force:</b> <code>/fplay &lt;song or URL&gt;</code>\n\n"+
-				"<b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>JioSaavn</code> · <code>Apple Music</code>",
-			&td.SendMessageOpts{ReplyMarkup: utils.SupportKeyboard(), ParseMode: "HTML", DisableWebPagePreview: true},
-		)
+		_ = sendPlayGuideCard(c, m)
 		return td.EndGroups
 	}
 
@@ -218,6 +210,7 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 		URL: linkURL, Name: fileName, User: firstName(c, m), TrackID: fileId,
 		Duration: dur, Platform: utils.Telegram, Channel: artist, Thumbnail: web.TelegramThumbnail(thumbnail, mini),
 	}
+	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
 		return err
@@ -287,6 +280,7 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		Thumbnail: song.Thumbnail, TrackID: song.Id, Duration: song.Duration, Channel: song.Channel, Views: song.Views,
 		Platform: song.Platform,
 	}
+	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
 		return err
@@ -328,6 +322,7 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 			Thumbnail: track.Thumbnail, User: firstName(c, m), Platform: track.Platform,
 			URL: track.Url, Channel: track.Channel, Views: track.Views,
 		}
+		recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 		tracksToAdd = append(tracksToAdd, saveCache)
 	}
 
