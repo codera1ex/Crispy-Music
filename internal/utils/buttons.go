@@ -35,18 +35,17 @@ func url(text, link string, style gotdbot.ButtonStyle) gotdbot.InlineKeyboardBut
 	}
 }
 
-var CloseBtn = cb("✕ Close", "play_close", gotdbot.ButtonStyleDanger{})
-var HomeBtn = cb("⌂ Home", "help_back", gotdbot.ButtonStylePrimary{})
-var HelpBtn = cb("☰ Commands", "help_all", gotdbot.ButtonStyleDefault{})
-var UserBtn = cb("Listeners", "help_user", gotdbot.ButtonStyleDefault{})
-var AdminBtn = cb("Admins", "help_admin", gotdbot.ButtonStyleDefault{})
-var OwnerBtn = cb("Owner", "help_owner", gotdbot.ButtonStyleDefault{})
-var DevsBtn = cb("Devs", "help_devs", gotdbot.ButtonStyleDefault{})
-var PlaylistBtn = cb("Playlists", "help_playlist", gotdbot.ButtonStyleDefault{})
+var CloseBtn = cb("ᴄʟᴏsᴇ", "play_close", gotdbot.ButtonStyleDanger{})
+var HomeBtn = cb("ʜᴏᴍᴇ", "help_back", gotdbot.ButtonStylePrimary{})
+var HelpBtn = cb("ʜᴇʟᴘ ᴀɴᴅ ᴄᴏᴍᴍᴀɴᴅ", "help_all", gotdbot.ButtonStyleDefault{})
+var UserBtn = cb("ᴜsᴇʀs", "help_user", gotdbot.ButtonStyleDefault{})
+var AdminBtn = cb("ᴀᴅᴍɪɴs", "help_admin", gotdbot.ButtonStyleDefault{})
+var OwnerBtn = cb("ᴏᴡɴᴇʀ", "help_owner", gotdbot.ButtonStyleDefault{})
+var DevsBtn = cb("ᴅᴇᴠs", "help_devs", gotdbot.ButtonStyleDefault{})
+var PlaylistBtn = cb("ᴘʟᴀʏʟɪsᴛ", "help_playlist", gotdbot.ButtonStyleDefault{})
 
-var SourceCodeBtn = url("GitHub", "https://github.com/codera1ex/crispy-music", gotdbot.ButtonStylePrimary{})
-var channelBtn = url("Updates", config.SupportChannel, gotdbot.ButtonStyleDefault{})
-var groupBtn = url("Support", config.SupportGroup, gotdbot.ButtonStyleDefault{})
+var channelBtn = url("ᴄʜᴀɴɴᴇʟ", config.SupportChannel, gotdbot.ButtonStyleDefault{})
+var groupBtn = url("sᴜᴘᴘᴏʀᴛ", config.SupportGroup, gotdbot.ButtonStyleDefault{})
 
 func SupportKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {
 	return &gotdbot.ReplyMarkupInlineKeyboard{
@@ -111,11 +110,11 @@ func SettingsKeyboard(playMode, adminMode string, cmdDelete bool, language strin
 }
 
 func HelpMenuKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {
+	backBtn := cb("ʙᴀᴄᴋ", "help_back", gotdbot.ButtonStylePrimary{})
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
-			{UserBtn, AdminBtn, OwnerBtn},
-			{PlaylistBtn, DevsBtn},
-			{HomeBtn, CloseBtn},
+			{UserBtn, AdminBtn},
+			{PlaylistBtn, backBtn},
 		},
 	}
 }
@@ -124,14 +123,14 @@ func BackHelpMenuKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{HelpBtn, HomeBtn},
-			{CloseBtn, SourceCodeBtn},
+			{CloseBtn},
 		},
 	}
 }
 
 func AddMeMarkup(username string) *gotdbot.ReplyMarkupInlineKeyboard {
 	addMeBtn := url(
-		"＋ Add Crispy Music to Group",
+		"ᴀᴅᴅ ᴛᴏ ɢʀᴏᴜᴘ",
 		fmt.Sprintf("https://t.me/%s?startgroup=true", username),
 		gotdbot.ButtonStylePrimary{},
 	)
@@ -139,7 +138,7 @@ func AddMeMarkup(username string) *gotdbot.ReplyMarkupInlineKeyboard {
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{addMeBtn},
-			{HelpBtn, SourceCodeBtn},
+			{HelpBtn},
 			{channelBtn, groupBtn},
 		},
 	}

@@ -2,7 +2,6 @@ package bot
 
 import (
 	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
 	"html"
 	"strings"
@@ -12,17 +11,42 @@ import (
 
 func helpHandler(c *td.Client, m *td.Message) error {
 	if !m.IsPrivate() {
-		return startHandler(c, m)
+		deleteCmd(c, m)
+		_, botUsername := botIdentity(c)
+
+		rows := [][]td.InlineKeyboardButton{}
+		if botUsername != "" {
+			rows = append(rows, []td.InlineKeyboardButton{
+				{
+					Text:  "ᴏᴘᴇɴ ᴄᴏᴍᴍᴀɴᴅs",
+					Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", botUsername)},
+					Style: td.ButtonStylePrimary{},
+				},
+				supportButton(),
+			})
+		} else {
+			rows = append(rows, []td.InlineKeyboardButton{supportButton()})
+		}
+
+		richMessage := &td.InputRichMessage{
+			Source: &td.RichMessageSourceHtml{
+				Text: "<p>✦ <b>ᴄᴏᴍᴍᴀɴᴅ ɢᴜɪᴅᴇ</b></p>\n<p>Open a private chat to browse all commands, or use <code>/play</code> and <code>/settings</code> here.</p>",
+			},
+		}
+		_, err := c.SendRichMessage(m.ChatId, richMessage, &td.SendMessageOpts{
+			ReplyMarkup: &td.ReplyMarkupInlineKeyboard{Rows: rows},
+		})
+		return err
 	}
-	if err := sendMenuWidget(c, m, "help"); err == nil {
-		return nil
-	} else {
-		c.Logger.Warnf("help widget unavailable, using rich message: %v", err)
+
+	richMessage := &td.InputRichMessage{
+		Source: &td.RichMessageSourceHtml{
+			Text: helpMainRichHTML(),
+		},
 	}
-	_, err := m.ReplyRichMessageHTML(c,
-		"<h3>Command guide</h3><p>Choose a category below to browse commands.</p>",
-		&td.SendRichTextOpts{ReplyMarkup: utils.HelpMenuKeyboard()},
-	)
+	_, err := c.SendRichMessage(m.ChatId, richMessage, &td.SendMessageOpts{
+		ReplyMarkup: helpMenuKeyboard(),
+	})
 	return err
 }
 
