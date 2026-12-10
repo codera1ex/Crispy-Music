@@ -566,7 +566,7 @@ func sendBroadcastPayload(c *td.Client, targetChatID int64, p *pendingBroadcast)
 			if err != nil {
 				return 0, err
 			}
-			if fwd != nil && len(fwd.Messages) > 0 && fwd.Messages[0] != nil {
+			if fwd != nil && len(fwd.Messages) > 0 && fwd.Messages[0].Id != 0 {
 				return fwd.Messages[0].Id, nil
 			}
 			return 0, nil

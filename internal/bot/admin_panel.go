@@ -69,7 +69,7 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 	chats, _ := store.Instance.GetAllChats()
 	users, _ := store.Instance.GetAllUsers()
 	activeRooms := len(room.ChatCache.GetActiveChats())
-	uptime := getFormattedDuration(int(time.Since(startTime).Seconds()))
+	uptime := getFormattedDuration(time.Since(startTime))
 	loggerOn := store.Instance.GetLoggerStatus()
 
 	loggerText := "ᴏꜰꜰ"
