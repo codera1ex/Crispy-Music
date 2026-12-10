@@ -17,7 +17,7 @@ import (
 func publicBotProfile(user *td.User) map[string]any {
 	name := strings.TrimSpace(user.FirstName + " " + user.LastName)
 	if name == "" {
-		name = "Crispy Music"
+		name = "˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪"
 	}
 	profile := map[string]any{"name": name}
 	if user.Usernames != nil {

@@ -422,6 +422,55 @@ func prepareTrackBanner16x9(song *utils.PlayerCache) string {
 	return nextStartBanner()
 }
 
+var (
+	nowPlayingMsgMu sync.RWMutex
+	nowPlayingMsgs  = make(map[int64]int64)
+)
+
+func setNowPlayingMessageID(chatID, msgID int64) {
+	if chatID == 0 || msgID == 0 {
+		return
+	}
+	nowPlayingMsgMu.Lock()
+	nowPlayingMsgs[chatID] = msgID
+	nowPlayingMsgMu.Unlock()
+}
+
+func clearNowPlayingMessageID(chatID, msgID int64) {
+	if chatID == 0 {
+		return
+	}
+	nowPlayingMsgMu.Lock()
+	if msgID == 0 || nowPlayingMsgs[chatID] == msgID {
+		delete(nowPlayingMsgs, chatID)
+	}
+	nowPlayingMsgMu.Unlock()
+}
+
+func getNowPlayingMessageID(chatID int64) int64 {
+	if chatID == 0 {
+		return 0
+	}
+	nowPlayingMsgMu.RLock()
+	msgID := nowPlayingMsgs[chatID]
+	nowPlayingMsgMu.RUnlock()
+	return msgID
+}
+
+func syncNowPlayingAutoplayMarkup(c *td.Client, chatID int64, enabled bool) {
+	if c == nil || chatID == 0 {
+		return
+	}
+	msgID := getNowPlayingMessageID(chatID)
+	if msgID == 0 {
+		return
+	}
+	_, botUsername := botIdentity(c)
+	paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
+	markup := nowPlayingKeyboard(paused, enabled, botUsername, chatID)
+	_, _ = c.EditMessageReplyMarkup(chatID, msgID, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
+}
+
 func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error {
 	if c == nil || song == nil {
 		return nil
@@ -438,36 +487,45 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 	banner := prepareTrackBanner16x9(song)
 
 	if banner != "" && isAnimatedBanner(banner) {
-		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+		if sentMsg, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
 			Caption:     caption,
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
 			ReplyMarkup: markup,
 		}); err == nil {
+			if sentMsg != nil {
+				setNowPlayingMessageID(chatID, sentMsg.Id)
+			}
 			return nil
 		}
 	}
 
 	if banner != "" {
-		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
+		if sentMsg, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
 			Caption:     caption,
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
 			ReplyMarkup: markup,
 		}); err == nil {
+			if sentMsg != nil {
+				setNowPlayingMessageID(chatID, sentMsg.Id)
+			}
 			return nil
 		} else {
 			slog.Warn("[NowPlaying] SendPhoto failed; falling back to text card", "banner", banner, "error", err)
 		}
 	}
 
-	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+	sentMsg, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,
 	})
+	if err == nil && sentMsg != nil {
+		setNowPlayingMessageID(chatID, sentMsg.Id)
+	}
 	return err
 }
 

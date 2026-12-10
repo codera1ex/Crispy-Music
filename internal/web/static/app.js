@@ -122,7 +122,7 @@ function changed(key, value) {
 function renderBotProfile() {
     const profile = state.botProfile;
     if (!profile || typeof profile !== 'object') return;
-    const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : 'Crispy Music';
+    const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
     const username = typeof profile.username === 'string' && /^[a-zA-Z0-9_]{5,32}$/.test(profile.username) ? profile.username : '';
     const count = Number(profile.monthlyActiveUsers);
     for (const node of document.querySelectorAll('[data-bot-name]')) {
@@ -184,7 +184,7 @@ function participant(user, {voiceParticipant = false} = {}) {
 }
 
 const wideLayout = matchMedia('(min-width: 1100px) and (min-height: 651px)');
-const viewTitles = new Map([['home', 'Crispy Music'], ['search', 'Search'], ['queue', 'Queue'], ['library', 'Library'], ['playlist', 'Playlist'], ['music-collection', 'Collection'], ['artists', 'Artists'], ['artist', 'Artist'], ['profile', 'Settings'], ['settings', 'Settings'], ['mix', 'Similar tracks'], ['history', 'Recently played']]);
+const viewTitles = new Map([['home', '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪'], ['search', 'Search'], ['queue', 'Queue'], ['library', 'Library'], ['playlist', 'Playlist'], ['music-collection', 'Collection'], ['artists', 'Artists'], ['artist', 'Artist'], ['profile', 'Settings'], ['settings', 'Settings'], ['mix', 'Similar tracks'], ['history', 'Recently played']]);
 const settingsTitles = new Map([['account', 'Account'], ['playback', 'Playback'], ['appearance', 'Appearance'], ['room', 'Room settings'], ['partner', 'Partner access']]);
 let settingsSection = 'playback';
 
@@ -257,6 +257,7 @@ function navigate(view, {focus = true} = {}) {
     if (focus) dom['workspace'].focus({preventScroll: true});
     if (view === 'search') dom['search-input'].focus({preventScroll: true});
     if (view === 'library' && state.libraryStatus === 'idle') loadLibrary();
+    renderMix();
     ensureMix();
     ensureMusicShelves();
     updateBackButton();
@@ -264,11 +265,12 @@ function navigate(view, {focus = true} = {}) {
 
 function renderPageTitle() {
     if (state.view === 'home') {
-        text('page-title', 'Crispy Music');
+        const dynamicName = typeof state.botProfile?.name === 'string' && state.botProfile.name.trim() ? state.botProfile.name.trim() : '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
+        text('page-title', dynamicName);
         return;
     }
     const title = state.view === 'settings' ? settingsTitles.get(settingsSection) : state.view === 'playlist' ? selectedPlaylist()?.name : viewTitles.get(state.view);
-    text('page-title', title || 'Crispy Music');
+    text('page-title', title || '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
 }
 
 function updateBackButton() {
@@ -417,6 +419,7 @@ function renderConnection() {
     renderPermissions();
     renderChatStatus();
     renderVoiceLocal();
+    renderMix();
     ensureMix();
     ensureMusicShelves();
 }
@@ -456,9 +459,32 @@ let chatSettingsRequest = null;
 let autoplayRequest = null;
 
 function toggleAutoplay() {
-    if (!canManageSettings() || !state.permissions.allowsWriteToPM || !state.room?.track || autoplayRequest) return;
-    autoplayRequest = send('autoplay');
+    if (autoplayRequest) {
+        renderPermissions();
+        renderMix();
+        return;
+    }
+    if (!canManageSettings()) {
+        renderPermissions();
+        renderMix();
+        notify('Admin permission required to change autoplay.', 'warning');
+        return;
+    }
+    if (!state.room?.track) {
+        renderPermissions();
+        renderMix();
+        notify('Start a track to toggle autoplay.', 'warning');
+        return;
+    }
+    const nextAutoplay = !Boolean(state.room?.autoplay);
+    autoplayRequest = send('autoplay', {enabled: nextAutoplay, autoplay: nextAutoplay});
+    if (!autoplayRequest) {
+        renderPermissions();
+        renderMix();
+        return;
+    }
     renderPermissions();
+    renderMix();
 }
 
 function renderChatSettings() {
@@ -506,7 +532,7 @@ function renderChatSettings() {
     }
     for (const [id, [field]] of chatSettingControls) {
         const node = dom[id];
-        node.disabled = Boolean(chatSettingsRequest) || !editable || (field === 'autoplay' && (!room?.track || !state.permissions.allowsWriteToPM));
+        node.disabled = Boolean(chatSettingsRequest) || !editable || (field === 'autoplay' && !room?.track);
         if (chatSettingsRequest) continue;
         const value = values[field];
         if (field === 'chatCooldown') {
@@ -536,7 +562,8 @@ function renderPermissions() {
     dom['account-message-allow'].hidden = permissions.allowsWriteToPM;
     document.querySelector('[data-action="stop-room"]').disabled = !canControl() || !state.room?.track;
     document.querySelector('[data-action="clear-queue"]').disabled = !canControl() || !state.room?.queue?.length;
-    dom['autoplay-toggle'].disabled = !canManageSettings() || !state.permissions.allowsWriteToPM || !state.room?.track || Boolean(autoplayRequest);
+    dom['autoplay-toggle'].disabled = !canManageSettings() || !state.room?.track || Boolean(autoplayRequest);
+    dom['autoplay-toggle'].checked = Boolean(state.room?.autoplay);
     dom['repeat-select'].disabled = !canManageSettings() || !state.permissions.allowsWriteToPM || !state.room?.track;
     dom['home-play-action'].disabled = !canControl() || !state.room?.track || state.room.track.ready === false;
     dom['music-collection-play'].disabled = !canControl() || !musicCollectionTracks.length;
@@ -574,8 +601,8 @@ function renderRoom() {
     dom['home-requester'].hidden = !track;
     dom['home-track-status'].parentElement.hidden = !track;
     text('home-track-status', track ? track.ready === false ? 'Preparing…' : isPlaying ? 'Playing' : 'Paused' : '');
-    text('home-track-title', track?.title || 'What’s your next play?');
-    text('home-track-artist', track?.artist || (track ? 'Music' : 'Find a song to start listening.'));
+    text('home-track-title', track?.title || '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
+    text('home-track-artist', track?.artist || (track ? 'Music' : 'Your sound. Your world.\nDiscover a soundtrack for every moment.'));
     text('home-requester', track ? `by ${track.user || 'a listener'}` : '');
     dom['home-requester'].title = track ? `Requested by ${track.user || 'a listener'}` : '';
     artwork(dom['home-artwork'], track?.thumbnail);
@@ -629,6 +656,7 @@ function renderRoom() {
     if (state.view === 'music-collection') refreshTracks('music-collection-tracks');
     if (state.view === 'artist') refreshTracks('artist-songs');
     if (state.view === 'mix' && hasPlannedUpNext(room)) navigate('home');
+    renderMix();
     ensureMix();
     ensureMusicShelves();
 }
@@ -1239,7 +1267,7 @@ function renderMix() {
     }).slice(0, autoplayBatch ? 10 : 6);
     text('mix-summary', mix.status === 'ready' ? trackCount(results.length) : mix.status === 'loading' ? 'Finding tracks…' : '');
     const autoplay = Boolean(state.room?.autoplay);
-    dom['mix-button'].disabled = !canManageSettings() || !state.permissions.allowsWriteToPM || !track || Boolean(autoplayRequest);
+    dom['mix-button'].disabled = !canManageSettings() || !track || Boolean(autoplayRequest);
     dom['mix-button'].checked = autoplay;
     dom['mix-button'].setAttribute('aria-busy', String(Boolean(autoplayRequest)));
     dom['mix-button'].setAttribute('aria-label', 'Autoplay');

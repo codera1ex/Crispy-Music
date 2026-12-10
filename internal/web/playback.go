@@ -27,9 +27,15 @@ import (
 // NowPlayingNotifier sends or updates the chat Now Playing card when a track begins playing.
 type NowPlayingNotifier func(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error
 
+// AutoplayNotifier synchronizes Telegram inline playback buttons when autoplay changes in the Mini App.
+type AutoplayNotifier func(bot *td.Client, chatID int64, enabled bool)
+
 var (
 	nowPlayingNotifierMu sync.RWMutex
 	nowPlayingNotifier   NowPlayingNotifier
+
+	autoplayNotifierMu sync.RWMutex
+	autoplayNotifier   AutoplayNotifier
 )
 
 // RegisterNowPlayingNotifier sets a custom UI handler for active track announcements.
@@ -37,6 +43,22 @@ func RegisterNowPlayingNotifier(fn NowPlayingNotifier) {
 	nowPlayingNotifierMu.Lock()
 	nowPlayingNotifier = fn
 	nowPlayingNotifierMu.Unlock()
+}
+
+// RegisterAutoplayNotifier registers a callback to sync Telegram inline keyboards when autoplay toggles.
+func RegisterAutoplayNotifier(fn AutoplayNotifier) {
+	autoplayNotifierMu.Lock()
+	autoplayNotifier = fn
+	autoplayNotifierMu.Unlock()
+}
+
+func notifyAutoplayChanged(bot *td.Client, chatID int64, enabled bool) {
+	autoplayNotifierMu.RLock()
+	notifier := autoplayNotifier
+	autoplayNotifierMu.RUnlock()
+	if notifier != nil && bot != nil {
+		go notifier(bot, chatID, enabled)
+	}
 }
 
 // SetAutoplay updates the room's autoplay state and notifies connected WebSocket clients.
@@ -248,6 +270,7 @@ func setAutoplay(bot *td.Client, chatID int64, enabled bool) {
 	activeRoom.transitionID++
 	activeRoom.isTransitioning = false
 	activeRoom.mu.Unlock()
+	notifyAutoplayChanged(bot, chatID, enabled)
 }
 
 func SetPlaybackSequence(bot *td.Client, chatID int64, tracks []*utils.PlayerCache, collection bool) {
@@ -259,12 +282,17 @@ func SetPlaybackSequence(bot *td.Client, chatID int64, tracks []*utils.PlayerCac
 	}
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
-	if collection {
+	autoplayChanged := false
+	if collection && room.ChatCache.GetAutoplay(chatID) {
 		room.ChatCache.SetAutoplay(chatID, false)
+		autoplayChanged = true
 	}
 	activeRoom.nextTracks = tracks
 	activeRoom.autoplaySeed = nil
 	activeRoom.mu.Unlock()
+	if autoplayChanged {
+		notifyAutoplayChanged(bot, chatID, false)
+	}
 }
 
 func roomRecommendations(ctx context.Context, chatID int64, seed string, limit int) ([]utils.GetUrlTrack, error) {

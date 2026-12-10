@@ -158,7 +158,7 @@ export async function musicAPI(path, options = {}) {
         ...options,
         headers: {'X-Telegram-Init-Data': launch.initData, ...(options.body ? {'Content-Type': 'application/json'} : {})}
     });
-    if (!response.ok) throw new Error(response.status === 401 ? 'Open Crispy Music in Telegram to browse music.' : 'YouTube Music is unavailable. Try again.');
+    if (!response.ok) throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to browse music.' : 'YouTube Music is unavailable. Try again.');
     return response.json();
 }
 
@@ -322,7 +322,7 @@ export async function searchAPI(query, signal) {
         signal,
         headers: {'X-Telegram-Init-Data': launch.initData}
     });
-    if (!response.ok) throw new Error(response.status === 401 ? 'Open Crispy Music in Telegram to search music.' : 'Search is unavailable. Try again.');
+    if (!response.ok) throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to search music.' : 'Search is unavailable. Try again.');
     const data = await response.json();
     if (data.error) throw new Error(data.error);
     if (Number.isSafeInteger(data.maxDuration) && data.maxDuration > 0) state.limits.maxTrackDuration = data.maxDuration;

@@ -1,4 +1,4 @@
-@import url("/static/tokens.css?v=93");
+@import url("/static/tokens.css?v=94");
 
 :root {
     --page-padding: 24px;
@@ -8531,15 +8531,15 @@ dialog,
     inset: -30%;
     pointer-events: none;
     background-image:
-        radial-gradient(circle, rgba(255, 255, 255, 0.72) 1.3px, transparent 1.8px),
-        radial-gradient(circle, rgba(252, 231, 243, 0.65) 1px, transparent 1.6px),
-        radial-gradient(circle, rgba(199, 210, 254, 0.65) 1.5px, transparent 2px);
+        radial-gradient(circle, rgba(255, 255, 255, 0.76) 1.3px, transparent 1.8px),
+        radial-gradient(circle, rgba(252, 231, 243, 0.68) 1px, transparent 1.6px),
+        radial-gradient(circle, rgba(199, 210, 254, 0.68) 1.5px, transparent 2px);
     background-size: 92px 92px, 130px 130px, 170px 170px;
-    opacity: .42;
-    animation: melodyHeroSparkles 18s linear infinite;
+    opacity: .46;
+    animation: melodySnowDrift 18s linear infinite;
 }
 
-@keyframes melodyHeroSparkles {
+@keyframes melodySnowDrift {
     0% { transform: translate3d(0, 0, 0); }
     100% { transform: translate3d(92px, -92px, 0); }
 }
@@ -8558,16 +8558,19 @@ dialog,
 }
 
 .now-feature.is-empty .feature-copy::before {
-    content: "✨ YOUR SOUND. YOUR WORLD.\A˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪";
+    content: "✨ YOUR SOUND. YOUR WORLD.";
     display: block;
-    white-space: pre-line;
     margin-bottom: 6px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.16em;
-    line-height: 1.8;
+    line-height: 1.4;
     color: #fde7f3;
     text-shadow: 0 2px 10px rgba(27, 34, 54, 0.45);
+}
+
+.now-feature.is-empty .feature-copy > p {
+    white-space: pre-line;
 }
 
 .now-feature .feature-copy h2 {
@@ -9095,23 +9098,108 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
     box-shadow: 0 0 16px rgba(168, 85, 247, 0.65), 0 2px 8px rgba(30, 27, 75, 0.28);
 }
 
-/* Pastel Lock / Session Gate Screen */
+/* Pastel Animated "Join Your Room" (#session-notice) Screen */
 .session-notice {
-    background: var(--ambient), var(--canvas);
+    background: #f6f3fa;
+    overflow-x: hidden;
+}
+
+.session-bg {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 0;
 }
 
 .session-frame {
-    padding: clamp(20px, 3.2vw, 36px);
-    border: 1px solid var(--glass-edge);
-    background: var(--glass);
-    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate, 145%));
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate, 145%));
+    position: relative;
+    z-index: 1;
+    padding: clamp(22px, 3.4vw, 38px);
+    border-radius: 28px;
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.84);
+    box-shadow:
+        0 24px 60px rgba(109, 40, 217, 0.14),
+        0 0 0 1px rgba(168, 85, 247, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(22px) saturate(145%);
+    -webkit-backdrop-filter: blur(22px) saturate(145%);
+    animation: melodyFrameGlow 6s ease-in-out infinite alternate;
+}
+
+@keyframes melodyFrameGlow {
+    0% {
+        box-shadow:
+            0 24px 60px rgba(109, 40, 217, 0.12),
+            0 0 0 1px rgba(168, 85, 247, 0.14),
+            inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    100% {
+        box-shadow:
+            0 26px 66px rgba(236, 72, 153, 0.16),
+            0 0 0 1px rgba(236, 72, 153, 0.24),
+            inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
 }
 
 .session-copy h1 {
     font-weight: 700;
     letter-spacing: -.035em;
     color: var(--text);
+}
+
+.session-sleeve {
+    position: relative;
+    display: grid;
+    place-items: center;
+}
+
+.session-orbit-ring {
+    position: absolute;
+    width: 118px;
+    height: 118px;
+    border-radius: 50%;
+    border: 1.5px dashed rgba(168, 85, 247, 0.34);
+    animation: orbitCW 16s linear infinite;
+    z-index: 1;
+}
+
+.session-emblem-badge {
+    position: relative;
+    z-index: 2;
+    width: 82px;
+    height: 82px;
+    border-radius: 24px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, #c7d2fe 0%, #e9d5ff 52%, #fbcfe8 100%);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    box-shadow:
+        0 18px 36px rgba(168, 85, 247, 0.22),
+        0 6px 18px rgba(236, 72, 153, 0.18),
+        inset 0 2px 6px rgba(255, 255, 255, 0.78);
+    animation: melodyEmblemFloat 3.4s ease-in-out infinite;
+}
+
+.session-cover:not([hidden]) {
+    position: relative;
+    z-index: 3;
+    border-radius: 20px;
+    box-shadow:
+        0 18px 42px rgba(109, 40, 217, 0.24),
+        0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+
+.session-sleeve:has(.session-cover:not([hidden])) .session-emblem-badge {
+    display: none;
+}
+
+.session-record {
+    position: absolute;
+    inset: 0;
+    opacity: .18;
+    pointer-events: none;
 }
 
 .session-record .record-surface {
@@ -9128,6 +9216,99 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
     fill: rgba(243, 232, 255, 0.9);
     stroke: rgba(168, 85, 247, 0.45);
     stroke-width: 1.5;
+}
+
+.session-notice.is-entry .session-art {
+    order: 2;
+    width: 100%;
+    padding: 16px 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+}
+
+.session-steps:not([hidden]) {
+    border-top-color: var(--line);
+    gap: 2px;
+}
+
+.session-steps li {
+    padding: 10px 2px;
+    border-radius: 0;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    animation: melodyStepSlide 360ms cubic-bezier(.16, 1, .3, 1) backwards;
+    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), color 200ms ease;
+}
+
+.session-steps li:last-child {
+    border-bottom: 0;
+}
+
+.session-steps li:nth-child(2) {
+    animation-delay: 80ms;
+}
+
+.session-steps li:nth-child(3) {
+    animation-delay: 160ms;
+}
+
+.session-steps li:hover {
+    transform: translateX(3px);
+}
+
+@keyframes melodyStepSlide {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+#session-primary {
+    border-radius: 999px;
+    background: linear-gradient(135deg, #fbcfe8 0%, #e9d5ff 50%, #fed7aa 100%);
+    color: #1e1b4b;
+    font-weight: 700;
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow:
+        0 12px 28px rgba(236, 72, 153, 0.24),
+        0 0 0 1px rgba(168, 85, 247, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    animation: melodyJoinPulse 3.2s ease-in-out infinite;
+    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), box-shadow 220ms ease, filter 180ms ease;
+}
+
+#session-primary:hover:enabled {
+    filter: brightness(1.03);
+    transform: translateY(-2px);
+    box-shadow: 0 16px 34px rgba(236, 72, 153, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+#session-primary:active:enabled {
+    transform: scale(.97);
+}
+
+@keyframes melodyJoinPulse {
+    0%, 100% {
+        box-shadow:
+            0 12px 28px rgba(236, 72, 153, 0.24),
+            0 0 0 1px rgba(168, 85, 247, 0.14),
+            inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    }
+    50% {
+        box-shadow:
+            0 14px 36px rgba(168, 85, 247, 0.32),
+            0 0 0 3px rgba(251, 207, 232, 0.38),
+            inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
 }
 
 .write-access-notice:not([hidden]) {
@@ -9175,7 +9356,7 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
 
     .session-frame {
         padding: 20px 18px;
-        border-radius: 22px;
+        border-radius: 26px;
     }
 
     .session-layout {
@@ -9205,6 +9386,11 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
     .melody-emblem,
     .melody-emblem-bars span,
     .melody-splash-title,
+    .session-frame,
+    .session-orbit-ring,
+    .session-emblem-badge,
+    .session-steps li,
+    #session-primary,
     .workspace::before,
     .workspace::after,
     #home-view > .now-feature::after,
@@ -9231,7 +9417,9 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
     #home-play-action:hover:enabled,
     #home-queue-action:hover:enabled,
     #home-languages-items .music-shelf-card:hover,
-    #home-view .music-shelf-card:hover {
+    #home-view .music-shelf-card:hover,
+    .session-steps li:hover,
+    #session-primary:hover:enabled {
         transform: none;
     }
 }

@@ -455,6 +455,7 @@ type ClientMessage struct {
 	CmdDelete         *bool        `json:"cmdDelete,omitempty"`
 	AutoDelete        *bool        `json:"autoDelete,omitempty"`
 	AutoDeleteMinutes *int         `json:"autoDeleteMinutes,omitempty"`
+	Enabled           *bool        `json:"enabled,omitempty"`
 	Autoplay          *bool        `json:"autoplay,omitempty"`
 	PublicAccess      *bool        `json:"publicAccess,omitempty"`
 	SDP               string       `json:"sdp,omitempty"`
@@ -1108,17 +1109,17 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		HubInstance.BroadcastRoomState(bot, client.RoomID)
 
 	case "autoplay":
-		userID, isAdmin, _, _, allowsWriteToPM, _ := client.GetInfo()
-		if userID == 0 || !allowsWriteToPM {
-			sendErrorCode(client, "Allow bot messages to control playback. Use Allow messages in the warning above.", "write_access_required")
+		userID, isAdmin, _, _, _, _ := client.GetInfo()
+		if userID == 0 {
+			sendError(client, "Telegram authentication required.")
 			return
 		}
 		if !isAdmin {
 			sendError(client, "Admin permission required to change autoplay settings.")
 			return
 		}
-		if client.RoomID < 0 {
-			if err := room.SettingsAccess(bot, client.RoomID, userID, "autoplay"); err != nil {
+		if client.RoomID < 0 && !slices.Contains(config.DEVS, userID) && (store.Instance == nil || !store.Instance.IsAdmin(client.RoomID, userID)) {
+			if err := room.SettingsAccess(bot, client.RoomID, userID, "main"); err != nil {
 				sendError(client, err.Error())
 				return
 			}
@@ -1127,8 +1128,13 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendError(client, "Bot is not streaming.")
 			return
 		}
-		curr := room.ChatCache.GetAutoplay(client.RoomID)
-		setAutoplay(bot, client.RoomID, !curr)
+		nextAutoplay := !room.ChatCache.GetAutoplay(client.RoomID)
+		if msg.Enabled != nil {
+			nextAutoplay = *msg.Enabled
+		} else if msg.Autoplay != nil {
+			nextAutoplay = *msg.Autoplay
+		}
+		setAutoplay(bot, client.RoomID, nextAutoplay)
 		HubInstance.BroadcastRoomState(bot, client.RoomID)
 
 	case "remove":

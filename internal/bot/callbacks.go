@@ -23,6 +23,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	if strings.Contains(data, "play_close") {
 		_ = cb.Answer(c, "Closing...", &td.CallbackAnswerOpts{ShowAlert: false})
 		cancelPlayingTickerForMessage(cb.ChatId, cb.MessageId)
+		clearNowPlayingMessageID(cb.ChatId, cb.MessageId)
 		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
 		return nil
 	}
@@ -57,6 +58,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if strings.Contains(data, "play_stop") {
+		clearNowPlayingMessageID(chatID, cb.MessageId)
 		web.StopPlayback(c, chatID)
 		_ = cb.Answer(c, "Stream stopped.", nil)
 		_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
@@ -79,6 +81,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	switch {
 	case strings.Contains(data, "play_skip"):
+		clearNowPlayingMessageID(chatID, cb.MessageId)
 		_ = cb.Answer(c, "Track skipped.", nil)
 		_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
 		sendActionFeedback(c, chatID, cb.SenderUserId, userName, "⏭ <b>ᴛʀᴀᴄᴋ sᴋɪᴘᴘᴇᴅ</b>")
@@ -121,6 +124,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 
 	case data == "play_autoplay":
+		setNowPlayingMessageID(chatID, cb.MessageId)
 		nextAutoplay := !room.ChatCache.GetAutoplay(chatID)
 		web.SetAutoplay(c, chatID, nextAutoplay)
 		statusText := "Autoplay: OFF"

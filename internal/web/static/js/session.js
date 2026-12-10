@@ -140,19 +140,19 @@ export function createSessionScreen({startListening}) {
             title: 'Reconnect through\nTelegram.',
             description: 'Your Telegram session could not be verified. Reopen the player from a fresh bot message.',
             status: 'Session unavailable',
-            steps: ['Go back to your Telegram chat.', 'Open a fresh player button from Crispy Music.']
+            steps: ['Go back to your Telegram chat.', 'Open a fresh player button from ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.']
         },
         private_room_owner_required: {
             title: 'This is someone\nelse’s room.',
-            description: 'Personal rooms belong to the account that opened them. Open your own player from your chat with Crispy Music.',
+            description: 'Personal rooms belong to the account that opened them. Open your own player from your chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.',
             status: 'Personal room',
-            steps: ['Return to your private chat with Crispy Music.', 'Send /player and open your own room.']
+            steps: ['Return to your private chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and open your own room.']
         },
         invalid_room_identity: {
             title: 'Open your\nmusic player.',
-            description: 'Open Crispy Music from a player button in your Telegram group or private bot chat.',
+            description: 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ from a player button in your Telegram group or private bot chat.',
             status: 'Room link needed',
-            steps: ['Open your group or private chat with Crispy Music.', 'Send /player and use its player button.']
+            steps: ['Open your group or private chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and use its player button.']
         },
         signed_room_mismatch: {
             title: 'Open a fresh\nroom link.',
@@ -162,9 +162,9 @@ export function createSessionScreen({startListening}) {
         },
         telegram_required: {
             title: 'Good music.\nBetter together.',
-            description: 'Crispy Music rooms open inside Telegram. Use a player button in your group or private chat with the bot to join.',
+            description: '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ rooms open inside Telegram. Use a player button in your group or private chat with the bot to join.',
             status: 'Open in Telegram',
-            steps: ['Find Crispy Music in your Telegram chat.', 'Send /player and open its player button.']
+            steps: ['Find ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in your Telegram chat.', 'Send /player and open its player button.']
         },
         session_in_use: {
             title: 'You’re already\nconnected elsewhere.',
@@ -280,10 +280,10 @@ export function createSessionScreen({startListening}) {
         steps.hidden = !view.steps;
         primary.hidden = passwordRequired;
         primary.disabled = code === 'connecting';
-        primaryLabel.textContent = code === 'connecting' ? 'Connecting…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to Crispy Music');
+        primaryLabel.textContent = code === 'connecting' ? 'Connecting…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
         primaryIcon.setAttribute('href', `/static/assets/icons.svg?v=90#${view.retry ? 'restart' : view.action ? 'volume' : 'logout'}`);
         secondary.hidden = !view.retry && !view.action && !passwordRequired;
-        secondary.textContent = platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to Crispy Music';
+        secondary.textContent = platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
         hint.hidden = true;
         screen.hidden = false;
         app.hidden = true;
