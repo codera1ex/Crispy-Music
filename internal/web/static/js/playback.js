@@ -3,6 +3,7 @@ import {canControl, emit, notify, on, playbackPosition, preferences, safeURL, se
 
 export function createPlayback(audio) {
     let source = '';
+    let activeTrackKey = '';
     let mediaAvailable = false;
     let hls = null;
     let hlsScript = null;
@@ -104,7 +105,8 @@ export function createPlayback(audio) {
     function seekToRoom() {
         if (audio.readyState < 1 || audio.seeking || !source || pendingSeek !== null) return;
         const target = playbackPosition();
-        if (Math.abs(audio.currentTime - target) > 1.2) {
+        const threshold = document.hidden ? 3.5 : 1.5;
+        if (Math.abs(audio.currentTime - target) > threshold) {
             try {
                 audio.currentTime = target;
             } catch { /* The stream may not be seekable until metadata arrives. */
@@ -166,12 +168,22 @@ export function createPlayback(audio) {
     function synchronize() {
         if (disposed) return;
         const track = state.room?.track;
-        let url = track && track.ready !== false ? safeURL(track.audioUrl) : '';
-        const parsed = url ? new URL(url) : null;
+        const baseUrl = track && track.ready !== false ? safeURL(track.audioUrl) : '';
+        const trackKey = track ? `${track.id ?? ''}|${track.url ?? ''}|${baseUrl}` : '';
+        let url = baseUrl;
+        const parsed = baseUrl ? new URL(baseUrl) : null;
         if (parsed?.origin === location.origin && parsed.pathname === '/stream') {
-            url = state.streamToken ? `${url}&session=${encodeURIComponent(state.streamToken)}` : '';
+            url = state.streamToken ? `${baseUrl}&session=${encodeURIComponent(state.streamToken)}` : source;
         }
-        if (url !== source) load(url);
+        if (!track || track.ready === false || !baseUrl) {
+            activeTrackKey = '';
+            if (source) load('');
+        } else if (trackKey !== activeTrackKey || !source) {
+            activeTrackKey = trackKey;
+            load(url);
+        } else if (url && url !== source) {
+            source = url;
+        }
         if (track?.ready === false) {
             status('Preparing the track…');
             return;
@@ -185,14 +197,19 @@ export function createPlayback(audio) {
             status('');
             return;
         }
-        seekToRoom();
-        if (readyToPlay()) play(); else {
+        const roomPlaying = state.room.playback?.status === 'playing';
+        const transportAlive = state.connection === 'connected' || state.connection === 'reconnecting' || state.connection === 'connecting';
+        const canKeepPlaying = roomPlaying && transportAlive && state.permissions.userId && track.ready !== false && source && mediaAvailable;
+        if (canKeepPlaying) {
+            seekToRoom();
+            if (state.connection === 'connected') play();
+        } else {
             if (bufferingTimer) {
                 clearTimeout(bufferingTimer);
                 bufferingTimer = null;
             }
-            audio.pause();
-            if (state.room.playback.status !== 'playing') status('Paused');
+            if (!roomPlaying || state.connection === 'closed') audio.pause();
+            if (!roomPlaying) status('Paused');
         }
         emit('progress', pendingSeek ?? playbackPosition());
     }
@@ -286,9 +303,39 @@ export function createPlayback(audio) {
             emit('progress', playbackPosition());
         }
     });
+    function syncMediaSession() {
+        if (!('mediaSession' in navigator)) return;
+        const track = state.room?.track;
+        if (!track) {
+            navigator.mediaSession.metadata = null;
+            navigator.mediaSession.playbackState = 'none';
+            return;
+        }
+        const art = safeURL(track.artwork || track.thumbnail || '');
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: track.title || track.name || 'Melody Music',
+                artist: track.artist || track.channel || 'Live Room',
+                album: 'Melody × Music',
+                ...(art ? {artwork: [{src: art, sizes: '512x512', type: 'image/jpeg'}]} : {}),
+            });
+            navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+        } catch {}
+    }
+
+    if ('mediaSession' in navigator) {
+        const setAction = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch {} };
+        setAction('play', () => { if (canControl() && state.room?.playback?.status !== 'playing') send('resume'); else audio.play().catch(() => {}); });
+        setAction('pause', () => { if (canControl() && state.room?.playback?.status === 'playing') send('pause'); else audio.pause(); });
+        setAction('nexttrack', () => { if (canControl()) send('skip'); });
+        audio.addEventListener('play', syncMediaSession);
+        audio.addEventListener('pause', syncMediaSession);
+        audio.addEventListener('ended', syncMediaSession);
+        on('room', syncMediaSession);
+    }
+
     on('transport-lost', () => {
-        audio.pause();
-        status('Reconnecting your player…');
+        if (audio.paused) status('Reconnecting your player…');
     });
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) synchronize();
