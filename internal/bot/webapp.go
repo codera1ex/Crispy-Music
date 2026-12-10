@@ -7,27 +7,149 @@
 package bot
 
 import (
+	"fmt"
+	"html"
+	"strconv"
+	"strings"
+
+	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
-	"strconv"
 
 	td "github.com/AshokShau/gotdbot"
 )
 
+func styleWebAppMarkup(base *td.ReplyMarkupInlineKeyboard, includeFooter bool) *td.ReplyMarkupInlineKeyboard {
+	if base == nil || len(base.Rows) == 0 {
+		return base
+	}
+
+	lastRowIdx := len(base.Rows) - 1
+	if len(base.Rows[lastRowIdx]) > 0 {
+		btn := &base.Rows[lastRowIdx][0]
+		if _, isCallback := btn.Type.(*td.InlineKeyboardButtonTypeCallback); isCallback {
+			btn.Text = "ᴠᴇʀɪꜰʏ & ᴏᴘᴇɴ"
+		} else {
+			btn.Text = "ᴏᴘᴇɴ ʀᴏᴏᴍ"
+		}
+		btn.Style = td.ButtonStylePrimary{}
+	}
+
+	if includeFooter {
+		base.Rows = append(base.Rows, []td.InlineKeyboardButton{
+			{
+				Text:  "ᴄʜᴀɴɴᴇʟ",
+				Type:  &td.InlineKeyboardButtonTypeUrl{Url: channelURL},
+				Style: td.ButtonStyleDefault{},
+			},
+			{
+				Text:  "ᴄʟᴏsᴇ",
+				Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+				Style: td.ButtonStyleDanger{},
+			},
+		})
+	}
+
+	return base
+}
+
+func buildWebAppCaption(c *td.Client, m *td.Message) string {
+	chatID := m.ChatId
+	botName, _ := botIdentity(c)
+	callerID := m.SenderID()
+	if callerID == 0 && m.IsPrivate() {
+		callerID = chatID
+	}
+	callerMention := formatUserMention(callerID, firstName(c, m))
+
+	roomScope := "ɢʀᴏᴜᴘ sᴏᴜɴᴅsᴛᴀɢᴇ"
+	if chatID >= 0 {
+		roomScope = "ᴘʀɪᴠᴀᴛᴇ sᴛᴜᴅɪᴏ"
+	}
+
+	autoplayTag := "ᴏꜰꜰ"
+	if room.ChatCache.GetAutoplay(chatID) {
+		autoplayTag = "ᴏɴ"
+	}
+
+	if room.ChatCache.IsActive(chatID) {
+		if song := room.ChatCache.GetPlayingTrack(chatID); song != nil {
+			title := html.EscapeString(truncate(song.Name, 48))
+			if strings.TrimSpace(song.URL) != "" {
+				title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+			}
+			queueCount := len(room.ChatCache.GetQueue(chatID))
+			return fmt.Sprintf(
+				"🎧 <b>%s</b> · ᴡᴇʙ ʀᴏᴏᴍ\n"+
+					"👤 ᴏᴘᴇɴᴇᴅ ʙʏ :- %s\n\n"+
+					"<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n"+
+					"✦ <b>ᴛʀᴀᴄᴋ :-</b> %s\n"+
+					"✦ <b>ǫᴜᴇᴜᴇ :-</b> <code>%d</code> · <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n"+
+					"✦ <b>ʀᴏᴏᴍ :-</b> <code>%s</code>\n\n"+
+					"Tap below to launch the synced Mini App &amp; live voice room.</blockquote>",
+				botName,
+				callerMention,
+				title,
+				queueCount,
+				autoplayTag,
+				roomScope,
+			)
+		}
+	}
+
+	return fmt.Sprintf(
+		"🎧 <b>%s</b> · ᴡᴇʙ ʀᴏᴏᴍ\n"+
+			"👤 ᴏᴘᴇɴᴇᴅ ʙʏ :- %s\n\n"+
+			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n"+
+			"✦ <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n"+
+			"✦ <b>ʀᴏᴏᴍ :-</b> <code>%s</code>\n\n"+
+			"Tap below to open the Mini App lounge, search tracks, and queue songs.</blockquote>",
+		botName,
+		callerMention,
+		autoplayTag,
+		roomScope,
+	)
+}
+
 func webAppCommandHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	chatID := m.ChatId
-	botUsername := c.Me().Usernames.EditableUsername
+	_, botUsername := botIdentity(c)
 
-	text := "◈ <b>Crispy Music · Room Player</b>\n" +
-		"────────────────────\n" +
-		"Tap below to launch the synchronized Mini App player and voice lounge for this chat."
-	_, err := m.ReplyText(c, text, &td.SendMessageOpts{
-		ParseMode:   "HTML",
-		ReplyMarkup: web.WebAppControlButtons("webapp", botUsername, chatID),
+	caption := buildWebAppCaption(c, m)
+	markup := styleWebAppMarkup(web.WebAppControlButtons("webapp", botUsername, chatID), true)
+
+	banner := resolvePlayingPhotoBanner()
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	if banner != "" {
+		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
 	})
-
 	return err
 }
 
@@ -46,8 +168,10 @@ func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) er
 		return cb.Answer(c, "Unable to verify this group right now. Try again later.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
 
+	_, botUsername := botIdentity(c)
+	markup := styleWebAppMarkup(utils.WebAppControlButtons(mode, botUsername, cb.ChatId), mode == "webapp")
 	_, err = c.EditMessageReplyMarkup(cb.ChatId, cb.MessageId, &td.EditMessageReplyMarkupOpts{
-		ReplyMarkup: utils.WebAppControlButtons(mode, c.Me().Usernames.EditableUsername, cb.ChatId),
+		ReplyMarkup: markup,
 	})
 
 	if err != nil {
@@ -56,5 +180,5 @@ func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) er
 		return nil
 	}
 
-	return cb.Answer(c, "Group ready. Tap Open Web App Player to join.", &td.CallbackAnswerOpts{ShowAlert: true})
+	return cb.Answer(c, "Group verified. Tap Open Room to join.", &td.CallbackAnswerOpts{ShowAlert: true})
 }
