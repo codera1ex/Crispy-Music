@@ -22,6 +22,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	data := cb.DataString()
 	if strings.Contains(data, "play_close") {
 		_ = cb.Answer(c, "Closing...", &td.CallbackAnswerOpts{ShowAlert: false})
+		cancelPlayingTickerForMessage(cb.ChatId, cb.MessageId)
 		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
 		return nil
 	}

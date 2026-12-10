@@ -147,20 +147,20 @@ func settingsPanelKeyboard(chatID int64, playMode, adminMode string, cmdDelete b
 		rows = append(rows, timers)
 	}
 
-	playStyle := td.ButtonStyleDefault{}
+	var playStyle td.ButtonStyle = td.ButtonStyleDefault{}
 	if playMode == utils.Admins {
 		playStyle = td.ButtonStylePrimary{}
 	}
-	adminStyle := td.ButtonStyleDefault{}
+	var adminStyle td.ButtonStyle = td.ButtonStyleDefault{}
 	if adminMode == utils.Admins {
 		adminStyle = td.ButtonStylePrimary{}
 	}
-	delStyle := td.ButtonStyleDefault{}
+	var delStyle td.ButtonStyle = td.ButtonStyleDefault{}
 	if cmdDelete {
 		delStyle = td.ButtonStylePrimary{}
 	}
 	chatTag := "ᴅɪsᴀʙʟᴇᴅ"
-	chatStyle := td.ButtonStyleDefault{}
+	var chatStyle td.ButtonStyle = td.ButtonStyleDefault{}
 	if chatEnabled {
 		chatTag = "ᴇɴᴀʙʟᴇᴅ"
 		chatStyle = td.ButtonStylePrimary{}

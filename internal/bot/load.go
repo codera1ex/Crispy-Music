@@ -77,6 +77,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))
 	c.OnUpdateNewCallbackQuery(startCallbackHandler, callbackquery.Prefix("start_"))
 	c.OnUpdateNewCallbackQuery(helpCallbackHandler, callbackquery.Prefix("help_"))
+	c.OnUpdateNewCallbackQuery(playingTimelineCallbackHandler, callbackquery.Prefix("playing_"))
 	c.OnUpdateNewCallbackQuery(playCallbackHandler, callbackquery.Prefix("play_"))
 	c.OnUpdateNewCallbackQuery(func(client *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery) error {
 		return settingsCallbackHandler(client, cb, cancelCleanup)

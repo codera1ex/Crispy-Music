@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/config"
@@ -464,17 +465,17 @@ func buildProgressTimeline(elapsed, total int32) string {
 		if elapsed > total {
 			elapsed = total
 		}
-		pos = int(math.Round(float64(elapsed) / float64(total) * 8))
+		pos = int(math.Round(float64(elapsed) / float64(total) * 9))
 		if pos < 0 {
 			pos = 0
 		}
-		if pos > 8 {
-			pos = 8
+		if pos > 9 {
+			pos = 9
 		}
 	}
 
 	var bar strings.Builder
-	for i := 0; i < 9; i++ {
+	for i := 0; i < 10; i++ {
 		if i == pos {
 			bar.WriteRune('●')
 		} else if i < pos {
@@ -517,9 +518,16 @@ func streamTypeLabel(song *utils.PlayerCache) string {
 	}
 }
 
-func playingKeyboard() *td.ReplyMarkupInlineKeyboard {
+func playingKeyboard(elapsed, total int32) *td.ReplyMarkupInlineKeyboard {
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  buildProgressTimeline(elapsed, total),
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("playing_timeline")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
 			{
 				{
 					Text:  "ǫᴜᴇᴜᴇ",
@@ -534,6 +542,198 @@ func playingKeyboard() *td.ReplyMarkupInlineKeyboard {
 			},
 		},
 	}
+}
+
+type playingTickerEntry struct {
+	cancel context.CancelFunc
+	msgID  int64
+}
+
+var (
+	playingTickersMu sync.Mutex
+	playingTickers   = make(map[int64]*playingTickerEntry)
+)
+
+func cancelPlayingTickerForMessage(chatID, messageID int64) {
+	playingTickersMu.Lock()
+	defer playingTickersMu.Unlock()
+
+	if entry, ok := playingTickers[chatID]; ok && (messageID == 0 || entry.msgID == messageID) {
+		entry.cancel()
+		delete(playingTickers, chatID)
+	}
+}
+
+func startPlayingTicker(c *td.Client, chatID, messageID int64, trackID, trackName string, initialLabel string) {
+	if c == nil || chatID == 0 || messageID == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	playingTickersMu.Lock()
+	if prev, ok := playingTickers[chatID]; ok {
+		prev.cancel()
+	}
+	playingTickers[chatID] = &playingTickerEntry{cancel: cancel, msgID: messageID}
+	playingTickersMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			playingTickersMu.Lock()
+			if cur, ok := playingTickers[chatID]; ok && cur.msgID == messageID {
+				delete(playingTickers, chatID)
+			}
+			playingTickersMu.Unlock()
+		}()
+
+		ticker := time.NewTicker(6 * time.Second)
+		defer ticker.Stop()
+		maxTimer := time.NewTimer(10 * time.Minute)
+		defer maxTimer.Stop()
+
+		lastLabel := initialLabel
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-maxTimer.C:
+				return
+			case <-ticker.C:
+				if !room.ChatCache.IsActive(chatID) {
+					return
+				}
+				current := room.ChatCache.GetPlayingTrack(chatID)
+				if current == nil || current.TrackID != trackID || current.Name != trackName {
+					return
+				}
+
+				state := web.Manager.GetRoomStateData(c, chatID)
+				if state.Playback.Status == "stopped" {
+					return
+				}
+				if state.Playback.Status == "paused" {
+					continue
+				}
+
+				playedSec, _ := web.Manager.PlayedTime(c, chatID)
+				var elapsed int32
+				if playedSec > 0 && playedSec < math.MaxInt {
+					elapsed = int32(playedSec)
+				}
+
+				nextLabel := buildProgressTimeline(elapsed, current.Duration)
+				if nextLabel == lastLabel {
+					continue
+				}
+
+				_, err := c.EditMessageReplyMarkup(chatID, messageID, &td.EditMessageReplyMarkupOpts{
+					ReplyMarkup: playingKeyboard(elapsed, current.Duration),
+				})
+				if err != nil {
+					lowerErr := strings.ToLower(err.Error())
+					if strings.Contains(lowerErr, "message is not modified") || strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
+						lastLabel = nextLabel
+						continue
+					}
+					return
+				}
+				lastLabel = nextLabel
+			}
+		}
+	}()
+}
+
+func resolvePlayingPhotoBanner() string {
+	cropOrSource := func(srcPath, cacheName string) string {
+		cached := filepath.Join(config.DownloadsDir, "thumbs", cacheName+"_16x9.jpg")
+		srcInfo, srcErr := os.Stat(srcPath)
+		if srcErr != nil || srcInfo.IsDir() {
+			return ""
+		}
+		if outInfo, outErr := os.Stat(cached); outErr == nil && outInfo.Size() > 0 && !outInfo.ModTime().Before(srcInfo.ModTime()) {
+			return cached
+		}
+		if err := cropImageTo16x9(srcPath, cached); err == nil {
+			return cached
+		}
+		return srcPath
+	}
+
+	if path := cropOrSource(filepath.Join(bannersDir, "playing_bg.png"), "playing_bg"); path != "" {
+		return path
+	}
+
+	entries, err := os.ReadDir(bannersDir)
+	if err != nil {
+		return ""
+	}
+
+	var fallbackCandidate string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if !isStaticImageExt(ext) {
+			continue
+		}
+		fullPath := filepath.Join(bannersDir, name)
+		if isDedicatedFeatureBanner(name) {
+			if fallbackCandidate == "" {
+				fallbackCandidate = fullPath
+			}
+			continue
+		}
+		return cropOrSource(fullPath, strings.TrimSuffix(name, filepath.Ext(name)))
+	}
+
+	if fallbackCandidate != "" {
+		base := filepath.Base(fallbackCandidate)
+		return cropOrSource(fallbackCandidate, strings.TrimSuffix(base, filepath.Ext(base)))
+	}
+	return ""
+}
+
+func playingTimelineCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
+	if cb == nil {
+		return nil
+	}
+
+	chatID := cb.ChatId
+	if !room.ChatCache.IsActive(chatID) {
+		_ = cb.Answer(c, "No active playback.", nil)
+		return nil
+	}
+
+	current := room.ChatCache.GetPlayingTrack(chatID)
+	if current == nil {
+		_ = cb.Answer(c, "No active playback.", nil)
+		return nil
+	}
+
+	playedSec, _ := web.Manager.PlayedTime(c, chatID)
+	var elapsed int32
+	if playedSec > 0 && playedSec < math.MaxInt {
+		elapsed = int32(playedSec)
+	}
+	if current.Duration > 0 && elapsed > current.Duration {
+		elapsed = current.Duration
+	}
+
+	endTag := "LIVE"
+	if current.Duration > 0 {
+		endTag = utils.SecToMin(current.Duration)
+	}
+	_ = cb.Answer(c, fmt.Sprintf("Playing: %s / %s", utils.SecToMin(elapsed), endTag), nil)
+
+	_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, &td.EditMessageReplyMarkupOpts{
+		ReplyMarkup: playingKeyboard(elapsed, current.Duration),
+	})
+	return nil
 }
 
 // playingHandler handles the /playing command.
@@ -585,56 +785,49 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	if playedSec > 0 && playedSec < math.MaxInt {
 		elapsed = int32(playedSec)
 	}
-	timeline := buildProgressTimeline(elapsed, song.Duration)
 
 	caption := fmt.Sprintf(
 		"🎶 <b>%s</b> · ɴᴏᴡ ᴘʟᴀʏɪɴɢ\n"+
 			"👤 ᴄʜᴇᴄᴋᴇᴅ ʙʏ :- %s\n\n"+
+			"<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n"+
 			"✦ <b>sᴛʀᴇᴀᴍɪɴɢ :-</b> %s\n"+
 			"✦ <b>sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s\n\n"+
-			"<code>%s</code>",
+			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s</blockquote>",
 		botName,
 		callerMention,
 		title,
 		html.EscapeString(streamTypeLabel(song)),
 		formatRequesterHTML(chatID, song.TrackID, song.User),
-		html.EscapeString(timeline),
 	)
 
-	markup := playingKeyboard()
-	banner := ensureSingleAnimatedBanner("playing_bg.png")
+	initialTimeline := buildProgressTimeline(elapsed, song.Duration)
+	markup := playingKeyboard(elapsed, song.Duration)
 
-	if banner != "" && isAnimatedBanner(banner) {
-		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+	var sentMsg *td.Message
+	var sendErr error
+
+	if banner := resolvePlayingPhotoBanner(); banner != "" {
+		sentMsg, sendErr = c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
 			Caption:     caption,
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
 			ReplyMarkup: markup,
-		}); err == nil {
-			return nil
-		}
+		})
 	}
 
-	if banner != "" {
-		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			ReplyMarkup: markup,
-		}); err == nil {
-			return nil
-		}
+	if sentMsg == nil || sendErr != nil {
+		sentMsg, sendErr = c.SendMessage(chatID, caption, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           markup,
+		})
 	}
 
-	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
-		ParseMode:             "HTML",
-		DisableWebPagePreview: true,
-		ReplyMarkup:           markup,
-	})
-	return err
+	if sendErr == nil && sentMsg != nil {
+		startPlayingTicker(c, chatID, sentMsg.Id, song.TrackID, song.Name, initialTimeline)
+	}
+	return sendErr
 }
 
 func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
