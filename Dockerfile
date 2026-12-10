@@ -9,6 +9,8 @@ COPY . .
 
 RUN go generate
 
+RUN mkdir -p /app/internal/web/static/banners
+
 RUN CGO_ENABLED=0 GOOS=linux go build -o crispy-music main.go
 
 FROM debian:bookworm-slim
@@ -35,6 +37,7 @@ ENV DENO_INSTALL="/root/.deno"
 ENV PATH="${DENO_INSTALL}/bin:${PATH}"
 
 COPY --from=builder /app/crispy-music .
+COPY --from=builder /app/internal/web/static/banners ./internal/web/static/banners
 COPY --from=builder /app/libtdjson.so.* ./
 
 CMD ["./crispy-music"]

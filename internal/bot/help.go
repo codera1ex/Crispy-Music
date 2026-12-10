@@ -7,14 +7,45 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
-	"html"
 	"strings"
+
+	"github.com/codera1ex/crispy-music/internal/utils"
 
 	td "github.com/AshokShau/gotdbot"
 )
+
+func richBodyToTelegramHTML(body string) string {
+	replacer := strings.NewReplacer(
+		"<p>", "",
+		"</p>", "\n",
+		"<br/>", "\n",
+		"<br>", "\n",
+		"<h3>", "<b>",
+		"</h3>", "</b>",
+	)
+	return strings.TrimSpace(replacer.Replace(body))
+}
+
+func editHelpCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML string, markup td.ReplyMarkup) error {
+	richMessage := &td.InputRichMessage{
+		Source: &td.RichMessageSourceHtml{
+			Text: richHTML,
+		},
+	}
+	_, err := c.EditMessageTextContent(chatID, &td.InputMessageRichMessage{Message: richMessage}, messageID, &td.EditMessageTextContentOpts{
+		ReplyMarkup: markup,
+	})
+	if err == nil {
+		return nil
+	}
+
+	_, capErr := c.EditMessageCaption(chatID, messageID, captionHTML, &td.EditMessageCaptionOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: markup,
+	})
+	return capErr
+}
 
 func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
 	userBtn := utils.UserBtn
@@ -120,58 +151,40 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if strings.Contains(data, "help_all") {
 		_ = cb.Answer(c, "Commands", nil)
-		botName := html.EscapeString(c.Me().FirstName)
-		if botName == "" {
-			botName = "Crispy Music"
-		}
-		response := fmt.Sprintf(
+		botName, _ := botIdentity(c)
+		richResponse := fmt.Sprintf(
 			"<h3>📖 %s · Command Guide</h3>\n<p>Browse commands by category below.<br/>Tap any section to view usage &amp; controls.</p>",
 			botName,
 		)
+		captionResponse := fmt.Sprintf(
+			"<b>📖 %s · Command Guide</b>\n\nBrowse commands by category below.\nTap any section to view usage &amp; controls.",
+			botName,
+		)
 
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: response,
-			},
-		}
-		_, _ = c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{ReplyMarkup: helpMenuKeyboard()})
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richResponse, captionResponse, helpMenuKeyboard())
 		return nil
 	}
 
 	if strings.Contains(data, "help_back") {
 		_ = cb.Answer(c, "Home", nil)
-		botName := html.EscapeString(c.Me().FirstName)
-		if botName == "" {
-			botName = "Crispy Music"
-		}
-
-		response := fmt.Sprintf(
-			"<img src=\"%s\"/>\n"+
-				"<h3>🎵 %s</h3>\n"+
-				"<p>Stream synchronized music &amp; live voice rooms together in Telegram.</p>\n"+
-				"<p><b>Quick Start:</b> Add me to a group &amp; send <code>/play &lt;song&gt;</code></p>",
-			html.EscapeString(config.StartImg),
-			botName,
+		botName, botUsername := botIdentity(c)
+		userID, userName := callbackUserDisplay(c, cb.SenderUserId)
+		_ = editStartCard(
+			c,
+			cb.ChatId,
+			cb.MessageId,
+			buildPrivateStartRichHTML(nextStartBanner(), botName, userID, userName),
+			buildPrivateStartCaption(botName, userID, userName),
+			startKeyboard(botUsername),
 		)
-
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: response,
-			},
-		}
-		_, _ = c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{ReplyMarkup: startKeyboard(c.Me().Usernames.EditableUsername)})
 		return nil
 	}
 
 	if category, ok := helpCategories[data]; ok {
 		_ = cb.Answer(c, category.Title, nil)
-		response := fmt.Sprintf("<h3>%s</h3>\n%s", category.Title, category.Content)
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: response,
-			},
-		}
-		_, _ = c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{ReplyMarkup: category.Markup})
+		richResponse := fmt.Sprintf("<h3>%s</h3>\n%s", category.Title, category.Content)
+		captionResponse := fmt.Sprintf("<b>%s</b>\n\n%s", category.Title, richBodyToTelegramHTML(category.Content))
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richResponse, captionResponse, category.Markup)
 		return nil
 	}
 
