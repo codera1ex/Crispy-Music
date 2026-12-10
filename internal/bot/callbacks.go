@@ -28,13 +28,14 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if data == "play_queue" {
 		chatID := cb.ChatId
-		queue := room.ChatCache.GetQueue(chatID)
-		if len(queue) == 0 || !room.ChatCache.IsActive(chatID) {
+		text, active := buildQueueCard(c, chatID)
+		if !active {
 			_ = cb.Answer(c, "Queue is empty.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
+		queue := room.ChatCache.GetQueue(chatID)
 		_ = cb.Answer(c, fmt.Sprintf("%d track(s) in queue", len(queue)), nil)
-		_, _ = c.SendMessage(chatID, buildCompactQueueMessage(c, chatID), &td.SendMessageOpts{
+		_, _ = c.SendMessage(chatID, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),

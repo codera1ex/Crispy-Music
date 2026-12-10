@@ -111,7 +111,9 @@ func encodeBannerMP4(ffmpegPath, srcPath, outPath string) error {
 
 func isDedicatedFeatureBanner(name string) bool {
 	lower := strings.ToLower(name)
-	return strings.HasPrefix(lower, "play_guide") || strings.HasPrefix(lower, "playing_bg")
+	return strings.HasPrefix(lower, "play_guide") ||
+		strings.HasPrefix(lower, "playing_bg") ||
+		strings.HasPrefix(lower, "settings_bg")
 }
 
 // ensureSingleAnimatedBanner converts a named static image in bannersDir to a 16:9 (1280x720)

@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -638,10 +637,10 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	return err
 }
 
-func buildCompactQueueMessage(c *td.Client, chatID int64) string {
+func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 	queue := room.ChatCache.GetQueue(chatID)
 	if len(queue) == 0 || !room.ChatCache.IsActive(chatID) {
-		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\nNothing is queued in this room right now."
+		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\nNothing is playing in this room right now.\n\nUse <code>/play [song]</code> to start streaming.", false
 	}
 
 	current := queue[0]
@@ -651,31 +650,62 @@ func buildCompactQueueMessage(c *td.Client, chatID int64) string {
 		progress = utils.SecToMin(int32(playedTime))
 	}
 
-	var b strings.Builder
-	b.WriteString("☰ <b>ʀᴏᴏᴍ ǫᴜᴇᴜᴇ</b>\n\n")
-	b.WriteString(fmt.Sprintf("▸ <b>ɴᴏᴡ :-</b> <code>%s</code>\n", html.EscapeString(truncate(current.Name, 45))))
-	b.WriteString(fmt.Sprintf("  <code>%s / %s</code> · %s\n", progress, utils.SecToMin(current.Duration), formatRequesterHTML(chatID, current.TrackID, current.User)))
-
-	if len(queue) > 1 {
-		b.WriteString(fmt.Sprintf("\n<b>ᴜᴘ ɴᴇxᴛ</b> · <code>%d</code>\n", len(queue)-1))
-		for i, song := range queue[1:] {
-			if i >= 10 {
-				break
-			}
-			b.WriteString("<b>")
-			b.WriteString(strconv.Itoa(i + 1))
-			b.WriteString(".</b> ")
-			b.WriteString(html.EscapeString(truncate(song.Name, 42)))
-			b.WriteString(" · <code>")
-			b.WriteString(utils.SecToMin(song.Duration))
-			b.WriteString("</code>\n")
-		}
-		if len(queue) > 11 {
-			b.WriteString(fmt.Sprintf("… +%d more track(s)\n", len(queue)-11))
-		}
-	} else {
-		b.WriteString("\nNo upcoming tracks queued.")
+	nowTitle := html.EscapeString(truncate(current.Name, 54))
+	if strings.TrimSpace(current.URL) != "" {
+		nowTitle = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(current.URL), nowTitle)
 	}
 
-	return strings.TrimSpace(b.String())
+	nowDuration := "<code>LIVE</code>"
+	if current.Duration > 0 {
+		nowDuration = fmt.Sprintf("<code>%s / %s</code>", progress, utils.SecToMin(current.Duration))
+	}
+
+	autoplayTag := "ᴏꜰꜰ"
+	if room.ChatCache.GetAutoplay(chatID) {
+		autoplayTag = "ᴏɴ"
+	}
+
+	upcoming := queue[1:]
+
+	var b strings.Builder
+	b.WriteString("🎶 <b>ǫᴜᴇᴜᴇ &amp; sᴛʀᴇᴀᴍ ʟɪsᴛ</b>\n\n")
+	b.WriteString("<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n")
+	b.WriteString(fmt.Sprintf("✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n", nowTitle))
+	b.WriteString(fmt.Sprintf("✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> %s\n", nowDuration))
+	b.WriteString(fmt.Sprintf("✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s</blockquote>\n\n", formatRequesterHTML(chatID, current.TrackID, current.User)))
+	b.WriteString(fmt.Sprintf("✦ <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n", autoplayTag))
+	b.WriteString(fmt.Sprintf("✦ <b>ᴜᴘ ɴᴇxᴛ (%d) :-</b>", len(upcoming)))
+
+	if len(upcoming) == 0 {
+		b.WriteString("\nNo upcoming tracks in queue.")
+		return b.String(), true
+	}
+
+	b.WriteString("\n")
+	const maxQueueMessageLen = 3980
+	for i, song := range upcoming {
+		title := html.EscapeString(truncate(song.Name, 44))
+		if strings.TrimSpace(song.URL) != "" {
+			title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+		}
+		dur := "LIVE"
+		if song.Duration > 0 {
+			dur = utils.SecToMin(song.Duration)
+		}
+		entry := fmt.Sprintf(
+			"\n<b>%d.</b> %s — <code>%s</code>\n└ ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :- %s\n",
+			i+1,
+			title,
+			dur,
+			formatRequesterHTML(chatID, song.TrackID, song.User),
+		)
+		if b.Len()+len(entry)+48 > maxQueueMessageLen {
+			remaining := len(upcoming) - i
+			b.WriteString(fmt.Sprintf("\n...and %d more track(s)", remaining))
+			break
+		}
+		b.WriteString(entry)
+	}
+
+	return strings.TrimSpace(b.String()), true
 }

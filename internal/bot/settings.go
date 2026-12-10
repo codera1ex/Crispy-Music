@@ -7,17 +7,215 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/store"
-	"github.com/codera1ex/crispy-music/internal/utils"
-	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"html"
 	"strconv"
 	"strings"
 
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
+
 	td "github.com/AshokShau/gotdbot"
 )
+
+func isGroupSettingsAdminUser(c *td.Client, chatID, userID int64) bool {
+	if isDevUserID(userID) {
+		return true
+	}
+	if userID == 0 {
+		return false
+	}
+	if userID == chatID {
+		return true
+	}
+	member, err := room.GetUserAdmin(c, chatID, userID, false)
+	if err != nil || member == nil {
+		return false
+	}
+	switch member.Status.(type) {
+	case *td.ChatMemberStatusCreator, *td.ChatMemberStatusAdministrator:
+		return true
+	default:
+		return false
+	}
+}
+
+func smallCapsState(on bool) string {
+	if on {
+		return "ᴏɴ"
+	}
+	return "ᴏꜰꜰ"
+}
+
+func smallCapsMode(mode string) string {
+	if mode == utils.Admins {
+		return "ᴀᴅᴍɪɴs"
+	}
+	return "ᴇᴠᴇʀʏᴏɴᴇ"
+}
+
+func buildSettingsCaption(
+	c *td.Client,
+	chatID int64,
+	chatTitle string,
+	playModeStr string,
+	adminMode string,
+	cmdDelete bool,
+	chatEnabled bool,
+	autoDelete bool,
+	cleanMinutes int,
+) string {
+	botName, _ := botIdentity(c)
+	safeGroup := html.EscapeString(strings.TrimSpace(chatTitle))
+	if safeGroup == "" {
+		safeGroup = fmt.Sprintf("<code>%d</code>", chatID)
+	}
+
+	chatTag := "ᴅɪsᴀʙʟᴇᴅ"
+	if chatEnabled {
+		chatTag = "ᴇɴᴀʙʟᴇᴅ"
+	}
+
+	autoDelTag := "ᴏꜰꜰ"
+	if autoDelete {
+		autoDelTag = fmt.Sprintf("ᴏɴ (%dm)", cleanMinutes)
+	}
+
+	return fmt.Sprintf(
+		"⚙️ <b>%s · ʀᴏᴏᴍ sᴇᴛᴛɪɴɢs</b>\n"+
+			"🏠 <b>ɢʀᴏᴜᴘ :-</b> %s\n\n"+
+			"Configure playback permissions, room chat, and message cleanup. Only group admins can modify these controls.\n\n"+
+			"<blockquote><b>✦ ᴄᴜʀʀᴇɴᴛ ᴄᴏɴꜰɪɢᴜʀᴀᴛɪᴏɴ</b>\n"+
+			"• <b>ᴘʟᴀʏ ᴍᴏᴅᴇ :-</b> <code>%s</code>\n"+
+			"  (Controls who can queue and play tracks)\n"+
+			"• <b>ᴀᴅᴍɪɴ ᴄᴏɴᴛʀᴏʟs :-</b> <code>%s</code>\n"+
+			"  (Restricts pause, skip, stop &amp; seek to admins)\n"+
+			"• <b>ᴅᴇʟᴇᴛᴇ ᴄᴍᴅs :-</b> <code>%s</code> · <b>ʀᴏᴏᴍ ᴄʜᴀᴛ :-</b> <code>%s</code>\n"+
+			"  (Deletes command triggers &amp; toggles player chat)\n"+
+			"• <b>ᴀᴜᴛᴏ-ᴅᴇʟᴇᴛᴇ :-</b> <code>%s</code>\n"+
+			"  (Clears bot messages after the active timer)</blockquote>\n\n"+
+			"Tap any option below to update live room behavior.",
+		botName,
+		safeGroup,
+		smallCapsMode(playModeStr),
+		smallCapsMode(adminMode),
+		smallCapsState(cmdDelete),
+		chatTag,
+		autoDelTag,
+	)
+}
+
+func settingsPanelKeyboard(chatID int64, playMode, adminMode string, cmdDelete bool, language string, chatEnabled bool) *td.ReplyMarkupInlineKeyboard {
+	button := func(text, data string, style td.ButtonStyle) td.InlineKeyboardButton {
+		return td.InlineKeyboardButton{
+			Text:  text,
+			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte(data)},
+			Style: style,
+		}
+	}
+
+	var rows [][]td.InlineKeyboardButton
+
+	if cleanSettings, err := store.Instance.GetCleanSettings(chatID); err == nil {
+		nextVal := 1
+		var autoStyle td.ButtonStyle = td.ButtonStyleDefault{}
+		if cleanSettings.AutoDelete {
+			nextVal = 0
+			autoStyle = td.ButtonStylePrimary{}
+		}
+		rows = append(rows,
+			[]td.InlineKeyboardButton{
+				button("ᴀᴜᴛᴏ-ᴅᴇʟᴇᴛᴇ : "+smallCapsState(cleanSettings.AutoDelete), fmt.Sprintf("settings_autodelete_%d", nextVal), autoStyle),
+			},
+			[]td.InlineKeyboardButton{
+				button(fmt.Sprintf("ᴅᴇʟᴇᴛᴇ ᴀꜰᴛᴇʀ : %d ᴍɪɴ", cleanSettings.Minutes), "settings_main", td.ButtonStyleDefault{}),
+			},
+		)
+
+		var timers []td.InlineKeyboardButton
+		for minutes := 2; minutes <= 7; minutes++ {
+			label := strconv.Itoa(minutes)
+			var style td.ButtonStyle = td.ButtonStyleDefault{}
+			if minutes == cleanSettings.Minutes {
+				label = "• " + label
+				style = td.ButtonStylePrimary{}
+			}
+			timers = append(timers, button(label, fmt.Sprintf("settings_timer_%d", minutes), style))
+		}
+		rows = append(rows, timers)
+	}
+
+	playStyle := td.ButtonStyleDefault{}
+	if playMode == utils.Admins {
+		playStyle = td.ButtonStylePrimary{}
+	}
+	adminStyle := td.ButtonStyleDefault{}
+	if adminMode == utils.Admins {
+		adminStyle = td.ButtonStylePrimary{}
+	}
+	delStyle := td.ButtonStyleDefault{}
+	if cmdDelete {
+		delStyle = td.ButtonStylePrimary{}
+	}
+	chatTag := "ᴅɪsᴀʙʟᴇᴅ"
+	chatStyle := td.ButtonStyleDefault{}
+	if chatEnabled {
+		chatTag = "ᴇɴᴀʙʟᴇᴅ"
+		chatStyle = td.ButtonStylePrimary{}
+	}
+	langTag := "ᴇɴɢʟɪsʜ"
+	if language != "en" && strings.TrimSpace(language) != "" {
+		langTag = strings.ToLower(language)
+	}
+
+	rows = append(rows,
+		[]td.InlineKeyboardButton{
+			button("ᴘʟᴀʏ ᴍᴏᴅᴇ", "settings_main", td.ButtonStyleDefault{}),
+			button(smallCapsMode(playMode), "settings_play", playStyle),
+		},
+		[]td.InlineKeyboardButton{
+			button("ᴀᴅᴍɪɴ ᴄᴏɴᴛʀᴏʟs", "settings_main", td.ButtonStyleDefault{}),
+			button(smallCapsMode(adminMode), "settings_admin", adminStyle),
+		},
+		[]td.InlineKeyboardButton{
+			button("ᴅᴇʟᴇᴛᴇ ᴄᴍᴅs", "settings_main", td.ButtonStyleDefault{}),
+			button(smallCapsState(cmdDelete), "settings_delete", delStyle),
+		},
+		[]td.InlineKeyboardButton{
+			button("ʀᴏᴏᴍ ᴄʜᴀᴛ", "settings_main", td.ButtonStyleDefault{}),
+			button(chatTag, "settings_chat", chatStyle),
+		},
+		[]td.InlineKeyboardButton{
+			button("ʟᴀɴɢᴜᴀɢᴇ", "settings_main", td.ButtonStyleDefault{}),
+			button(langTag, "settings_lang", td.ButtonStyleDefault{}),
+		},
+		[]td.InlineKeyboardButton{
+			button("ᴄʟᴏsᴇ", "play_close", td.ButtonStyleDanger{}),
+		},
+	)
+
+	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func loadChatSettingsSnapshot(chatID int64) (playModeStr, adminMode string, cmdDelete bool, language string, chatEnabled, autoDelete bool, cleanMinutes int, err error) {
+	cleanSettings, err := store.Instance.GetCleanSettings(chatID)
+	if err != nil {
+		return "", "", false, "", false, false, 0, err
+	}
+
+	playModeStr = utils.Everyone
+	if store.Instance.GetPlayMode(chatID) {
+		playModeStr = utils.Admins
+	}
+	adminMode = store.Instance.GetAdminMode(chatID)
+	cmdDelete = store.Instance.GetCmdDelete(chatID)
+	language, _ = store.Instance.GetLanguage(chatID)
+	chatEnabled = store.Instance.GetChatEnabled(chatID)
+
+	return playModeStr, adminMode, cmdDelete, language, chatEnabled, cleanSettings.AutoDelete, cleanSettings.Minutes, nil
+}
 
 func settingsHandler(c *td.Client, m *td.Message) error {
 	if m.IsPrivate() {
@@ -32,41 +230,50 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 
 	deleteCmd(c, m)
 
-	if accessErr := room.SettingsAccess(c, chatID, m.SenderID(), "main"); accessErr != nil {
-		_, _ = m.ReplyText(c, accessErr.Error(), nil)
+	if !isGroupHelpAdmin(c, m) {
+		_, _ = c.SendMessage(chatID, "⛔ <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b> — Only group admins can access playback settings.", replyOpts)
 		return td.EndGroups
 	}
-	if _, err := store.Instance.GetCleanSettings(chatID); err != nil {
-		_, _ = m.ReplyText(c, "Unable to load settings. Please try again later.", nil)
-		return td.EndGroups
-	}
-	var err error
 
-	// Get current settings
-	getPlayMode := store.Instance.GetPlayMode(chatID)
-	playModeStr := utils.Everyone
-	if getPlayMode {
-		playModeStr = utils.Admins
-	}
-	getAdminMode := store.Instance.GetAdminMode(chatID)
-	cmdDelete := store.Instance.GetCmdDelete(chatID)
-	language, _ := store.Instance.GetLanguage(chatID)
-	chatEnabled := store.Instance.GetChatEnabled(chatID)
-
-	chat, err := m.GetChat(c)
+	playModeStr, adminMode, cmdDelete, language, chatEnabled, autoDelete, cleanMinutes, err := loadChatSettingsSnapshot(chatID)
 	if err != nil {
-		c.Logger.Warn("Failed to get chat", "error", err)
-		return nil
+		_, _ = c.SendMessage(chatID, "⚠ Unable to load settings right now. Please try again later.", replyOpts)
+		return td.EndGroups
 	}
 
-	text := fmt.Sprintf(
-		"⚙ <b>Room Settings · %s</b>\n"+
-			"────────────────────\n"+
-			"Tap any row below to update governance, auto-clean, or chat options.",
-		html.EscapeString(chat.Title),
-	)
+	caption := buildSettingsCaption(c, chatID, chatInfo.Title, playModeStr, adminMode, cmdDelete, chatEnabled, autoDelete, cleanMinutes)
+	markup := settingsPanelKeyboard(chatID, playModeStr, adminMode, cmdDelete, language, chatEnabled)
+	banner := ensureSingleAnimatedBanner("settings_bg.png")
 
-	_, err = m.ReplyText(c, text, &td.SendMessageOpts{ReplyMarkup: cleanSettingsKeyboard(chatID, playModeStr, getAdminMode, cmdDelete, language, chatEnabled), ParseMode: td.ParseModeHTML})
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	if banner != "" {
+		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
+			Caption:     caption,
+			ParseMode:   "HTML",
+			Width:       bannerWidth,
+			Height:      bannerHeight,
+			ReplyMarkup: markup,
+		}); err == nil {
+			return nil
+		}
+	}
+
+	_, err = c.SendMessage(chatID, caption, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
 	return err
 }
 
@@ -81,31 +288,30 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 	if err != nil || !utils.IsGroup(chat) {
 		return cb.Answer(c, "These settings are available only in groups.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-	if accessErr := room.SettingsAccess(c, chatID, cb.SenderUserId, "main"); accessErr != nil {
-		return cb.Answer(c, accessErr.Error(), &td.CallbackAnswerOpts{ShowAlert: true})
+
+	if !isGroupSettingsAdminUser(c, chatID, cb.SenderUserId) {
+		return cb.Answer(c, "⛔ Admins only — only group admins can modify playback settings.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
 
 	data := cb.DataString()
 	if data == "settings_main" {
-		return cb.Answer(c, "Update your chat settings", nil)
+		return cb.Answer(c, "Tap any option toggle to update settings.", nil)
 	}
 
 	parts := strings.Split(data, "_")
 	if len(parts) < 2 || parts[0] != "settings" {
-		return cb.Answer(c, "Invalid settings button. Open /settings again.", nil)
+		return cb.Answer(c, "Invalid settings button. Open /settings again.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
+
 	settingType := parts[1]
-	if accessErr := room.SettingsAccess(c, chatID, cb.SenderUserId, settingType); accessErr != nil {
-		return cb.Answer(c, accessErr.Error(), nil)
+	if _, err := store.Instance.GetCleanSettings(chatID); err != nil {
+		return cb.Answer(c, "Unable to load settings. Try again later.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-	_, err = store.Instance.GetCleanSettings(chatID)
-	if err != nil {
-		return cb.Answer(c, "Unable to load settings. Try again later.", nil)
-	}
+
 	if settingType == "autodelete" || settingType == "timer" {
 		value, parseErr := parseCleanCallback(data)
 		if parseErr != nil {
-			return cb.Answer(c, parseErr.Error(), nil)
+			return cb.Answer(c, parseErr.Error(), &td.CallbackAnswerOpts{ShowAlert: true})
 		}
 		switch settingType {
 		case "autodelete":
@@ -124,7 +330,7 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 			cmdDelete := store.Instance.GetCmdDelete(chatID)
 			if !cmdDelete {
 				if !room.BotCanDeleteCommands(c, chatID) {
-					_ = cb.Answer(c, "I don't have permission to delete messages in this chat.", &td.CallbackAnswerOpts{ShowAlert: true})
+					_ = cb.Answer(c, "Bot needs Delete Messages permission in this chat.", &td.CallbackAnswerOpts{ShowAlert: true})
 					return nil
 				}
 				err = store.Instance.SetCmdDelete(chatID, true)
@@ -143,49 +349,47 @@ func settingsCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery, cancel
 			err = store.Instance.SetAdminMode(chatID, newMode)
 		case "chat":
 			chatEnabled := store.Instance.GetChatEnabled(chatID)
-			newEnabled := !chatEnabled
-			err = store.Instance.SetChatEnabled(chatID, newEnabled)
+			err = store.Instance.SetChatEnabled(chatID, !chatEnabled)
 		case "lang":
 			return cb.Answer(c, "Language selection is not yet implemented via this menu.", &td.CallbackAnswerOpts{ShowAlert: true})
 		default:
 			return cb.Answer(c, "Unknown setting", &td.CallbackAnswerOpts{ShowAlert: true})
 		}
-
 	}
+
 	if err != nil {
 		return cb.Answer(c, "Unable to save settings. Please try again.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
 	web.HubInstance.BroadcastChatSettings(c, chatID)
 
-	getPlayMode := store.Instance.GetPlayMode(chatID)
-	playModeStr := utils.Everyone
-	if getPlayMode {
-		playModeStr = utils.Admins
-	}
-	getAdminMode := store.Instance.GetAdminMode(chatID)
-	cmdDelete := store.Instance.GetCmdDelete(chatID)
-	language, _ := store.Instance.GetLanguage(chatID)
-	chatEnabled := store.Instance.GetChatEnabled(chatID)
-
-	chat, err = c.GetChat(chatID)
-	if err != nil {
-		c.Logger.Warn("Failed to get chat", "error", err)
-		return nil
+	playModeStr, adminMode, cmdDelete, language, chatEnabled, autoDelete, cleanMinutes, snapErr := loadChatSettingsSnapshot(chatID)
+	if snapErr != nil {
+		return cb.Answer(c, "Settings saved.", nil)
 	}
 
-	text := fmt.Sprintf(
-		"⚙ <b>Room Settings · %s</b>\n"+
-			"────────────────────\n"+
-			"Tap any row below to update governance, auto-clean, or chat options.",
-		html.EscapeString(chat.Title),
-	)
-
-	_, err = cb.EditMessageText(c, text, &td.EditMessageTextOpts{ReplyMarkup: cleanSettingsKeyboard(chatID, playModeStr, getAdminMode, cmdDelete, language, chatEnabled), ParseMode: td.ParseModeHTML})
-	if err != nil {
-		return err
+	chatTitle := ""
+	if updatedChat, chatErr := c.GetChat(chatID); chatErr == nil && updatedChat != nil {
+		chatTitle = updatedChat.Title
 	}
 
-	_ = cb.Answer(c, "Settings updated", nil)
+	caption := buildSettingsCaption(c, chatID, chatTitle, playModeStr, adminMode, cmdDelete, chatEnabled, autoDelete, cleanMinutes)
+	markup := settingsPanelKeyboard(chatID, playModeStr, adminMode, cmdDelete, language, chatEnabled)
+
+	if _, capErr := c.EditMessageCaption(chatID, cb.MessageId, caption, &td.EditMessageCaptionOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: markup,
+	}); capErr != nil {
+		_, err = cb.EditMessageText(c, caption, &td.EditMessageTextOpts{
+			ParseMode:             td.ParseModeHTML,
+			DisableWebPagePreview: true,
+			ReplyMarkup:           markup,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	_ = cb.Answer(c, "Settings updated.", nil)
 	return nil
 }
 
@@ -211,42 +415,4 @@ func parseCleanCallback(data string) (int, error) {
 		return 0, fmt.Errorf("unknown setting")
 	}
 	return value, nil
-}
-func cleanSettingsKeyboard(chatID int64, playMode, adminMode string, cmdDelete bool, language string, chatEnabled bool) *td.ReplyMarkupInlineKeyboard {
-	keyboard := utils.SettingsKeyboard(playMode, adminMode, cmdDelete, language, chatEnabled)
-	settings, err := store.Instance.GetCleanSettings(chatID)
-	if err != nil {
-		return keyboard
-	}
-	button := func(text, data string) td.InlineKeyboardButton {
-		return td.InlineKeyboardButton{Text: text, Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte(data)}}
-	}
-	state := func(on bool) string {
-		if on {
-			return "ON"
-		}
-		return "OFF"
-	}
-	next := func(on bool) int {
-		if on {
-			return 0
-		}
-		return 1
-	}
-	rows := [][]td.InlineKeyboardButton{
-		{button("Auto-delete: "+state(settings.AutoDelete), fmt.Sprintf("settings_autodelete_%d", next(settings.AutoDelete)))},
-		{button(fmt.Sprintf("Delete after: %d minutes", settings.Minutes), "settings_main")},
-	}
-	var timers []td.InlineKeyboardButton
-	for minutes := 2; minutes <= 7; minutes++ {
-		label := strconv.Itoa(minutes)
-		if minutes == settings.Minutes {
-			label = "✓ " + label
-		}
-		timers = append(timers, button(label, fmt.Sprintf("settings_timer_%d", minutes)))
-	}
-
-	rows = append(rows, timers)
-	keyboard.Rows = append(rows, keyboard.Rows...)
-	return keyboard
 }
