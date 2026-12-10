@@ -85,7 +85,7 @@ export function createSessionScreen({startListening}) {
     const states = {
         connecting: {
             title: 'Warming up your soundstage',
-            description: 'Syncing live audio and room state…',
+            description: 'Bringing your live room into tune…',
             status: 'Tuning in',
             loading: true
         },
@@ -180,7 +180,7 @@ export function createSessionScreen({startListening}) {
         },
         connection_unavailable: {
             title: 'Finding your\nsignal again.',
-            description: 'Live sync is taking an extra beat. We are retrying automatically, or you can reconnect now.',
+            description: 'Connection is taking an extra beat. Retrying automatically, or tap below to reconnect.',
             status: 'Reconnecting',
             retry: 'Reconnect'
         }
@@ -225,7 +225,7 @@ export function createSessionScreen({startListening}) {
         art.hidden = !track;
         trackPreview.hidden = !track;
         title.textContent = connecting ? 'Warming up your soundstage' : 'Step into the vibe';
-        description.textContent = connecting ? 'Syncing live audio and room state…' : !track ? 'Cue up a song or jump straight into the live mix.'
+        description.textContent = connecting ? 'Bringing your live room into tune…' : !track ? 'Cue up a song or jump straight into the live mix.'
             : preparing ? 'Buffering the next track in high clarity…'
                 : playing ? 'Music is rolling live — tap in to listen along.' : 'The deck is paused right now — step inside to resume.';
         primaryLabel.textContent = connecting ? 'Tuning in…' : playing ? 'Tune in live' : 'Enter room';

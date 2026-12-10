@@ -6284,7 +6284,7 @@ body:not(.using-keyboard) .player.is-expanded :is(button, input[type="range"]):f
         display: inline-flex;
         align-items: center;
         width: max-content;
-        max-width: min(180px, calc(100vw - 144px - var(--safe-left) - var(--safe-right)));
+        max-width: min(220px, calc(100vw - 144px - var(--safe-left) - var(--safe-right)));
         min-height: 40px;
         padding-inline: 14px;
         border-radius: 999px;
@@ -8522,11 +8522,18 @@ dialog,
 }
 
 .topbar {
-    background: var(--topbar-bg);
-    border-bottom: 1px solid var(--glass-edge);
-    backdrop-filter: blur(16px) saturate(var(--glass-saturate, 150%));
-    -webkit-backdrop-filter: blur(16px) saturate(var(--glass-saturate, 150%));
-    box-shadow: var(--shadow-soft);
+    position: relative;
+    z-index: 2;
+    background: transparent;
+    border-bottom: 0;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+}
+
+.sidebar {
+    position: relative;
+    z-index: 2;
 }
 
 .brand,
