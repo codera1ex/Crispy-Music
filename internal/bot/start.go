@@ -7,10 +7,14 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"math/rand/v2"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,48 +26,216 @@ import (
 
 const (
 	ownerProfileURL = "https://t.me/pplitsme"
+	bannersDir      = "internal/web/static/banners"
 	loadingFrameMs  = 350 * time.Millisecond
 )
 
 var (
 	startBannerMu   sync.Mutex
 	lastStartBanner string
+	bannerAnimOnce  sync.Once
 
-	// defaultStartBanners holds fallback 16:9 landscape banner image URLs for /start.
-	// Paste your 16:9 landscape aesthetic image URLs below, or set the START_IMGS
-	// environment variable to a comma-separated list of URLs.
+	// defaultStartBanners holds fallback 16:9 landscape banner image/video URLs for /start.
+	// You can also drop static images (.png, .jpg, .jpeg, .webp) into internal/web/static/banners/
+	// to have them auto-animated into seamless 4s MP4 loops at startup, or set START_IMGS.
 	defaultStartBanners = []string{
 		// "https://example.com/landscape-1.jpg",
 		// "https://example.com/landscape-2.jpg",
 	}
 )
 
+func init() {
+	ensureAnimatedBanners()
+}
+
+func isStaticImageExt(ext string) bool {
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAnimatedExt(ext string) bool {
+	return ext == ".mp4" || ext == ".gif"
+}
+
+func stripURLSuffix(target string) string {
+	if idx := strings.IndexAny(target, "?#"); idx >= 0 {
+		return target[:idx]
+	}
+	return target
+}
+
+func isAnimatedBanner(banner string) bool {
+	ext := strings.ToLower(filepath.Ext(stripURLSuffix(banner)))
+	return isAnimatedExt(ext)
+}
+
+func isRemoteBannerURL(banner string) bool {
+	lower := strings.ToLower(strings.TrimSpace(banner))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// ensureAnimatedBanners converts static images in bannersDir into smooth 4s looping
+// *_anim.mp4 files via ffmpeg when available, falling back silently if ffmpeg is absent.
+func ensureAnimatedBanners() {
+	bannerAnimOnce.Do(func() {
+		info, err := os.Stat(bannersDir)
+		if err != nil || !info.IsDir() {
+			return
+		}
+
+		ffmpegPath, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+
+		entries, err := os.ReadDir(bannersDir)
+		if err != nil {
+			return
+		}
+
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+
+			name := entry.Name()
+			ext := strings.ToLower(filepath.Ext(name))
+			if !isStaticImageExt(ext) {
+				continue
+			}
+
+			srcPath := filepath.Join(bannersDir, name)
+			stem := strings.TrimSuffix(name, filepath.Ext(name))
+			outPath := filepath.Join(bannersDir, stem+"_anim.mp4")
+
+			srcInfo, srcErr := entry.Info()
+			if outInfo, outErr := os.Stat(outPath); outErr == nil && outInfo.Size() > 0 && srcErr == nil && !outInfo.ModTime().Before(srcInfo.ModTime()) {
+				continue
+			}
+
+			tmpPath := filepath.Join(bannersDir, stem+"_anim.tmp.mp4")
+			_ = os.Remove(tmpPath)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			cmd := exec.CommandContext(
+				ctx,
+				ffmpegPath,
+				"-y",
+				"-loop", "1",
+				"-i", srcPath,
+				"-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,scale=2560:1440:flags=lanczos,zoompan=z='min(zoom+0.0007,1.08)':d=120:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1280x720:fps=30,format=yuv420p",
+				"-t", "4",
+				"-c:v", "libx264",
+				"-preset", "medium",
+				"-crf", "20",
+				"-movflags", "+faststart",
+				"-an",
+				tmpPath,
+			)
+			runErr := cmd.Run()
+			cancel()
+
+			if runErr != nil {
+				_ = os.Remove(tmpPath)
+				continue
+			}
+
+			if err := os.Rename(tmpPath, outPath); err != nil {
+				_ = os.Remove(tmpPath)
+			}
+		}
+	})
+}
+
+func scanBannerDir() []string {
+	entries, err := os.ReadDir(bannersDir)
+	if err != nil {
+		return nil
+	}
+
+	animatedStems := make(map[string]bool)
+	var animatedPaths []string
+	var staticPaths []string
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".tmp.mp4") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		fullPath := filepath.Join(bannersDir, name)
+
+		if isAnimatedExt(ext) {
+			animatedPaths = append(animatedPaths, fullPath)
+			stem := strings.TrimSuffix(name, filepath.Ext(name))
+			if strings.HasSuffix(strings.ToLower(stem), "_anim") {
+				animatedStems[strings.ToLower(stem[:len(stem)-len("_anim")])] = true
+			}
+			continue
+		}
+
+		if isStaticImageExt(ext) {
+			staticPaths = append(staticPaths, fullPath)
+		}
+	}
+
+	var results []string
+	results = append(results, animatedPaths...)
+	for _, path := range staticPaths {
+		base := filepath.Base(path)
+		stem := strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+		if !animatedStems[stem] {
+			results = append(results, path)
+		}
+	}
+
+	sort.Strings(results)
+	return results
+}
+
 func loadStartBanners() []string {
+	seen := make(map[string]bool)
 	var banners []string
+	add := func(candidate string) {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			banners = append(banners, trimmed)
+		}
+	}
+
 	if raw := strings.TrimSpace(os.Getenv("START_IMGS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
-			if u := strings.TrimSpace(part); u != "" {
-				banners = append(banners, u)
-			}
+			add(part)
 		}
 	}
+
+	for _, path := range scanBannerDir() {
+		add(path)
+	}
+
+	for _, u := range defaultStartBanners {
+		add(u)
+	}
+
 	if len(banners) == 0 {
-		for _, u := range defaultStartBanners {
-			if trimmed := strings.TrimSpace(u); trimmed != "" {
-				banners = append(banners, trimmed)
-			}
-		}
+		add(config.StartImg)
 	}
-	if len(banners) == 0 {
-		if fallback := strings.TrimSpace(config.StartImg); fallback != "" {
-			banners = append(banners, fallback)
-		}
-	}
+
 	return banners
 }
 
-// nextStartBanner selects a landscape banner URL without repeating consecutive draws.
+// nextStartBanner selects a banner URL or local file without repeating consecutive draws.
 func nextStartBanner() string {
+	ensureAnimatedBanners()
+
 	startBannerMu.Lock()
 	defer startBannerMu.Unlock()
 
@@ -84,12 +256,11 @@ func nextStartBanner() string {
 	return banners[idx]
 }
 
-func bannerImgTag() string {
-	banner := nextStartBanner()
-	if banner == "" {
-		return ""
+func bannerInputFile(banner string) td.InputFile {
+	if isRemoteBannerURL(banner) {
+		return td.InputFileRemote{Id: banner}
 	}
-	return fmt.Sprintf("<img src=\"%s\"/>\n", html.EscapeString(banner))
+	return td.InputFileLocal{Path: banner}
 }
 
 func botIdentity(c *td.Client) (botName, botUsername string) {
@@ -177,9 +348,9 @@ func pingHandler(c *td.Client, m *td.Message) error {
 	}
 
 	response := fmt.Sprintf(
-		"╭─── ✦ ᴘɪɴɢ ᴘᴏɴɢ ✦ ───╮\n"+
-			"│  ʟᴀᴛᴇɴᴄʏ :- <code>%dms</code>\n"+
-			"╰──────────────────╯\n\n"+
+		"╭─ ✦ ᴘɪɴɢ ᴘᴏɴɢ ✦ ─╮\n"+
+			"│ ʟᴀᴛᴇɴᴄʏ :- <code>%dms</code>\n"+
+			"╰──────────────╯\n\n"+
 			"✦ ᴜᴘᴛɪᴍᴇ :- <code>%s</code>\n"+
 			"✦ ʀᴀᴍ :- <code>%s</code>\n"+
 			"✦ ᴄᴘᴜ :- <code>%s</code>\n"+
@@ -268,20 +439,20 @@ func startAboutKeyboard() *td.ReplyMarkupInlineKeyboard {
 	}
 }
 
-func buildPrivateStartHTML(botName string, userID int64, userName string) string {
-	return bannerImgTag() + fmt.Sprintf(
-		"<p>╭─── ✦ ɪɴꜰᴏʀᴍᴀᴛɪᴏɴ ✦ ───╮<br/>"+
-			"│\u00a0 ʜᴇʏ :- <a href=\"tg://user?id=%d\">%s</a><br/>"+
-			"│\u00a0 ɪ ᴀᴍ :- <b>%s</b><br/>"+
-			"╰───────────────────╯</p>\n"+
-			"<p>✦ ᴄʀʏsᴛᴀʟ-ᴄʟᴇᴀʀ ʜᴅ ɢʀᴏᴜᴘ ᴀᴜᴅɪᴏ<br/>"+
-			"✦ ʟɪᴠᴇ ᴠᴏɪᴄᴇ &amp; sʏɴᴄᴇᴅ ᴍɪɴɪ ᴀᴘᴘ<br/>"+
-			"✦ sᴍᴀʀᴛ ǫᴜᴇᴜᴇ &amp; ɴᴏɴ-sᴛᴏᴘ ᴀᴜᴛᴏᴘʟᴀʏ<br/>"+
-			"✦ ᴢᴇʀᴏ ᴀᴅs · ʟᴀɢ-ꜰʀᴇᴇ sᴛʀᴇᴀᴍɪɴɢ<br/>"+
-			"✦ ꜰᴀsᴛ ɪɴʟɪɴᴇ sᴇᴀʀᴄʜ &amp; ᴘʟᴀʏʟɪsᴛs</p>\n"+
-			"<p>╭───────────────────╮<br/>"+
-			"│\u00a0 ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">ᴘᴘʟɪᴛsᴍᴇ</a><br/>"+
-			"╰───────────────────╯</p>",
+func buildPrivateStartCaption(botName string, userID int64, userName string) string {
+	return fmt.Sprintf(
+		"╭── ✦ ɪɴꜰᴏ ✦ ──╮\n"+
+			"│ ʜᴇʏ :- <a href=\"tg://user?id=%d\">%s</a>\n"+
+			"│ ɪ ᴀᴍ :- <b>%s</b>\n"+
+			"╰────────────╯\n\n"+
+			"✦ ʜᴅ ɢʀᴏᴜᴘ ᴀᴜᴅɪᴏ\n"+
+			"✦ ʟɪᴠᴇ ᴠᴏɪᴄᴇ &amp; ᴍɪɴɪ ᴀᴘᴘ\n"+
+			"✦ sᴍᴀʀᴛ ǫᴜᴇᴜᴇ &amp; ᴀᴜᴛᴏᴘʟᴀʏ\n"+
+			"✦ ᴢᴇʀᴏ ᴀᴅs · ɴᴏ ʟᴀɢ\n"+
+			"✦ ꜰᴀsᴛ ɪɴʟɪɴᴇ &amp; ᴘʟᴀʏʟɪsᴛs\n\n"+
+			"╭────────────╮\n"+
+			"│ ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">𝙥𝙥𝙡 𝙞𝙩𝙨 𝙢𝙚</a>\n"+
+			"╰────────────╯",
 		userID,
 		userName,
 		botName,
@@ -289,20 +460,139 @@ func buildPrivateStartHTML(botName string, userID int64, userName string) string
 	)
 }
 
-func buildStartAboutHTML(botName string) string {
-	return fmt.Sprintf(
-		"<p>╭─── ✦ ᴀʙᴏᴜᴛ ✦ ───╮<br/>"+
-			"│\u00a0 <b>%s</b><br/>"+
-			"╰───────────────╯</p>\n"+
-			"<p>✦ ʜɪɢʜ-ǫᴜᴀʟɪᴛʏ ɢʀᴏᴜᴘ ᴍᴜsɪᴄ &amp; ʟɪᴠᴇ ᴠᴏɪᴄᴇ ʙᴏᴛ<br/>"+
-			"✦ sʏɴᴄᴇᴅ ᴍɪɴɪ ᴀᴘᴘ · sᴍᴀʀᴛ ǫᴜᴇᴜᴇ · ᴀᴜᴛᴏᴘʟᴀʏ<br/>"+
-			"✦ ʙᴜɪʟᴛ ꜰᴏʀ ꜰᴀsᴛ, ᴀᴅ-ꜰʀᴇᴇ ʟɪsᴛᴇɴɪɴɢ</p>\n"+
-			"<p>╭───────────────╮<br/>"+
-			"│\u00a0 ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">ᴘᴘʟɪᴛsᴍᴇ</a><br/>"+
-			"╰───────────────╯</p>",
+func buildPrivateStartRichHTML(banner, botName string, userID int64, userName string) string {
+	imgPrefix := ""
+	if banner != "" {
+		imgPrefix = fmt.Sprintf("<img src=\"%s\"/>\n", html.EscapeString(banner))
+	}
+	return imgPrefix + fmt.Sprintf(
+		"<p>╭── ✦ ɪɴꜰᴏ ✦ ──╮<br/>"+
+			"│ ʜᴇʏ :- <a href=\"tg://user?id=%d\">%s</a><br/>"+
+			"│ ɪ ᴀᴍ :- <b>%s</b><br/>"+
+			"╰────────────╯</p>\n"+
+			"<p>✦ ʜᴅ ɢʀᴏᴜᴘ ᴀᴜᴅɪᴏ<br/>"+
+			"✦ ʟɪᴠᴇ ᴠᴏɪᴄᴇ &amp; ᴍɪɴɪ ᴀᴘᴘ<br/>"+
+			"✦ sᴍᴀʀᴛ ǫᴜᴇᴜᴇ &amp; ᴀᴜᴛᴏᴘʟᴀʏ<br/>"+
+			"✦ ᴢᴇʀᴏ ᴀᴅs · ɴᴏ ʟᴀɢ<br/>"+
+			"✦ ꜰᴀsᴛ ɪɴʟɪɴᴇ &amp; ᴘʟᴀʏʟɪsᴛs</p>\n"+
+			"<p>╭────────────╮<br/>"+
+			"│ ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">𝙥𝙥𝙡 𝙞𝙩𝙨 𝙢𝙚</a><br/>"+
+			"╰────────────╯</p>",
+		userID,
+		userName,
 		botName,
 		ownerProfileURL,
 	)
+}
+
+func buildStartAboutCaption(botName string) string {
+	return fmt.Sprintf(
+		"╭── ✦ ᴀʙᴏᴜᴛ ✦ ──╮\n"+
+			"│ <b>%s</b>\n"+
+			"╰────────────╯\n\n"+
+			"✦ ʜᴅ ɢʀᴏᴜᴘ ᴍᴜsɪᴄ &amp; ᴠᴏɪᴄᴇ\n"+
+			"✦ sʏɴᴄᴇᴅ ᴍɪɴɪ ᴀᴘᴘ &amp; ǫᴜᴇᴜᴇ\n"+
+			"✦ ꜰᴀsᴛ · ᴀᴅ-ꜰʀᴇᴇ ʟɪsᴛᴇɴɪɴɢ\n\n"+
+			"╭────────────╮\n"+
+			"│ ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">𝙥𝙥𝙡 𝙞𝙩𝙨 𝙢𝙚</a>\n"+
+			"╰────────────╯",
+		botName,
+		ownerProfileURL,
+	)
+}
+
+func buildStartAboutRichHTML(botName string) string {
+	return fmt.Sprintf(
+		"<p>╭── ✦ ᴀʙᴏᴜᴛ ✦ ──╮<br/>"+
+			"│ <b>%s</b><br/>"+
+			"╰────────────╯</p>\n"+
+			"<p>✦ ʜᴅ ɢʀᴏᴜᴘ ᴍᴜsɪᴄ &amp; ᴠᴏɪᴄᴇ<br/>"+
+			"✦ sʏɴᴄᴇᴅ ᴍɪɴɪ ᴀᴘᴘ &amp; ǫᴜᴇᴜᴇ<br/>"+
+			"✦ ꜰᴀsᴛ · ᴀᴅ-ꜰʀᴇᴇ ʟɪsᴛᴇɴɪɴɢ</p>\n"+
+			"<p>╭────────────╮<br/>"+
+			"│ ᴘᴏᴡᴇʀᴇᴅ ʙʏ :- <a href=\"%s\">𝙥𝙥𝙡 𝙞𝙩𝙨 𝙢𝙚</a><br/>"+
+			"╰────────────╯</p>",
+		botName,
+		ownerProfileURL,
+	)
+}
+
+func buildGroupStartCaption(botName, uptime string) string {
+	return fmt.Sprintf(
+		"╭─ ✦ ᴏɴʟɪɴᴇ ✦ ─╮\n"+
+			"│ <b>%s</b> ɪs ᴀʟɪᴠᴇ\n"+
+			"╰────────────╯\n\n"+
+			"✦ ᴜᴘᴛɪᴍᴇ :- <code>%s</code>\n"+
+			"✦ ʜᴅ ᴍᴜsɪᴄ &amp; ᴠᴏɪᴄᴇ ʀᴏᴏᴍs",
+		botName,
+		html.EscapeString(uptime),
+	)
+}
+
+func buildGroupStartRichHTML(banner, botName, uptime string) string {
+	imgPrefix := ""
+	if banner != "" {
+		imgPrefix = fmt.Sprintf("<img src=\"%s\"/>\n", html.EscapeString(banner))
+	}
+	return imgPrefix + fmt.Sprintf(
+		"<p>╭─ ✦ ᴏɴʟɪɴᴇ ✦ ─╮<br/>"+
+			"│ <b>%s</b> ɪs ᴀʟɪᴠᴇ<br/>"+
+			"╰────────────╯</p>\n"+
+			"<p>✦ ᴜᴘᴛɪᴍᴇ :- <code>%s</code><br/>"+
+			"✦ ʜᴅ ᴍᴜsɪᴄ &amp; ᴠᴏɪᴄᴇ ʀᴏᴏᴍs</p>",
+		botName,
+		html.EscapeString(uptime),
+	)
+}
+
+func sendStartBannerMessage(c *td.Client, chatID int64, banner, captionHTML, richHTML string, markup td.ReplyMarkup) error {
+	if banner != "" && isAnimatedBanner(banner) {
+		_, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
+			Caption:     captionHTML,
+			ParseMode:   "HTML",
+			ReplyMarkup: markup,
+		})
+		return err
+	}
+
+	if banner != "" && !isRemoteBannerURL(banner) {
+		_, err := c.SendPhoto(chatID, td.InputFileLocal{Path: banner}, &td.SendPhotoOpts{
+			Caption:     captionHTML,
+			ParseMode:   "HTML",
+			ReplyMarkup: markup,
+		})
+		return err
+	}
+
+	richMessage := &td.InputRichMessage{
+		Source: &td.RichMessageSourceHtml{
+			Text: richHTML,
+		},
+	}
+	_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
+		ReplyMarkup: markup,
+	})
+	return err
+}
+
+func editStartCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML string, markup td.ReplyMarkup) error {
+	richMessage := &td.InputRichMessage{
+		Source: &td.RichMessageSourceHtml{
+			Text: richHTML,
+		},
+	}
+	_, err := c.EditMessageTextContent(chatID, &td.InputMessageRichMessage{Message: richMessage}, messageID, &td.EditMessageTextContentOpts{
+		ReplyMarkup: markup,
+	})
+	if err == nil {
+		return nil
+	}
+
+	_, capErr := c.EditMessageCaption(chatID, messageID, captionHTML, &td.EditMessageCaptionOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: markup,
+	})
+	return capErr
 }
 
 func playStartLoadingAnimation(c *td.Client, chatID int64) {
@@ -331,15 +621,14 @@ func startCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	switch data {
 	case "start_about":
 		_ = cb.Answer(c, "About", nil)
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: buildStartAboutHTML(botName),
-			},
-		}
-		_, err := c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{
-			ReplyMarkup: startAboutKeyboard(),
-		})
-		return err
+		return editStartCard(
+			c,
+			cb.ChatId,
+			cb.MessageId,
+			buildStartAboutRichHTML(botName),
+			buildStartAboutCaption(botName),
+			startAboutKeyboard(),
+		)
 
 	case "start_home":
 		_ = cb.Answer(c, "Home", nil)
@@ -349,15 +638,14 @@ func startCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 				userName = escaped
 			}
 		}
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: buildPrivateStartHTML(botName, cb.SenderUserId, userName),
-			},
-		}
-		_, err := c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{
-			ReplyMarkup: startKeyboard(botUsername),
-		})
-		return err
+		return editStartCard(
+			c,
+			cb.ChatId,
+			cb.MessageId,
+			buildPrivateStartRichHTML(nextStartBanner(), botName, cb.SenderUserId, userName),
+			buildPrivateStartCaption(botName, cb.SenderUserId, userName),
+			startKeyboard(botUsername),
+		)
 
 	default:
 		_ = cb.Answer(c, "", nil)
@@ -371,6 +659,7 @@ func startHandler(c *td.Client, m *td.Message) error {
 	go storeChatToDB(chatID)
 
 	botName, botUsername := botIdentity(c)
+	banner := nextStartBanner()
 
 	if m.IsPrivate() {
 		userID := m.SenderID()
@@ -384,38 +673,25 @@ func startHandler(c *td.Client, m *td.Message) error {
 
 		playStartLoadingAnimation(c, chatID)
 
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: buildPrivateStartHTML(botName, userID, userName),
-			},
-		}
-
-		_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
-			ReplyMarkup: startKeyboard(botUsername),
-		})
-
-		return err
+		return sendStartBannerMessage(
+			c,
+			chatID,
+			banner,
+			buildPrivateStartCaption(botName, userID, userName),
+			buildPrivateStartRichHTML(banner, botName, userID, userName),
+			startKeyboard(botUsername),
+		)
 	}
 
 	deleteCmd(c, m)
 
 	uptime := getFormattedDuration(time.Since(startTime))
-	htmlText := bannerImgTag() + fmt.Sprintf(
-		"<p>╭─── ✦ ᴏɴʟɪɴᴇ ✦ ───╮<br/>"+
-			"│\u00a0 <b>%s</b> ɪs ᴀʟɪᴠᴇ<br/>"+
-			"╰────────────────╯</p>\n"+
-			"<p>✦ ᴜᴘᴛɪᴍᴇ :- <code>%s</code><br/>"+
-			"✦ ʀᴇᴀᴅʏ ꜰᴏʀ ʜᴅ ᴍᴜsɪᴄ &amp; ʟɪᴠᴇ ᴠᴏɪᴄᴇ ʀᴏᴏᴍs</p>",
-		botName,
-		html.EscapeString(uptime),
+	return sendStartBannerMessage(
+		c,
+		chatID,
+		banner,
+		buildGroupStartCaption(botName, uptime),
+		buildGroupStartRichHTML(banner, botName, uptime),
+		groupStartKeyboard(botUsername),
 	)
-
-	richMessage := &td.InputRichMessage{
-		Source: &td.RichMessageSourceHtml{
-			Text: htmlText,
-		},
-	}
-
-	_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{ReplyMarkup: groupStartKeyboard(botUsername)})
-	return err
 }
