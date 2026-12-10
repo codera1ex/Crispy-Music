@@ -30,12 +30,18 @@ type NowPlayingNotifier func(bot *td.Client, reply *td.Message, chatID int64, so
 // AutoplayNotifier synchronizes Telegram inline playback buttons when autoplay changes in the Mini App.
 type AutoplayNotifier func(bot *td.Client, chatID int64, enabled bool)
 
+// QueueCompleteNotifier sends a custom chat card when the queue finishes and playback stops.
+type QueueCompleteNotifier func(bot *td.Client, chatID int64) error
+
 var (
 	nowPlayingNotifierMu sync.RWMutex
 	nowPlayingNotifier   NowPlayingNotifier
 
 	autoplayNotifierMu sync.RWMutex
 	autoplayNotifier   AutoplayNotifier
+
+	queueCompleteNotifierMu sync.RWMutex
+	queueCompleteNotifier   QueueCompleteNotifier
 )
 
 // RegisterNowPlayingNotifier sets a custom UI handler for active track announcements.
@@ -50,6 +56,13 @@ func RegisterAutoplayNotifier(fn AutoplayNotifier) {
 	autoplayNotifierMu.Lock()
 	autoplayNotifier = fn
 	autoplayNotifierMu.Unlock()
+}
+
+// RegisterQueueCompleteNotifier sets a custom UI handler for queue completion announcements.
+func RegisterQueueCompleteNotifier(fn QueueCompleteNotifier) {
+	queueCompleteNotifierMu.Lock()
+	queueCompleteNotifier = fn
+	queueCompleteNotifierMu.Unlock()
 }
 
 func notifyAutoplayChanged(bot *td.Client, chatID int64, enabled bool) {
@@ -367,7 +380,16 @@ func handleNoSong(bot *td.Client, chatID int64) error {
 	StopPlayback(bot, chatID)
 
 	if !alreadyStopped && bot != nil {
-		_, _ = bot.SendMessage(chatID, "▸ <b>Queue Complete</b>  <code>IDLE</code>\n────────────────────\nUse <code>/play</code> to start another track.", &td.SendMessageOpts{ParseMode: "HTML"})
+		queueCompleteNotifierMu.RLock()
+		notifier := queueCompleteNotifier
+		queueCompleteNotifierMu.RUnlock()
+		if notifier != nil {
+			if err := notifier(bot, chatID); err != nil {
+				bot.Logger.Error("Failed to send custom queue complete message", "chatID", chatID, "error", err)
+			}
+		} else {
+			_, _ = bot.SendMessage(chatID, "🎶 <b>ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ</b>\n\n<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n✦ All queued tracks have finished playing.\n\nUse <code>/play song</code> anytime to start another session.</blockquote>", &td.SendMessageOpts{ParseMode: "HTML"})
+		}
 	}
 	return nil
 }

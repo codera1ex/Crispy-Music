@@ -81,108 +81,108 @@ export function createSessionScreen({startListening}) {
         }
     }
 
-    const fromGroup = ['Return to the group this room belongs to.', 'Open its player button there, instead of a copied link.'];
+    const fromGroup = ['Head back to the Telegram group hosting this session.', 'Tap its player button directly instead of a shared link.'];
     const states = {
         connecting: {
-            title: 'Opening your room',
-            description: 'Connecting…',
-            status: 'Connecting',
+            title: 'Warming up your soundstage',
+            description: 'Syncing live audio and room state…',
+            status: 'Tuning in',
             loading: true
         },
         listening_required: {
-            title: 'Join your room',
-            description: 'Find a song or add to the queue.',
-            status: 'Ready to listen',
-            action: 'Start listening'
+            title: 'Step into the vibe',
+            description: 'Cue up a song or jump straight into the live mix.',
+            status: 'Soundstage ready',
+            action: 'Tune in live'
         },
         partner_password_required: {
-            title: 'Listen\ntogether.',
-            description: 'Enter the passcode your partner shared.',
-            status: 'Private player'
+            title: 'Private\nlistening session.',
+            description: 'Enter the room key shared with you to join.',
+            status: 'Key required'
         },
         public_access_disabled: {
-            title: 'This room\nis private.',
-            description: 'Public access is turned off for this player. Ask the owner to allow public access or set a passcode.',
-            status: 'Private player',
-            steps: ['Ask the room owner to allow public access or set a passcode.', 'Open their player link to join.']
+            title: 'This session\nis invite-only.',
+            description: 'Open access is currently locked for this room. Ask the host to enable access or share a room key.',
+            status: 'Locked session',
+            steps: ['Ask the session host to unlock access or set a room key.', 'Reopen their invite link once updated.']
         },
         group_launch_required: {
-            title: 'This room opens\nfrom its group.',
-            description: 'This player belongs to a Telegram group. Open it from that group to play music.',
-            status: 'Group access required',
-            steps: fromGroup
-        },
-        group_context_mismatch: {
-            title: 'Right link.\nDifferent chat.',
-            description: 'You opened a link for another group. Return to the group it belongs to and open the player there.',
-            status: 'Different chat',
-            steps: fromGroup
-        },
-        group_context_missing: {
-            title: 'Open this room\ninside its group.',
-            description: 'This launch didn’t include the group it came from. Open a fresh player button inside the linked Telegram group.',
+            title: 'Launch from the\nhosting group.',
+            description: 'This live deck belongs to a Telegram group. Open it right inside that chat to tune in.',
             status: 'Group launch needed',
             steps: fromGroup
         },
+        group_context_mismatch: {
+            title: 'Wrong chat\nopened.',
+            description: 'That link belongs to a different group. Switch to the right Telegram chat and tap its player button.',
+            status: 'Chat mismatch',
+            steps: fromGroup
+        },
+        group_context_missing: {
+            title: 'Open inside the\nlinked group.',
+            description: 'Telegram did not pass along the group context. Tap a fresh player button from the group chat.',
+            status: 'Missing group link',
+            steps: fromGroup
+        },
         chat_binding_required: {
-            title: 'One quick setup.\nThen press play.',
-            description: 'This group needs to set up its player once. Everyone in the group can use it afterward.',
-            status: 'Group setup needed',
-            steps: ['Return to the linked Telegram group.', 'On a fresh bot message, tap Verify group for player, then Open Web App Player.']
+            title: 'One quick link.\nThen press play.',
+            description: 'This group needs a quick one-time verification before everyone can spin tracks together.',
+            status: 'Setup needed',
+            steps: ['Go back to your Telegram group.', 'Tap Verify group on the latest bot card, then open the Mini App again.']
         },
         chat_binding_unavailable: {
-            title: 'Your room is\nout of reach.',
-            description: 'We couldn’t confirm access to this room right now. Give it a moment, then try again.',
-            status: 'Temporarily unavailable',
-            retry: 'Try again'
+            title: 'Couldn’t reach\nthe soundstage.',
+            description: 'Room verification timed out for a moment. Give it a second and retry.',
+            status: 'Signal paused',
+            retry: 'Reconnect'
         },
         telegram_authentication_required: {
-            title: 'Reconnect through\nTelegram.',
-            description: 'Your Telegram session could not be verified. Reopen the player from a fresh bot message.',
-            status: 'Session unavailable',
-            steps: ['Go back to your Telegram chat.', 'Open a fresh player button from ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.']
+            title: 'Refresh your\nTelegram session.',
+            description: 'Your session signature expired. Tap a fresh room button inside Telegram to reconnect.',
+            status: 'Session expired',
+            steps: ['Switch back to your Telegram chat.', 'Launch a fresh player button from ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.']
         },
         private_room_owner_required: {
-            title: 'This is someone\nelse’s room.',
-            description: 'Personal rooms belong to the account that opened them. Open your own player from your chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.',
-            status: 'Personal room',
-            steps: ['Return to your private chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and open your own room.']
+            title: 'Someone else’s\npersonal deck.',
+            description: 'Personal soundstages are tied to the account that created them. Launch yours straight from DM with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.',
+            status: 'Personal session',
+            steps: ['Open your DM chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player to open your own deck.']
         },
         invalid_room_identity: {
-            title: 'Open your\nmusic player.',
-            description: 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ from a player button in your Telegram group or private bot chat.',
+            title: 'Open your\nsoundstage.',
+            description: 'Launch ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ straight from a group card or bot DM button.',
             status: 'Room link needed',
-            steps: ['Open your group or private chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and use its player button.']
+            steps: ['Visit your group or DM chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and tap its studio button.']
         },
         signed_room_mismatch: {
-            title: 'Open a fresh\nroom link.',
-            description: 'This link doesn’t match the room in your Telegram session. Open a new player button from the chat you want to join.',
-            status: 'Room link changed',
+            title: 'Grab a fresh\nroom button.',
+            description: 'This shortcut points to an older room state. Open the latest player button from your chat.',
+            status: 'Link refreshed',
             steps: fromGroup
         },
         telegram_required: {
-            title: 'Good music.\nBetter together.',
-            description: '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ rooms open inside Telegram. Use a player button in your group or private chat with the bot to join.',
-            status: 'Open in Telegram',
-            steps: ['Find ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in your Telegram chat.', 'Send /player and open its player button.']
+            title: 'Built for live\nTelegram vibes.',
+            description: '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ decks run inside Telegram. Tap the player button from your group or bot DM to step in.',
+            status: 'Launch in Telegram',
+            steps: ['Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram.', 'Send /player and launch the room card.']
         },
         session_in_use: {
-            title: 'You’re already\nconnected elsewhere.',
-            description: 'Your other tab or device can keep listening. Choose Switch to this device to switch here and stop the other session.',
-            status: 'Another session is active',
-            action: 'Switch to this device'
+            title: 'Active on\nanother screen.',
+            description: 'Another tab or device is currently streaming your session. Pull playback here or keep listening there.',
+            status: 'Active elsewhere',
+            action: 'Play on this device'
         },
         session_moved: {
-            title: 'Your listening\nsession moved.',
-            description: 'You switched to another tab or device. This session has stopped and will stay disconnected. Choose Switch to this device to switch back here.',
-            status: 'Playing elsewhere',
-            action: 'Switch to this device'
+            title: 'Stream moved\nto another tab.',
+            description: 'Your audio session switched to another window and paused here. Take control back anytime.',
+            status: 'Moved away',
+            action: 'Play on this device'
         },
         connection_unavailable: {
-            title: 'Let’s get you\nconnected.',
-            description: 'The room connection is taking longer than usual. We’re trying again, or you can retry now.',
+            title: 'Finding your\nsignal again.',
+            description: 'Live sync is taking an extra beat. We are retrying automatically, or you can reconnect now.',
             status: 'Reconnecting',
-            retry: 'Try again'
+            retry: 'Reconnect'
         }
     };
 
@@ -224,11 +224,11 @@ export function createSessionScreen({startListening}) {
         screen.dataset.playback = playback;
         art.hidden = !track;
         trackPreview.hidden = !track;
-        title.textContent = connecting ? 'Opening your room' : 'Join your room';
-        description.textContent = connecting ? 'Connecting…' : !track ? 'Find a song or add to the queue.'
-            : preparing ? 'The next track is getting ready.'
-                : playing ? 'Pick up the current track.' : 'Playback is paused.';
-        primaryLabel.textContent = connecting ? 'Connecting…' : playing ? 'Start listening' : 'Join room';
+        title.textContent = connecting ? 'Warming up your soundstage' : 'Step into the vibe';
+        description.textContent = connecting ? 'Syncing live audio and room state…' : !track ? 'Cue up a song or jump straight into the live mix.'
+            : preparing ? 'Buffering the next track in high clarity…'
+                : playing ? 'Music is rolling live — tap in to listen along.' : 'The deck is paused right now — step inside to resume.';
+        primaryLabel.textContent = connecting ? 'Tuning in…' : playing ? 'Tune in live' : 'Enter room';
         primaryIcon.setAttribute('href', `/static/assets/icons.svg?v=90#${playing ? 'volume' : 'music'}`);
         if (track) {
             trackTitle.textContent = track.title || 'Untitled track';
@@ -280,10 +280,10 @@ export function createSessionScreen({startListening}) {
         steps.hidden = !view.steps;
         primary.hidden = passwordRequired;
         primary.disabled = code === 'connecting';
-        primaryLabel.textContent = code === 'connecting' ? 'Connecting…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
+        primaryLabel.textContent = code === 'connecting' ? 'Tuning in…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
         primaryIcon.setAttribute('href', `/static/assets/icons.svg?v=90#${view.retry ? 'restart' : view.action ? 'volume' : 'logout'}`);
         secondary.hidden = !view.retry && !view.action && !passwordRequired;
-        secondary.textContent = platform.isTelegramWebApp ? 'Back to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
+        secondary.textContent = platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
         hint.hidden = true;
         screen.hidden = false;
         app.hidden = true;
@@ -301,7 +301,7 @@ export function createSessionScreen({startListening}) {
         passwordForm.setAttribute('aria-busy', String(value));
         passwordInput.readOnly = value;
         passwordButton.disabled = value || !validPasscode(passwordInput.value);
-        passwordLabel.textContent = value ? 'Joining…' : 'Join player';
+        passwordLabel.textContent = value ? 'Unlocking…' : 'Enter soundstage';
     }
 
     passwordInput.addEventListener('input', () => {
@@ -348,7 +348,7 @@ export function createSessionScreen({startListening}) {
             }
         } catch { /* Let the user close the native window if this client cannot. */
         }
-        hint.textContent = 'Close this Mini App with Telegram’s close button, then return to your chat.';
+        hint.textContent = 'Close this Mini App using Telegram’s close button to jump back into chat.';
         hint.hidden = false;
     }
 

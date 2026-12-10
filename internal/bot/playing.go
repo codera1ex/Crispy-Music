@@ -492,6 +492,7 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
+			HasSpoiler:  true,
 			ReplyMarkup: markup,
 		}); err == nil {
 			if sentMsg != nil {
@@ -507,6 +508,7 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
+			HasSpoiler:  true,
 			ReplyMarkup: markup,
 		}); err == nil {
 			if sentMsg != nil {
@@ -526,6 +528,43 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 	if err == nil && sentMsg != nil {
 		setNowPlayingMessageID(chatID, sentMsg.Id)
 	}
+	return err
+}
+
+func sendQueueCompleteCard(c *td.Client, chatID int64) error {
+	if c == nil || chatID == 0 {
+		return nil
+	}
+	clearNowPlayingMessageID(chatID, 0)
+	botName, botUsername := botIdentity(c)
+	text := fmt.Sprintf(
+		"🎶 <b>%s</b> · ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ\n\n"+
+			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n"+
+			"✦ All queued tracks have finished playing and voice chat has closed.\n\n"+
+			"Use <code>/play song</code> anytime to start another session.</blockquote>",
+		botName,
+	)
+
+	closeBtn := td.InlineKeyboardButton{
+		Text:  "ᴄʟᴏsᴇ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
+		Style: td.ButtonStyleDanger{},
+	}
+	var row []td.InlineKeyboardButton
+	if botUsername != "" {
+		row = append(row, td.InlineKeyboardButton{
+			Text:  "ᴏᴘᴇɴ ʀᴏᴏᴍ",
+			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
+			Style: td.ButtonStylePrimary{},
+		})
+	}
+	row = append(row, closeBtn)
+
+	_, err := c.SendMessage(chatID, text, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           &td.ReplyMarkupInlineKeyboard{Rows: [][]td.InlineKeyboardButton{row}},
+	})
 	return err
 }
 

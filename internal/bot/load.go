@@ -78,6 +78,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 
 	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
+	web.RegisterQueueCompleteNotifier(sendQueueCompleteCard)
 
 	c.AddUpdateNewCallbackQueryHandlerGroup(recordTelegramChatContext, nil, -1)
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))

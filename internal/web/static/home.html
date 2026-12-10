@@ -7,59 +7,72 @@
     <meta name="description"
           content="Search music, build a queue and save playlists in ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪, the synchronized music player for your Telegram chats.">
     <title>Melody Music — ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪</title>
-    <link rel="stylesheet" href="/static/public.css?v=95">
+    <link rel="stylesheet" href="/static/public.css?v=97">
     <script type="module" src="/static/js/appearance.js?v=111"></script>
 </head>
-<body>
+<body class="home-page">
+<div class="public-ambient" aria-hidden="true">
+    <div class="public-notes">
+        <span>♪</span><span>✦</span><span>♫</span><span>♪</span><span>✦</span><span>♫</span>
+    </div>
+</div>
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="site-header">
     <a class="brand" href="/" aria-label="˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ home">
-        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 18V5l12-2v13M9 9l12-2"/>
-            <ellipse cx="6" cy="18" rx="3" ry="3"/>
-            <ellipse cx="18" cy="16" rx="3" ry="3"/>
-        </svg>
+        <span class="brand-emblem" aria-hidden="true">
+            <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"
+                 stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13M9 9l12-2"/>
+                <ellipse cx="6" cy="18" rx="3" ry="3"/>
+                <ellipse cx="18" cy="16" rx="3" ry="3"/>
+            </svg>
+        </span>
         ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪</a>
     <nav aria-label="Main navigation"><a href="/privacy">Privacy</a></nav>
 </header>
 <main id="main" class="home-main">
     <section class="hero" aria-labelledby="hero-title">
-        <h1 id="hero-title">Play your favorites.<br><span>Share the queue.</span></h1>
-        <p class="hero-description">Find a song, line up the next one, and keep your favorites close. A music player
-            built for your Telegram chats.</p>
-        <div class="actions"><a class="button primary" href="/room">Open player
+        <h1 id="hero-title">Spin your mood.<br><span>Flow in sync.</span></h1>
+        <p class="hero-description">Drop a track, stack the next vibe, and listen side by side in real time. A living
+            audio space tuned for ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.</p>
+        <div class="actions"><a class="button primary" href="/room">Launch studio
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"
                      stroke-linejoin="round" aria-hidden="true">
                     <path d="M5 12h14m-6-6 6 6-6 6"/>
                 </svg>
-            </a><a class="button quiet" href="#getting-started">Play from Telegram</a></div>
-        <p class="action-note">For your group’s room, open the player from Telegram with <code>/player</code>.</p>
+            </a><a class="button quiet" href="#getting-started">Quick start guide</a></div>
+        <p class="action-note">Ready inside your Telegram chat — tap the bot’s room button or send <code>/player</code>.</p>
     </section>
     <section class="listening-features" aria-label="Inside the player">
-        <div><h2>One shared queue</h2>
-            <p>Search for music, line up your favorites, and let everyone add their next pick.</p></div>
-        <div><h2>Keep your favorites</h2>
-            <p>Save the tracks you come back to. Keep personal playlists ready for the next play.</p></div>
-        <div><h2>Stay in the conversation</h2>
-            <p>Use room chat or join microphone-only voice chat while you listen.</p></div>
+        <div class="feature-card">
+            <h2>Lineup built together</h2>
+            <p>Search any mood, stack upcoming tracks effortlessly, and let everyone in the room shape the sound.</p>
+        </div>
+        <div class="feature-card">
+            <h2>Save your signature mix</h2>
+            <p>Bookmark replay-worthy songs into custom collections so your favorite rotations are always one tap away.</p>
+        </div>
+        <div class="feature-card">
+            <h2>Talk inside the music</h2>
+            <p>Drop messages in live room chat or unmute your mic to hang out while the beat keeps rolling.</p>
+        </div>
     </section>
     <section id="getting-started" class="getting-started" aria-labelledby="start-title">
-        <div><h2 id="start-title">Bring music to your chat.</h2>
-            <p>Start a track in Telegram, then open the player to take it from there.</p></div>
+        <div><h2 id="start-title">From Telegram command to live soundstage.</h2>
+            <p>Kick off a track inside chat, then step into the Mini App for full room visuals and live queue control.</p></div>
         <ol class="steps">
-            <li><strong>Add the bot to your group</strong>
-                <p>Use the bot’s <code>/start</code> menu in Telegram to add it.</p></li>
-            <li><strong>Choose the first track</strong>
-                <p>Send <code>/play</code> with a song name or supported link.</p></li>
-            <li><strong>Start listening</strong>
-                <p>Send <code>/player</code>, open its button, and choose Listen now when music is playing. Telegram
-                    sign-in is needed to search, save playlists, and send messages.</p></li>
+            <li><strong>Invite ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪</strong>
+                <p>Open the bot in Telegram, hit <code>/start</code>, and drop it into any group or personal chat.</p></li>
+            <li><strong>Cue your opening vibe</strong>
+                <p>Send <code>/play</code> with a song title, artist, or supported music link to launch the stream.</p></li>
+            <li><strong>Enter the Mini App room</strong>
+                <p>Tap <code>/player</code> and choose Start listening while music plays. Telegram sign-in unlocks requests,
+                    custom playlists, and live chat.</p></li>
         </ol>
     </section>
-    <section class="privacy-note" aria-labelledby="privacy-title"><h2 id="privacy-title">Know what you share.</h2>
-        <p>Listening rooms are shared spaces. Other listeners can see your displayed profile, track requests, and chat
-            messages, and hear you when your microphone is on.</p><a href="/privacy">Read the privacy policy</a>
+    <section class="privacy-note" aria-labelledby="privacy-title"><h2 id="privacy-title">Shared spaces, clear boundaries.</h2>
+        <p>Every room moves together — fellow listeners can view your profile name, song requests, and chat messages,
+            and hear your voice whenever your microphone is unmuted.</p><a href="/privacy">Explore our privacy practices</a>
     </section>
 </main>
 <footer class="site-footer"><p>˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ · Music for Telegram</p>
