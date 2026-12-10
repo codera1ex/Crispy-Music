@@ -14,7 +14,6 @@ import (
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
-	"html"
 	"strings"
 
 	td "github.com/AshokShau/gotdbot"
@@ -307,13 +306,10 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		return err
 	}
 
-	queueHeader := "▸ <b>Queued Tracks</b>\n────────────────────\n<blockquote expandable>\n"
 	var tracksToAdd []*utils.PlayerCache
-	var skippedTracks []string
 
 	for _, track := range tracks {
 		if track.Duration > config.SongDurationLimit {
-			skippedTracks = append(skippedTracks, track.Title)
 			continue
 		}
 
@@ -331,12 +327,11 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		return err
 	}
 
-	var qLenAfter int
 	var startLen int
 
 	if force {
 		web.SetPlaybackSequence(c, chatId, tracksToAdd[1:], true)
-		qLenAfter = room.ChatCache.AddSongToFront(chatId, tracksToAdd[0])
+		qLenAfter := room.ChatCache.AddSongToFront(chatId, tracksToAdd[0])
 		startLen = qLenAfter - 1
 		if startLen > 0 {
 			if err := web.PlayNext(c, chatId); err != nil {
@@ -349,7 +344,7 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 			return nil
 		}
 	} else {
-		qLenAfter = room.ChatCache.AddSongs(chatId, tracksToAdd)
+		qLenAfter := room.ChatCache.AddSongs(chatId, tracksToAdd)
 		startLen = qLenAfter - len(tracksToAdd)
 	}
 
@@ -358,46 +353,13 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		return web.PlayTrackWithMessage(c, updater, chatId, firstTrack)
 	}
 
-	var sb strings.Builder
-	sb.WriteString(queueHeader)
-
 	var totalDuration int32
-	for i, track := range tracksToAdd {
-		currentQLen := startLen + i + 1
-		escTrackName := html.EscapeString(track.Name)
-		fmt.Fprintf(&sb, "<b>%d.</b> %s · <code>%s</code>\n",
-			currentQLen, escTrackName, utils.SecToMin(track.Duration))
+	for _, track := range tracksToAdd {
 		totalDuration += track.Duration
 	}
 
-	sb.WriteString("</blockquote>")
-	escRequester := html.EscapeString(firstName(c, m))
-	skippedNote := ""
-	if len(skippedTracks) > 0 {
-		skippedNote = fmt.Sprintf("\n⚠ <b>Skipped</b> · <code>%d</code> over limit", len(skippedTracks))
-	}
-	queueSummary := fmt.Sprintf(
-		"\n📦 <b>Queue Total</b> · <code>%d</code>\n⏱ <b>Duration</b> · <code>%s</code>\n👤 <b>Requested by</b> · %s%s",
-		qLenAfter, utils.SecToMin(totalDuration), escRequester, skippedNote,
-	)
-
-	sb.WriteString(queueSummary)
-
-	fullMessage := sb.String()
-
-	if len(fullMessage) > 4096 {
-		fullMessage = queueSummary
-	}
-
 	web.HubInstance.BroadcastRoomState(c, chatId)
-
-	_, err := updater.EditText(c, fullMessage, &td.EditMessageTextOpts{
-		ParseMode:             "HTML",
-		ReplyMarkup:           utils.QueueMarkup(tracksToAdd[0].TrackID, c.Me().Usernames.EditableUsername, chatId),
-		DisableWebPagePreview: true,
-	})
-
-	return err
+	return sendQueuedTrackCard(c, updater, chatId, tracksToAdd[0], startLen+1, len(tracksToAdd)-1, totalDuration)
 }
 
 func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool) (bool, error) {
@@ -421,29 +383,7 @@ func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *ut
 			}
 			return true, nil
 		}
-		escUser := html.EscapeString(saveCache.User)
-		title := html.EscapeString(saveCache.Name)
-		if strings.TrimSpace(saveCache.URL) != "" {
-			title = fmt.Sprintf("<a href='%s'>%s</a>", html.EscapeString(saveCache.URL), title)
-		}
-		durTag := "LIVE"
-		if saveCache.Duration > 0 {
-			durTag = utils.SecToMin(saveCache.Duration)
-		}
-		queueInfo := fmt.Sprintf(
-			"▸ <b>Queued · #%d</b>  <code>QUEUED</code>\n"+
-				"────────────────────\n"+
-				"🎵 %s\n"+
-				"⏱ <b>Duration</b> · <code>%s</code>\n"+
-				"👤 <b>Requested by</b> · %s",
-			qLen, title, durTag, escUser,
-		)
-		_, err := updater.EditText(c, queueInfo, &td.EditMessageTextOpts{
-			ReplyMarkup:           utils.QueueMarkup(saveCache.TrackID, c.Me().Usernames.EditableUsername, chatId),
-			ParseMode:             "HTML",
-			DisableWebPagePreview: true,
-		})
-		return true, err
+		return true, sendQueuedTrackCard(c, updater, chatId, saveCache, qLen, 0, saveCache.Duration)
 	}
 
 	return false, nil
