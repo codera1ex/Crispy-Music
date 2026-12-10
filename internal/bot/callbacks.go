@@ -64,14 +64,14 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if !room.ChatCache.IsActive(chatID) {
 		_ = cb.Answer(c, "No active playback.", &td.CallbackAnswerOpts{ShowAlert: false})
-		_ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
+		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
 		return nil
 	}
 
 	currentTrack := room.ChatCache.GetPlayingTrack(chatID)
 	if currentTrack == nil {
 		_ = cb.Answer(c, "No active playback.", nil)
-		_ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
+		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
 		return nil
 	}
 
