@@ -4,4 +4,8 @@ services:
     env_file: .env
     ports:
       - "${PORT:-6060}:${PORT:-6060}"
+    volumes:
+      - ./data:/app/data
+      - ./downloads:/app/downloads
+      - ./internal/web/static/banners:/app/internal/web/static/banners
     restart: unless-stopped

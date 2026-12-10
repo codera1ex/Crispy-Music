@@ -6,3 +6,8 @@ libtdjson.so.*
 *.md
 *.mjs
 
+data/
+downloads/
+internal/web/static/banners/*_anim.mp4
+.env.save
+cookies.txt
