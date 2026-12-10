@@ -1,4 +1,4 @@
-@import url("/static/tokens.css?v=94");
+@import url("/static/tokens.css?v=95");
 
 :root {
     background: var(--canvas);
@@ -543,7 +543,7 @@ code {
     }
 }
 
-/* Crispy Music Step 5A — Obsidian Glass Polish */
+/* Melody Music — Obsidian & Pastel Glass Polish */
 .site-header {
     backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate, 140%));
     -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate, 140%));

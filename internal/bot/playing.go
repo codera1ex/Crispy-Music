@@ -135,13 +135,13 @@ func sendActionFeedback(c *td.Client, chatID, userID int64, userName, actionText
 
 func playbackControlsRow(paused bool) []td.InlineKeyboardButton {
 	toggleBtn := td.InlineKeyboardButton{
-		Text:  "ᴘᴀᴜsᴇ",
+		Text:  "II",
 		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_pause")},
 		Style: td.ButtonStyleDefault{},
 	}
 	if paused {
 		toggleBtn = td.InlineKeyboardButton{
-			Text:  "ʀᴇsᴜᴍᴇ",
+			Text:  "▷",
 			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_resume")},
 			Style: td.ButtonStylePrimary{},
 		}
@@ -150,17 +150,17 @@ func playbackControlsRow(paused bool) []td.InlineKeyboardButton {
 	return []td.InlineKeyboardButton{
 		toggleBtn,
 		{
-			Text:  "ʀᴇsᴛᴀʀᴛ",
+			Text:  "↻",
 			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_restart")},
 			Style: td.ButtonStyleDefault{},
 		},
 		{
-			Text:  "sᴋɪᴘ",
+			Text:  "▸▸I",
 			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_skip")},
 			Style: td.ButtonStyleDefault{},
 		},
 		{
-			Text:  "sᴛᴏᴘ",
+			Text:  "□",
 			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_stop")},
 			Style: td.ButtonStyleDanger{},
 		},
