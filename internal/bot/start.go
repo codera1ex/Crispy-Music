@@ -80,28 +80,46 @@ func startHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 	go storeChatToDB(chatID)
 
-	botName := html.EscapeString(c.Me().FirstName)
+	var botName, botUsername string
+	if me := c.Me(); me != nil {
+		botName = html.EscapeString(me.FirstName)
+		if me.Usernames != nil {
+			botUsername = me.Usernames.EditableUsername
+		}
+	}
 	if botName == "" {
 		botName = "Crispy Music"
 	}
-	botUsername := ""
-	if c.Me() != nil && c.Me().Usernames != nil {
-		botUsername = c.Me().Usernames.EditableUsername
-	}
 
 	if m.IsPrivate() {
-		if err := sendMenuWidget(c, m, "home"); err == nil {
-			return nil
-		} else {
-			c.Logger.Warnf("start widget unavailable, using rich message: %v", err)
+		userID := m.SenderID()
+		if userID == 0 {
+			userID = chatID
 		}
-		response := fmt.Sprintf(
-			"<img src=\"%s\"/>\n"+
-				"<h3>🎵 %s</h3>\n"+
-				"<p>Stream synchronized music &amp; live voice rooms together in Telegram.</p>\n"+
-				"<p><b>Quick Start:</b> Add me to a group &amp; send <code>/play &lt;song&gt;</code></p>",
-			html.EscapeString(config.StartImg),
+		userName := html.EscapeString(firstName(c, m))
+		if userName == "" {
+			userName = "Listener"
+		}
+
+		imgPrefix := ""
+		if config.StartImg != "" {
+			imgPrefix = fmt.Sprintf("<img src=\"%s\"/>\n", html.EscapeString(config.StartImg))
+		}
+
+		response := imgPrefix + fmt.Sprintf(
+			"<p>╭─── ✧ <b>%s</b> ✧ ───╮<br/>"+
+				"│\u00a0 ʜᴇʏ, <a href=\"tg://user?id=%d\">%s</a><br/>"+
+				"╰─────────────────╯</p>\n"+
+				"<p>♪ <b>ʜɪɢʜ-ǫᴜᴀʟɪᴛʏ ɢʀᴏᴜᴘ ᴍᴜsɪᴄ</b><br/>"+
+				"\u00a0 • ʟɪᴠᴇ ᴠᴏɪᴄᴇ &amp; sʏɴᴄᴇᴅ ᴍɪɴɪ ᴀᴘᴘ<br/>"+
+				"\u00a0 • sᴍᴀʀᴛ ǫᴜᴇᴜᴇ &amp; ᴀᴜᴛᴏᴘʟᴀʏ<br/>"+
+				"\u00a0 • ᴢᴇʀᴏ ᴀᴅs · ɪɴsᴛᴀɴᴛ ᴘʟᴀʏʙᴀᴄᴋ</p>\n"+
+				"<p>╭─────────────────╮<br/>"+
+				"│\u00a0 sᴛᴀʀᴛ ᴡɪᴛʜ <code>/play song</code><br/>"+
+				"╰─────────────────╯</p>",
 			botName,
+			userID,
+			userName,
 		)
 
 		richMessage := &td.InputRichMessage{
@@ -110,7 +128,7 @@ func startHandler(c *td.Client, m *td.Message) error {
 			},
 		}
 
-		_, err := m.ReplyRichMessage(c, richMessage, &td.SendMessageOpts{
+		_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
 			ReplyMarkup: startKeyboard(botUsername),
 		})
 
