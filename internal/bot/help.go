@@ -193,6 +193,63 @@ func helpCategoryKeyboard(categoryKey string, page, totalPages int, isAdminPanel
 	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
 }
 
+func helpGroupCategoryKeyboard(groupKey string, page, totalPages int, botUsername string) *td.ReplyMarkupInlineKeyboard {
+	var rows [][]td.InlineKeyboardButton
+
+	if totalPages > 1 {
+		prevPage := page - 1
+		if prevPage < 1 {
+			prevPage = totalPages
+		}
+		nextPage := page + 1
+		if nextPage > totalPages {
+			nextPage = 1
+		}
+		rows = append(rows, []td.InlineKeyboardButton{
+			{
+				Text:  "‹ ᴘʀᴇᴠ",
+				Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("%s:p%d", groupKey, prevPage))},
+				Style: td.ButtonStyleDefault{},
+			},
+			{
+				Text:  fmt.Sprintf("%d/%d", page, totalPages),
+				Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_noop")},
+				Style: td.ButtonStyleDefault{},
+			},
+			{
+				Text:  "ɴᴇxᴛ ›",
+				Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("%s:p%d", groupKey, nextPage))},
+				Style: td.ButtonStyleDefault{},
+			},
+		})
+	}
+
+	var bottomRow []td.InlineKeyboardButton
+	if botUsername != "" {
+		bottomRow = append(bottomRow, td.InlineKeyboardButton{
+			Text:  "ᴀʟʟ ᴄᴍᴅ",
+			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", botUsername)},
+			Style: td.ButtonStylePrimary{},
+		})
+	}
+	bottomRow = append(bottomRow, supportButton())
+	rows = append(rows, bottomRow)
+
+	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func sendHelpMainMenu(c *td.Client, chatID int64) error {
+	richMessage := &td.InputRichMessage{
+		Source: &td.RichMessageSourceHtml{
+			Text: helpMainRichHTML(),
+		},
+	}
+	_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
+		ReplyMarkup: helpMenuKeyboard(),
+	})
+	return err
+}
+
 func renderCategoryPage(def helpCategoryDef, requestedPage int) (captionHTML, richHTML string, page, totalPages int) {
 	total := len(def.Items)
 	totalPages = (total + helpCommandsPerPage - 1) / helpCommandsPerPage
@@ -226,11 +283,14 @@ func renderCategoryPage(def helpCategoryDef, requestedPage int) (captionHTML, ri
 	richB.WriteString("</p>")
 
 	for _, item := range def.Items[startIdx:endIdx] {
-		block := fmt.Sprintf("<pre>%s\n%s</pre>", html.EscapeString(item.Usage), html.EscapeString(item.Desc))
+		escUsage := html.EscapeString(item.Usage)
+		escDesc := html.EscapeString(item.Desc)
+		capBlock := fmt.Sprintf("<blockquote><code>%s</code>\n%s</blockquote>", escUsage, escDesc)
+		richBlock := fmt.Sprintf("<blockquote><code>%s</code><br/>%s</blockquote>", escUsage, escDesc)
 		capB.WriteString("\n\n")
-		capB.WriteString(block)
+		capB.WriteString(capBlock)
 		richB.WriteString("\n")
-		richB.WriteString(block)
+		richB.WriteString(richBlock)
 	}
 
 	return capB.String(), richB.String(), page, totalPages
@@ -326,6 +386,19 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		captionHTML, richHTML, page, totalPages := renderCategoryPage(adminHelpCategory, requestedPage)
 		_ = cb.Answer(c, fmt.Sprintf("Page %d/%d", page, totalPages), nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, captionHTML, helpCategoryKeyboard("help_sys", page, totalPages, true))
+		return nil
+	}
+
+	if key == "help_gadmin" || key == "help_guser" {
+		targetKey := "help_user"
+		if key == "help_gadmin" {
+			targetKey = "help_admin"
+		}
+		def := helpCategories[targetKey]
+		captionHTML, richHTML, page, totalPages := renderCategoryPage(def, requestedPage)
+		_, botUsername := botIdentity(c)
+		_ = cb.Answer(c, fmt.Sprintf("Page %d/%d", page, totalPages), nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, captionHTML, helpGroupCategoryKeyboard(key, page, totalPages, botUsername))
 		return nil
 	}
 

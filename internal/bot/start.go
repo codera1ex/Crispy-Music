@@ -614,6 +614,10 @@ func startHandler(c *td.Client, m *td.Message) error {
 	banner := nextStartBanner()
 
 	if m.IsPrivate() {
+		if strings.EqualFold(strings.TrimSpace(Args(m)), "help") {
+			return sendHelpMainMenu(c, chatID)
+		}
+
 		userID := m.SenderID()
 		if userID == 0 {
 			userID = chatID

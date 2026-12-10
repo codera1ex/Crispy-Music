@@ -1,53 +1,64 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
 	"fmt"
 	"html"
 	"strings"
 
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
+
 	td "github.com/AshokShau/gotdbot"
 )
+
+func isGroupHelpAdmin(c *td.Client, m *td.Message) bool {
+	if m == nil {
+		return false
+	}
+	if isDev(c, m) {
+		return true
+	}
+	if chatSender, ok := m.SenderId.(*td.MessageSenderChat); ok && chatSender.ChatId == m.ChatId {
+		return true
+	}
+	userID := m.SenderID()
+	if userID == 0 {
+		return false
+	}
+	member, err := room.GetUserAdmin(c, m.ChatId, userID, false)
+	if err != nil || member == nil {
+		return false
+	}
+	switch member.Status.(type) {
+	case *td.ChatMemberStatusCreator, *td.ChatMemberStatusAdministrator:
+		return true
+	default:
+		return false
+	}
+}
 
 func helpHandler(c *td.Client, m *td.Message) error {
 	if !m.IsPrivate() {
 		deleteCmd(c, m)
 		_, botUsername := botIdentity(c)
 
-		rows := [][]td.InlineKeyboardButton{}
-		if botUsername != "" {
-			rows = append(rows, []td.InlineKeyboardButton{
-				{
-					Text:  "ᴏᴘᴇɴ ᴄᴏᴍᴍᴀɴᴅs",
-					Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", botUsername)},
-					Style: td.ButtonStylePrimary{},
-				},
-				supportButton(),
-			})
-		} else {
-			rows = append(rows, []td.InlineKeyboardButton{supportButton()})
+		groupKey := "help_guser"
+		categoryKey := "help_user"
+		if isGroupHelpAdmin(c, m) {
+			groupKey = "help_gadmin"
+			categoryKey = "help_admin"
 		}
 
-		richMessage := &td.InputRichMessage{
-			Source: &td.RichMessageSourceHtml{
-				Text: "<p>✦ <b>ᴄᴏᴍᴍᴀɴᴅ ɢᴜɪᴅᴇ</b></p>\n<p>Open a private chat to browse all commands, or use <code>/play</code> and <code>/settings</code> here.</p>",
-			},
-		}
-		_, err := c.SendRichMessage(m.ChatId, richMessage, &td.SendMessageOpts{
-			ReplyMarkup: &td.ReplyMarkupInlineKeyboard{Rows: rows},
+		captionHTML, _, page, totalPages := renderCategoryPage(helpCategories[categoryKey], 1)
+		_, err := c.SendMessage(m.ChatId, captionHTML, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           helpGroupCategoryKeyboard(groupKey, page, totalPages, botUsername),
 		})
 		return err
 	}
 
-	richMessage := &td.InputRichMessage{
-		Source: &td.RichMessageSourceHtml{
-			Text: helpMainRichHTML(),
-		},
-	}
-	_, err := c.SendRichMessage(m.ChatId, richMessage, &td.SendMessageOpts{
-		ReplyMarkup: helpMenuKeyboard(),
-	})
-	return err
+	return sendHelpMainMenu(c, m.ChatId)
 }
 
 func sendMenuWidget(c *td.Client, m *td.Message, view string) error {
