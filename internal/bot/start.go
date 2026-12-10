@@ -44,10 +44,41 @@ func pingHandler(c *td.Client, m *td.Message) error {
 	return err
 }
 
+// startKeyboard builds the minimal inline keyboard for /start without repo/source links.
+func startKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
+	rows := [][]td.InlineKeyboardButton{
+		{
+			{
+				Text:  "＋ Add to Group",
+				Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?startgroup=true", botUsername)},
+				Style: td.ButtonStylePrimary{},
+			},
+		},
+		{
+			{
+				Text:  "🎧 Open Player",
+				Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web", botUsername)},
+				Style: td.ButtonStyleDefault{},
+			},
+			utils.HelpBtn,
+		},
+	}
+	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
 // startHandler handles the /start command.
 func startHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 	go storeChatToDB(chatID)
+
+	botName := html.EscapeString(c.Me().FirstName)
+	if botName == "" {
+		botName = "Crispy Music"
+	}
+	botUsername := ""
+	if c.Me() != nil && c.Me().Usernames != nil {
+		botUsername = c.Me().Usernames.EditableUsername
+	}
 
 	if m.IsPrivate() {
 		if err := sendMenuWidget(c, m, "home"); err == nil {
@@ -55,18 +86,11 @@ func startHandler(c *td.Client, m *td.Message) error {
 		} else {
 			c.Logger.Warnf("start widget unavailable, using rich message: %v", err)
 		}
-		botName := html.EscapeString(c.Me().FirstName)
-		if botName == "" {
-			botName = "Crispy Music"
-		}
 		response := fmt.Sprintf(
 			"<img src=\"%s\"/>\n"+
-				"<h3>Welcome, %s</h3>\n"+
-				"<p><b>%s</b> delivers ultra-synchronized Web Player rooms and live voice chat right inside Telegram.</p>\n"+
-				"<p><b>Sources:</b> <code>YouTube</code> · <code>Spotify</code> · <code>Apple Music</code> · <code>SoundCloud</code> · <code>Deezer</code></p>\n"+
-				"<p>Add the bot to a group, send <code>/play</code>, and open the Mini App room. Use <code>/privacy</code> for data details.</p>",
+				"<h3>%s</h3>\n"+
+				"<p>Synchronized music rooms &amp; live voice chat right inside Telegram.<br/>Add to a group and send <code>/play</code>.</p>",
 			html.EscapeString(config.StartImg),
-			html.EscapeString(firstName(c, m)),
 			botName,
 		)
 
@@ -77,7 +101,7 @@ func startHandler(c *td.Client, m *td.Message) error {
 		}
 
 		_, err := m.ReplyRichMessage(c, richMessage, &td.SendMessageOpts{
-			ReplyMarkup: utils.AddMeMarkup(c.Me().Usernames.EditableUsername),
+			ReplyMarkup: startKeyboard(botUsername),
 		})
 
 		return err
@@ -86,20 +110,27 @@ func startHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 
 	uptime := getFormattedDuration(time.Since(startTime))
-	botName := html.EscapeString(c.Me().FirstName)
-	if botName == "" {
-		botName = "Crispy Music"
-	}
 	htmlText := fmt.Sprintf(
-		"<h3>◈ %s · Online</h3>\n"+
-			"<p><b>Uptime:</b> <code>%s</code> · <b>Status:</b> <code>READY</code></p>\n"+
-			"<p>Use <code>/play &lt;song or link&gt;</code> to start a track, or <code>/player</code> to launch the Mini App room.</p>\n"+
-			"<p><tg-button type=\"url\" url=\"%s\">Updates</tg-button> <tg-button type=\"url\" url=\"%s\">Support</tg-button></p>",
+		"<h3>◈ %s · Ready</h3>\n"+
+			"<p>Synchronized music rooms &amp; live voice chat · <code>%s</code> uptime.<br/>Send <code>/play</code> or open <code>/player</code>.</p>",
 		botName,
 		uptime,
-		html.EscapeString(config.SupportChannel),
-		html.EscapeString(config.SupportGroup),
 	)
+
+	var markup *td.ReplyMarkupInlineKeyboard
+	if botUsername != "" {
+		markup = &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{
+				{
+					{
+						Text:  "🎧 Open Player",
+						Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
+						Style: td.ButtonStylePrimary{},
+					},
+				},
+			},
+		}
+	}
 
 	richMessage := &td.InputRichMessage{
 		Source: &td.RichMessageSourceHtml{
@@ -107,6 +138,6 @@ func startHandler(c *td.Client, m *td.Message) error {
 		},
 	}
 
-	_, err := m.ReplyRichMessage(c, richMessage, nil)
+	_, err := m.ReplyRichMessage(c, richMessage, &td.SendMessageOpts{ReplyMarkup: markup})
 	return err
 }

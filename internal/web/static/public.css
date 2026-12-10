@@ -1,4 +1,4 @@
-@import url("/static/tokens.css?v=90");
+@import url("/static/tokens.css?v=91");
 
 :root {
     background: var(--canvas);
@@ -169,6 +169,7 @@ code {
     font-size: 15px;
     font-weight: 600;
     text-decoration: none;
+    transition: background 180ms ease, transform 180ms ease, filter 180ms ease, box-shadow 220ms ease;
 }
 
 .button svg {
@@ -210,6 +211,7 @@ code {
     grid-template-columns: repeat(3, 1fr);
     gap: 40px;
     padding: 32px 28px;
+    transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
 .listening-features h2 {

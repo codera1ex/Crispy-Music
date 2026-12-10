@@ -1,4 +1,4 @@
-@import url("/static/tokens.css?v=90");
+@import url("/static/tokens.css?v=91");
 
 :root {
     --page-padding: 24px;
@@ -8291,5 +8291,165 @@ body[data-playback="idle"] .queue-eq,
     .player[data-playback="playing"] .eq-bars span,
     body:has(.now-feature[data-playback="playing"]) .queue-eq span {
         transform: scaleY(.72);
+    }
+}
+
+/* Task 3: Refined Obsidian Glassmorphic Shell, Progress Bar, Micro-Transitions & Lock Screen */
+.button,
+.icon-button,
+.play-button,
+.text-button,
+.primary-nav button,
+.mobile-nav button,
+.profile-link,
+.sidebar-playlists button {
+    transition: background 180ms ease, color 180ms ease, border-color 180ms ease, box-shadow 220ms ease, transform 180ms ease, opacity 180ms ease;
+}
+
+.button.primary:hover:enabled,
+.play-button:hover:enabled {
+    filter: brightness(1.08);
+    box-shadow: 0 10px 28px rgb(139 92 246 / 46%), inset 0 1px 0 rgb(255 255 255 / 24%);
+}
+
+/* Refined progress bar & seek slider */
+input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--range-fill);
+    transition: height 160ms ease;
+}
+
+input[type="range"]::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--range-fill);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+    width: 14px;
+    height: 14px;
+    margin-top: -4px;
+    border: 2px solid #ffffff;
+    background: var(--action);
+    box-shadow: 0 0 12px rgb(139 92 246 / 55%), 0 2px 6px rgb(0 0 0 / 45%);
+    transition: transform 160ms ease, box-shadow 180ms ease;
+}
+
+input[type="range"]::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 2px solid #ffffff;
+    background: var(--action);
+    box-shadow: 0 0 12px rgb(139 92 246 / 55%), 0 2px 6px rgb(0 0 0 / 45%);
+    transition: transform 160ms ease, box-shadow 180ms ease;
+}
+
+input[type="range"]:hover:enabled::-webkit-slider-thumb,
+input[type="range"]:active:enabled::-webkit-slider-thumb {
+    transform: scale(1.18);
+    box-shadow: 0 0 16px rgb(167 139 250 / 75%), 0 2px 8px rgb(0 0 0 / 50%);
+}
+
+.mini-player-progress {
+    background: rgb(255 255 255 / 8%);
+}
+
+.mini-player-fill {
+    background: linear-gradient(90deg, var(--action), var(--accent));
+    box-shadow: 0 0 10px rgb(139 92 246 / 55%);
+}
+
+/* Refined Now Playing artwork shell & typography */
+.now-feature:not(.is-empty) {
+    border: 1px solid rgb(255 255 255 / 8%);
+    background:
+        radial-gradient(75% 90% at 12% 18%, color-mix(in srgb, var(--room-tone, #8b5cf6) 22%, transparent), transparent 68%),
+        radial-gradient(60% 70% at 92% 88%, rgb(99 102 241 / 12%), transparent 70%),
+        var(--glass);
+}
+
+.now-feature:not(.is-empty) .feature-artwork {
+    padding: 5px;
+    border-radius: 20px;
+    background: rgb(18 18 24 / 84%);
+    border: 1px solid rgb(255 255 255 / 8%);
+}
+
+.now-feature:not(.is-empty) .feature-artwork img {
+    border-radius: 15px;
+}
+
+.now-feature .feature-copy h2 {
+    font-weight: 700;
+    letter-spacing: -.025em;
+}
+
+.workspace-heading h1 {
+    letter-spacing: -.025em;
+    font-weight: 700;
+}
+
+/* Lock / Session Gate Screen dark obsidian glassmorphic finish */
+.session-notice {
+    background: var(--ambient), var(--canvas);
+}
+
+.session-frame {
+    padding: clamp(20px, 3.2vw, 36px);
+}
+
+.session-copy h1 {
+    font-weight: 700;
+    letter-spacing: -.035em;
+}
+
+.session-record .record-surface {
+    fill: #121218;
+    stroke: rgb(255 255 255 / 8%);
+    stroke-width: 1.5;
+}
+
+.session-record .record-arc {
+    stroke: var(--action);
+}
+
+.session-record .record-label {
+    fill: rgb(139 92 246 / 18%);
+    stroke: rgb(167 139 250 / 45%);
+    stroke-width: 1.5;
+}
+
+.write-access-notice {
+    border: 1px solid var(--glass-edge);
+    background: var(--glass-strong);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+/* Mobile Telegram WebView spacing polish */
+@media (max-width: 699px) {
+    .workspace {
+        padding: 10px 14px var(--space-5);
+    }
+
+    .session-notice {
+        padding: calc(12px + var(--app-top)) 14px calc(16px + var(--app-bottom));
+    }
+
+    .session-frame {
+        padding: 20px 18px;
+        border-radius: 20px;
+    }
+
+    .session-layout {
+        padding-block: 24px;
+        gap: 24px;
+    }
+
+    .mobile-nav-rail {
+        border: 1px solid var(--glass-edge);
+        background: var(--glass-strong);
+        box-shadow: var(--shadow-floating);
     }
 }
