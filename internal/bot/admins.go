@@ -7,9 +7,12 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
 	"fmt"
+	"html"
+	"strings"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/room"
 
 	"github.com/AshokShau/gotdbot"
 )
@@ -23,48 +26,90 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return gotdbot.EndGroups
 	}
 
+	deleteCmd(c, m)
+	chatID := m.ChatId
 	now := time.Now()
-	reloadKey := fmt.Sprintf("reload:%d", m.ChatId)
+	reloadKey := fmt.Sprintf("reload:%d", chatID)
 
 	if lastUsed, ok := reloadRateLimit.Get(reloadKey); ok {
 		if elapsed := now.Sub(lastUsed); elapsed < reloadCooldown {
 			remaining := int32((reloadCooldown - elapsed).Seconds())
-			_, _ = m.ReplyText(c, fmt.Sprintf("⏳ <b>Cooldown Active</b> · Try again in <code>%s</code>.", secondsToMinutes(remaining)), replyOpts)
+			_, _ = c.SendMessage(
+				chatID,
+				fmt.Sprintf(
+					"⏳ <b>ᴄᴏᴏʟᴅᴏᴡɴ ᴀᴄᴛɪᴠᴇ</b>\n\n<blockquote>Please wait <code>%s</code> before refreshing the admin cache again.</blockquote>",
+					secondsToMinutes(remaining),
+				),
+				&gotdbot.SendMessageOpts{
+					ParseMode:             "HTML",
+					DisableWebPagePreview: true,
+					ReplyMarkup:           closeOnlyKeyboard(),
+				},
+			)
 			return nil
 		}
 	}
 
 	reloadRateLimit.Set(reloadKey, now)
 
-	reply, err := m.ReplyText(c, "⏳ <b>Refreshing administrator cache…</b>", replyOpts)
+	reply, err := c.SendMessage(
+		chatID,
+		"⏳ <b>ʀᴇꜰʀᴇsʜɪɴɢ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ…</b>\n\n<blockquote>Syncing group administrator permissions…</blockquote>",
+		&gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+		},
+	)
 	if err != nil {
-		c.Logger.Warn(
-			"Failed to send reloading message",
-			"chat_id", m.ChatId,
-			"error", err,
-		)
+		c.Logger.Warn("Failed to send reloading message", "chat_id", chatID, "error", err)
 		return gotdbot.EndGroups
 	}
 
-	room.ClearAdminCache(m.ChatId)
+	room.ClearAdminCache(chatID)
 
-	admins, err := room.GetAdmins(c, m.ChatId, true)
+	admins, err := room.GetAdmins(c, chatID, true)
 	if err != nil {
-		c.Logger.Warn(
-			"Failed to reload administrator cache",
-			"chat_id", m.ChatId,
-			"error", err,
-		)
-		if reply.Id != 0 {
-			_, _ = reply.EditText(c, "✕ <b>Refresh Failed</b> · Unable to reload administrator cache.", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+		c.Logger.Warn("Failed to reload administrator cache", "chat_id", chatID, "error", err)
+		failText := "✕ <b>ʀᴇꜰʀᴇsʜ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to reload the group administrator cache right now.</blockquote>"
+		if reply != nil && reply.Id != 0 {
+			_, _ = reply.EditText(c, failText, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           closeOnlyKeyboard(),
+			})
 		} else {
-			_, _ = m.ReplyText(c, "✕ <b>Refresh Failed</b> · Unable to reload administrator cache.", replyOpts)
+			_, _ = c.SendMessage(chatID, failText, &gotdbot.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           closeOnlyKeyboard(),
+			})
 		}
 		return gotdbot.EndGroups
 	}
 
-	c.Logger.Info("Reloaded administrator cache", "chat_id", m.ChatId, "count", len(admins))
-	_, _ = reply.EditText(c, fmt.Sprintf("✓ <b>Admin Cache Refreshed</b> · <code>%d</code> admin(s) synced.", len(admins)), &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+	groupName := fmt.Sprintf("<code>%d</code>", chatID)
+	if chat, chatErr := c.GetChat(chatID); chatErr == nil && chat != nil && strings.TrimSpace(chat.Title) != "" {
+		groupName = html.EscapeString(chat.Title)
+	}
+
+	callerMention := formatUserMention(m.SenderID(), firstName(c, m))
+
+	c.Logger.Info("Reloaded administrator cache", "chat_id", chatID, "count", len(admins))
+	successText := fmt.Sprintf(
+		"✓ <b>ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ ʀᴇꜰʀᴇsʜᴇᴅ</b>\n\n"+
+			"<blockquote>✦ <b>ɢʀᴏᴜᴘ :-</b> %s\n"+
+			"✦ <b>ᴀᴅᴍɪɴs sʏɴᴄᴇᴅ :-</b> <code>%d</code>\n"+
+			"✦ <b>ᴛʀɪɢɢᴇʀᴇᴅ ʙʏ :-</b> %s</blockquote>",
+		groupName,
+		len(admins),
+		callerMention,
+	)
+
+	_, _ = reply.EditText(c, successText, &gotdbot.EditMessageTextOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           closeOnlyKeyboard(),
+	})
 	return gotdbot.EndGroups
 }
 

@@ -7,15 +7,43 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/utils"
-	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"html"
 	"strconv"
+	"strings"
+
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 
 	td "github.com/AshokShau/gotdbot"
 )
+
+func sendSeekCard(c *td.Client, chatID int64, text string) error {
+	_, err := c.SendMessage(chatID, text, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           closeOnlyKeyboard(),
+	})
+	return err
+}
+
+func parseSeekTimestamp(raw string) (int32, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+
+	var total int32
+	for _, p := range parts {
+		v, err := strconv.Atoi(p)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		total = total*60 + int32(v)
+	}
+	return total, true
+}
 
 // seekHandler handles the /seek command.
 func seekHandler(c *td.Client, m *td.Message) error {
@@ -25,55 +53,104 @@ func seekHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
-		return err
+		return sendSeekCard(
+			c,
+			chatID,
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<blockquote>Nothing is currently playing in this room to seek.</blockquote>",
+		)
 	}
 
 	playingSong := room.ChatCache.GetPlayingTrack(chatID)
 	if playingSong == nil {
-		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
-		return err
+		return sendSeekCard(
+			c,
+			chatID,
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<blockquote>Nothing is currently playing in this room to seek.</blockquote>",
+		)
 	}
 
-	args := Args(m)
+	args := strings.TrimSpace(Args(m))
+	usageCard := "⏩ <b>sᴇᴇᴋ ᴄᴏɴᴛʀᴏʟ</b>\n\n" +
+		"<blockquote>Jump to a timestamp or skip forward in the current track.\n\n" +
+		"• <code>/seek 1:15</code>\n" +
+		"• <code>/seek 45</code></blockquote>"
+
 	if args == "" {
-		_, _ = m.ReplyText(c, "▸ <b>Seek</b>\n────────────────────\n<b>Usage:</b> <code>/seek &lt;seconds&gt;</code>\n<b>Example:</b> <code>/seek 15</code>", replyOpts)
-		return nil
+		return sendSeekCard(c, chatID, usageCard)
 	}
 
-	seekTime, err := strconv.Atoi(args)
-	if err != nil {
-		_, _ = m.ReplyText(c, "✕ <b>Invalid Offset</b> · Enter a valid number of seconds.", replyOpts)
-		return nil
+	var toSeek int32
+	if strings.Contains(args, ":") {
+		ts, ok := parseSeekTimestamp(args)
+		if !ok {
+			return sendSeekCard(c, chatID, usageCard)
+		}
+		toSeek = ts
+	} else {
+		seekTime, err := strconv.Atoi(args)
+		if err != nil {
+			return sendSeekCard(c, chatID, usageCard)
+		}
+		if seekTime < 10 {
+			return sendSeekCard(
+				c,
+				chatID,
+				"⚠ <b>ᴍɪɴɪᴍᴜᴍ sᴇᴇᴋ sᴛᴇᴘ</b>\n\n<blockquote>Relative seek offset must be at least <code>10</code> seconds, or use <code>/seek 1:15</code> for a timestamp.</blockquote>",
+			)
+		}
+
+		currDurInt, err := web.Manager.PlayedTime(c, chatID)
+		if err != nil {
+			return sendSeekCard(
+				c,
+				chatID,
+				"⚠ <b>ᴛɪᴍᴇsᴛᴀᴍᴘ ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<blockquote>Unable to read the current playback timestamp.</blockquote>",
+			)
+		}
+		toSeek = int32(currDurInt) + int32(seekTime)
 	}
 
-	if seekTime < 10 {
-		_, _ = m.ReplyText(c, "⚠ Minimum seek step is <code>10s</code>.", replyOpts)
-		return nil
+	if playingSong.Duration > 0 && toSeek >= playingSong.Duration {
+		return sendSeekCard(
+			c,
+			chatID,
+			fmt.Sprintf(
+				"⚠ <b>ᴏᴜᴛ ᴏꜰ ʀᴀɴɢᴇ</b>\n\n<blockquote>Cannot seek past track end (<code>%s</code>).</blockquote>",
+				utils.SecToMin(playingSong.Duration),
+			),
+		)
 	}
 
-	currDurInt, err := web.Manager.PlayedTime(c, chatID)
-	if err != nil {
-		_, _ = m.ReplyText(c, "⚠ Unable to read current playback timestamp.", replyOpts)
-		return nil
+	if _, err := web.Manager.SeekRoom(c, chatID, float64(toSeek)); err != nil {
+		return sendSeekCard(
+			c,
+			chatID,
+			"⚠ <b>sᴇᴇᴋ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to seek right now. Try again shortly.</blockquote>",
+		)
 	}
 
-	currDur := float64(currDurInt)
-	toSeek := int32(currDur) + int32(seekTime)
-	if toSeek >= playingSong.Duration {
-		_, _ = m.ReplyText(c, fmt.Sprintf("⚠ Cannot seek past track end (<code>%s</code>).", utils.SecToMin(playingSong.Duration)), replyOpts)
-		return nil
+	title := html.EscapeString(truncate(playingSong.Name, 54))
+	if strings.TrimSpace(playingSong.URL) != "" {
+		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(playingSong.URL), title)
 	}
-
-	if _, err = web.Manager.SeekRoom(c, chatID, float64(toSeek)); err != nil {
-		_, _ = m.ReplyText(c, "⚠ Unable to seek right now. Try again shortly.", replyOpts)
-		return nil
+	totalTag := "LIVE"
+	if playingSong.Duration > 0 {
+		totalTag = utils.SecToMin(playingSong.Duration)
 	}
+	callerMention := formatUserMention(m.SenderID(), firstName(c, m))
 
-	_, _ = m.ReplyText(
+	return sendSeekCard(
 		c,
-		fmt.Sprintf("⏩ <b>Seeked</b> · <code>+%s</code> → <code>%s</code>\n👤 <b>By</b> · %s", utils.SecToMin(int32(seekTime)), utils.SecToMin(toSeek), html.EscapeString(firstName(c, m))),
-		replyOpts,
+		chatID,
+		fmt.Sprintf(
+			"⏩ <b>sᴛʀᴇᴀᴍ sᴇᴇᴋᴇᴅ</b>\n\n"+
+				"<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
+				"✦ <b>ᴛɪᴍᴇsᴛᴀᴍᴘ :-</b> <code>%s / %s</code>\n"+
+				"✦ <b>sᴇᴇᴋᴇᴅ ʙʏ :-</b> %s</blockquote>",
+			title,
+			utils.SecToMin(toSeek),
+			totalTag,
+			callerMention,
+		),
 	)
-	return nil
 }

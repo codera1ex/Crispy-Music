@@ -77,40 +77,84 @@ func SenderID(sender gotdbot.MessageSender) int64 {
 	}
 }
 
-// getTargetUserID resolves a target user ID from a reply or command arguments.
-// Resolution order: replied message → numeric ID → @username lookup.
-func getTargetUserID(c *gotdbot.Client, m *gotdbot.Message) (int64, error) {
+func resolveUserDisplayName(c *gotdbot.Client, userID int64) string {
+	if c != nil && userID > 0 {
+		if user, err := c.GetUser(userID); err == nil && user != nil {
+			if name := strings.TrimSpace(user.FirstName); name != "" {
+				return name
+			}
+		}
+	}
+	return "Listener"
+}
+
+// resolveTargetUser resolves a target user ID and display name from:
+// 1) replied message, 2) text mention entity, 3) numeric user ID, or 4) @username.
+func resolveTargetUser(c *gotdbot.Client, m *gotdbot.Message) (int64, string, error) {
+	if m == nil {
+		return 0, "", errors.New("missing message")
+	}
+
+	var userID int64
 	if m.ReplyToMessageID() != 0 {
-		return resolveFromReply(c, m)
+		id, err := resolveFromReply(c, m)
+		if err != nil {
+			return 0, "", err
+		}
+		userID = id
+	} else {
+		for _, entity := range m.GetEntities() {
+			if ent, ok := entity.Type.(*gotdbot.TextEntityTypeMentionName); ok && ent != nil && ent.UserId > 0 {
+				userID = ent.UserId
+				break
+			}
+		}
+
+		if userID == 0 {
+			args := strings.Fields(Args(m))
+			if len(args) == 0 {
+				return 0, "", errors.New("no target specified: reply to a message or provide a mention, user ID, or @username")
+			}
+
+			id, err := resolveFromArg(c, args[0])
+			if err != nil {
+				return 0, "", err
+			}
+			userID = id
+		}
 	}
 
-	args := strings.Fields(Args(m))
-	if len(args) == 0 {
-		return 0, errors.New("no target specified: reply to a message or provide a user ID/username")
-	}
-
-	userID, err := resolveFromArg(c, args[0])
-	if err != nil {
-		return 0, err
+	if userID <= 0 {
+		return 0, "", errors.New("target must be a Telegram user")
 	}
 
 	if m.SenderID() == userID {
-		return 0, errors.New("cannot perform action on yourself")
+		return 0, "", errors.New("cannot perform action on yourself")
 	}
 
-	return userID, nil
+	return userID, resolveUserDisplayName(c, userID), nil
 }
 
-// resolveFromReply extracts the sender ID from the replied-to message.
+// getTargetUserID resolves a target user ID from a reply, mention entity, numeric ID, or @username.
+func getTargetUserID(c *gotdbot.Client, m *gotdbot.Message) (int64, error) {
+	id, _, err := resolveTargetUser(c, m)
+	return id, err
+}
+
+// resolveFromReply extracts the sender user ID from the replied-to message.
 func resolveFromReply(c *gotdbot.Client, m *gotdbot.Message) (int64, error) {
-	replyMsg, err := m.GetRepliedMessage(c)
+	replyMsg, err := getRepliedMessage(c, m)
 	if err != nil {
 		return 0, fmt.Errorf("failed to fetch replied message: %w", err)
 	}
 
+	if u, ok := replyMsg.SenderId.(*gotdbot.MessageSenderUser); ok && u != nil && u.UserId > 0 {
+		return u.UserId, nil
+	}
+
 	userID := replyMsg.SenderID()
-	if userID == 0 {
-		return 0, errors.New("replied message has no identifiable sender")
+	if userID <= 0 {
+		return 0, errors.New("replied message has no identifiable user sender")
 	}
 
 	return userID, nil
