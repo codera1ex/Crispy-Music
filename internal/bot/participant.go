@@ -12,6 +12,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
+	"html"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -149,6 +150,8 @@ func onJoin(
 	client.Logger.Info("User joined chat", "user_id", userID, "chat_id", chatID)
 	if userID == client.Me().Id {
 		client.Logger.Info("Bot joined chat", "chat_id", chatID)
+		storeChatToDB(chatID)
+		sendGroupWelcomeCard(client, chatID)
 		sendJoinLog(client, chatID, chat)
 	}
 
@@ -226,13 +229,54 @@ func stripChannelPrefix(chatID int64) int64 {
 	return id
 }
 
-func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
-	text := fmt.Sprintf("<b>🤖 Bot Joined a New Chat</b>\n📌 <b>Chat ID:</b> <code>%d</code>", chatID)
-	if _, err := client.SendMessage(config.LoggerId, text, &gotdbot.SendMessageOpts{
-		ParseMode: "HTML",
-	}); err != nil {
-		client.Logger.Warn("Failed to send join log", "error", err)
+func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
+	if client == nil || chatID >= 0 { return }
+	botName, botUsername := botIdentity(client)
+	caption := fmt.Sprintf(
+		"🎧 <b>%s</b> · ᴄᴏɴɴᴇᴄᴛᴇᴅ\n\n<blockquote><b>✦ ɢᴇᴛᴛɪɴɢ sᴛᴀʀᴛᴇᴅ</b>\n"+
+			"• Promote me with <b>Manage Chat</b> &amp; <b>Delete Messages</b> rights.\n"+
+			"• Tap <b>Verify &amp; Open</b> below once to link this group's Web Room.\n"+
+			"• Queue tracks with <code>/play song name</code> or open <code>/player</code>.\n"+
+			"• Customize controls anytime via <code>/settings</code>.</blockquote>", botName,
+	)
+	markup := groupWelcomeKeyboard(botUsername, chatID)
+	banner := resolvePlayingPhotoBanner()
+	if banner != "" && isAnimatedBanner(banner) {
+		if _, err := client.SendAnimation(chatID, bannerInputFile(banner), &gotdbot.SendAnimationOpts{
+			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
+		}); err == nil { return }
 	}
+	if banner != "" {
+		if _, err := client.SendPhoto(chatID, bannerInputFile(banner), &gotdbot.SendPhotoOpts{
+			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
+		}); err == nil { return }
+	}
+	_, _ = client.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: markup})
+}
+
+func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
+	if config.LoggerId == 0 { return }
+	title := "Unknown Group"
+	if ch, err := client.GetChat(chatID); err == nil && ch != nil && strings.TrimSpace(ch.Title) != "" {
+		title = html.EscapeString(strings.TrimSpace(ch.Title))
+	}
+	text := fmt.Sprintf("📥 <b>ɴᴇᴡ ɢʀᴏᴜᴘ ᴊᴏɪɴᴇᴅ</b>\n\n<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n✦ <b>ᴄʜᴀᴛ ɪᴅ :-</b> <code>%d</code></blockquote>", title, chatID)
+	_, _ = client.SendMessage(config.LoggerId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+}
+
+func sendCookieExpiryAlert(c *gotdbot.Client, cookieFile, reason string) {
+	if c == nil { return }
+	target := config.LoggerId
+	if target == 0 { target = config.OwnerId }
+	if target == 0 { return }
+	fileInfo := "none (no cookie file active)"
+	if strings.TrimSpace(cookieFile) != "" { fileInfo = html.EscapeString(cookieFile) + " (auto-removed)" }
+	text := fmt.Sprintf(
+		"⚠️ <b>ʏᴏᴜᴛᴜʙᴇ ᴄᴏᴏᴋɪᴇs ᴇxᴘɪʀᴇᴅ</b>\n\n<blockquote>✦ <b>ʀᴇᴀsᴏɴ :-</b> %s\n✦ <b>ꜰɪʟᴇ :-</b> <code>%s</code>\n\n"+
+			"Upload a fresh <code>cookies.txt</code> into <code>data/</code> and set <code>COOKIES_PATH=data/cookies.txt</code>.</blockquote>",
+		html.EscapeString(reason), fileInfo,
+	)
+	_, _ = c.SendMessage(target, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
 }
 
 // storeChatToDB persists the chat ID in the database

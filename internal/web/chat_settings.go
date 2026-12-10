@@ -2,7 +2,7 @@ package web
 
 import (
 	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/store"
+	storepkg "github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"errors"
 	"log/slog"
@@ -34,7 +34,7 @@ func updateChatSettings(bot *td.Client, chatID, userID int64, msg ClientMessage,
 		return errors.New("Change one setting at a time.")
 	}
 	if msg.AutoDeleteMinutes != nil {
-		if err := store.ValidateAutoDeleteMinutes(*msg.AutoDeleteMinutes); err != nil {
+		if err := storepkg.ValidateAutoDeleteMinutes(*msg.AutoDeleteMinutes); err != nil {
 			return err
 		}
 	}

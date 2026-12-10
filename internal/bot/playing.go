@@ -182,11 +182,9 @@ func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64)
 
 	var row2 []td.InlineKeyboardButton
 	if botUsername != "" {
-		row2 = append(row2, td.InlineKeyboardButton{
-			Text:  "ᴏᴘᴇɴ ʀᴏᴏᴍ",
-			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
-			Style: td.ButtonStylePrimary{},
-		})
+		vd := "webapp_verify:np:0"
+		if paused { vd = "webapp_verify:np:1" }
+		row2 = append(row2, roomActionButton("ᴏᴘᴇɴ ʀᴏᴏᴍ", vd, botUsername, chatID))
 	}
 	row2 = append(row2, autoplayBtn)
 
@@ -219,11 +217,9 @@ func queuedTrackKeyboard(paused bool, botUsername string, chatID int64) *td.Repl
 		},
 	}
 	if botUsername != "" {
-		row2 = append(row2, td.InlineKeyboardButton{
-			Text:  "• ᴏᴘᴇɴ ʀᴏᴏᴍ •",
-			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
-			Style: td.ButtonStylePrimary{},
-		})
+		vd := "webapp_verify:q:0"
+		if paused { vd = "webapp_verify:q:1" }
+		row2 = append(row2, roomActionButton("• ᴏᴘᴇɴ ʀᴏᴏᴍ •", vd, botUsername, chatID))
 	}
 
 	return &td.ReplyMarkupInlineKeyboard{

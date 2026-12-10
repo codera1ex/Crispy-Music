@@ -9,6 +9,7 @@ package bot
 import (
 	"time"
 
+	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/web"
 
 	"github.com/AshokShau/gotdbot"
@@ -79,6 +80,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
 	web.RegisterQueueCompleteNotifier(sendQueueCompleteCard)
+	stream.RegisterCookieExpiryNotifier(func(cookieFile, reason string) { sendCookieExpiryAlert(c, cookieFile, reason) })
 
 	c.AddUpdateNewCallbackQueryHandlerGroup(recordTelegramChatContext, nil, -1)
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))

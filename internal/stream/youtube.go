@@ -22,7 +22,32 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
+
+var (
+	cookieExpiryMu       sync.Mutex
+	cookieExpiryNotifier func(cookieFile, reason string)
+	lastCookieExpirySent time.Time
+)
+
+func RegisterCookieExpiryNotifier(fn func(cookieFile, reason string)) {
+	cookieExpiryMu.Lock()
+	cookieExpiryNotifier = fn
+	cookieExpiryMu.Unlock()
+}
+
+func notifyCookieExpiry(cookieFile, reason string) {
+	cookieExpiryMu.Lock()
+	fn := cookieExpiryNotifier
+	if fn == nil || (!lastCookieExpirySent.IsZero() && time.Since(lastCookieExpirySent) < 30*time.Minute) {
+		cookieExpiryMu.Unlock()
+		return
+	}
+	lastCookieExpirySent = time.Now()
+	cookieExpiryMu.Unlock()
+	go fn(cookieFile, reason)
+}
 
 // youTubeData provides an interface for fetching track and playlist information from YouTube.
 type youTubeData struct {
@@ -238,8 +263,11 @@ func (y *youTubeData) downloadWithYtDlp(videoID string, video bool) (string, err
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr := string(exitErr.Stderr)
-			if cookieFile != "" && strings.Contains(stderr, "Sign in to confirm you're not a bot") {
-				_ = os.Remove(cookieFile)
+			if strings.Contains(stderr, "Sign in to confirm you're not a bot") || strings.Contains(stderr, "cookies are no longer valid") {
+				if cookieFile != "" {
+					_ = os.Remove(cookieFile)
+				}
+				notifyCookieExpiry(cookieFile, "YouTube rejected session cookies (bot verification triggered)")
 			}
 			return "", fmt.Errorf("yt-dlp failed with exit code %d: %s", exitErr.ExitCode(), stderr)
 		}

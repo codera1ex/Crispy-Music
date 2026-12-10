@@ -29,7 +29,7 @@ func styleWebAppMarkup(base *td.ReplyMarkupInlineKeyboard, includeFooter bool) *
 	if len(base.Rows[lastRowIdx]) > 0 {
 		btn := &base.Rows[lastRowIdx][0]
 		if _, isCallback := btn.Type.(*td.InlineKeyboardButtonTypeCallback); isCallback {
-			btn.Text = "ᴠᴇʀɪꜰʏ & ᴏᴘᴇɴ"
+			btn.Text = "🔐 ᴠᴇʀɪꜰʏ & ᴏᴘᴇɴ"
 		} else {
 			btn.Text = "ᴏᴘᴇɴ ʀᴏᴏᴍ"
 		}
@@ -153,32 +153,70 @@ func webAppCommandHandler(c *td.Client, m *td.Message) error {
 	return err
 }
 
-func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
-	mode, valid := web.PlayerContextCallbackMode(cb.DataString())
-	if !valid {
-		return cb.Answer(c, "Open a fresh player message from this group.", &td.CallbackAnswerOpts{ShowAlert: true})
-	}
+func isGroupRoomVerified(chatID int64) bool {
+	if chatID >= 0 { return true }
+	instance, err := store.Instance.GetTelegramChatInstance(chatID)
+	return err == nil && strings.TrimSpace(instance) != ""
+}
 
+func roomActionButton(label, verifyData, botUsername string, chatID int64) td.InlineKeyboardButton {
+	if isGroupRoomVerified(chatID) {
+		return td.InlineKeyboardButton{
+			Text: label, Style: td.ButtonStylePrimary{},
+			Type: &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", botUsername, chatID)},
+		}
+	}
+	return td.InlineKeyboardButton{
+		Text: "🔐 ᴠᴇʀɪꜰʏ & ᴏᴘᴇɴ", Style: td.ButtonStylePrimary{},
+		Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte(verifyData)},
+	}
+}
+
+func groupWelcomeKeyboard(botUsername string, chatID int64) *td.ReplyMarkupInlineKeyboard {
+	var rows [][]td.InlineKeyboardButton
+	if botUsername != "" {
+		rows = append(rows, []td.InlineKeyboardButton{roomActionButton("ᴏᴘᴇɴ ʀᴏᴏᴍ", "webapp_verify:welcome", botUsername, chatID)})
+	}
+	rows = append(rows, []td.InlineKeyboardButton{
+		{Text: "ᴄʜᴀɴɴᴇʟ", Type: &td.InlineKeyboardButtonTypeUrl{Url: channelURL}, Style: td.ButtonStyleDefault{}},
+		{Text: "ᴄʟᴏsᴇ", Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")}, Style: td.ButtonStyleDanger{}},
+	})
+	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
+	data := cb.DataString()
 	if cb.ChatId >= 0 || cb.ChatInstance == 0 {
 		return cb.Answer(c, "Open the player from the Telegram group you want to use.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-
 	instance, err := store.Instance.GetTelegramChatInstance(cb.ChatId)
 	if err != nil || instance != strconv.FormatInt(cb.ChatInstance, 10) {
 		return cb.Answer(c, "Unable to verify this group right now. Try again later.", &td.CallbackAnswerOpts{ShowAlert: true})
 	}
-
 	_, botUsername := botIdentity(c)
-	markup := styleWebAppMarkup(utils.WebAppControlButtons(mode, botUsername, cb.ChatId), mode == "webapp")
-	_, err = c.EditMessageReplyMarkup(cb.ChatId, cb.MessageId, &td.EditMessageReplyMarkupOpts{
-		ReplyMarkup: markup,
-	})
-
-	if err != nil {
-		c.Logger.Warnf("webAppVerifyCallbackHandler: Error updating message: %v", err)
+	var markup *td.ReplyMarkupInlineKeyboard
+	switch data {
+	case "webapp_verify:welcome":
+		markup = groupWelcomeKeyboard(botUsername, cb.ChatId)
+	case "webapp_verify:np:0":
+		markup = nowPlayingKeyboard(false, room.ChatCache.GetAutoplay(cb.ChatId), botUsername, cb.ChatId)
+	case "webapp_verify:np:1":
+		markup = nowPlayingKeyboard(true, room.ChatCache.GetAutoplay(cb.ChatId), botUsername, cb.ChatId)
+	case "webapp_verify:q:0":
+		markup = queuedTrackKeyboard(false, botUsername, cb.ChatId)
+	case "webapp_verify:q:1":
+		markup = queuedTrackKeyboard(true, botUsername, cb.ChatId)
+	default:
+		mode, valid := web.PlayerContextCallbackMode(data)
+		if !valid {
+			return cb.Answer(c, "Open a fresh player message from this group.", &td.CallbackAnswerOpts{ShowAlert: true})
+		}
+		markup = styleWebAppMarkup(utils.WebAppControlButtons(mode, botUsername, cb.ChatId), mode == "webapp")
+	}
+	if _, err = c.EditMessageReplyMarkup(cb.ChatId, cb.MessageId, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup}); err != nil {
+		c.Logger.Warnf("webAppVerifyCallbackHandler: %v", err)
 		_ = cb.Answer(c, "Group verified. Open a fresh bot player message.", &td.CallbackAnswerOpts{ShowAlert: true})
 		return nil
 	}
-
 	return cb.Answer(c, "Group verified. Tap Open Room to join.", &td.CallbackAnswerOpts{ShowAlert: true})
 }
