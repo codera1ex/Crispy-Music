@@ -7,103 +7,123 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
+	"fmt"
+	"strings"
+
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/store"
-	"github.com/codera1ex/crispy-music/internal/utils"
-	"fmt"
-	"html"
-	"strings"
 
 	td "github.com/AshokShau/gotdbot"
 )
 
 func activeVcHandler(c *td.Client, m *td.Message) error {
+	deleteCmd(c, m)
 	if !isDev(c, m) {
-		return td.EndGroups
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           closeOnlyKeyboard(),
+		})
+		return err
 	}
 
-	activeChats := room.ChatCache.GetActiveChats()
-	var sb strings.Builder
-	sb.WriteString("<h3>🎵 Active Voice Chats</h3>")
-
-	if len(activeChats) == 0 {
-		sb.WriteString("<blockquote><b>🔇 No Active Chats:</b> There are currently no active voice or video chats.</blockquote>")
-	} else {
-		sb.WriteString(fmt.Sprintf("<p>There are currently <b>%d</b> active voice/video chat(s) running.</p>", len(activeChats)))
-		sb.WriteString("<details>")
-		sb.WriteString("<summary><b>📊 Click to Show Active Chats</b></summary>")
-		sb.WriteString("<br>")
-		sb.WriteString("<table bordered striped>")
-		sb.WriteString("<tr>")
-		sb.WriteString("<th align='center'><b>#</b></th>")
-		sb.WriteString("<th align='center'><b>Chat ID</b></th>")
-		sb.WriteString("<th align='center'><b>Queue</b></th>")
-		sb.WriteString("<th align='left'><b>Now Playing Track Info</b></th>")
-		sb.WriteString("</tr>")
-
-		for i, chatID := range activeChats {
-			queueLength := room.ChatCache.GetQueueLength(chatID)
-			currentSong := room.ChatCache.GetPlayingTrack(chatID)
-			var trackLink string
-			if currentSong != nil {
-				trackName := html.EscapeString(currentSong.Name)
-				trackURL := html.EscapeString(currentSong.URL)
-				if trackURL == "" {
-					trackURL = config.SupportChannel
-				}
-				durStr := utils.SecToMin(currentSong.Duration)
-				trackLink = fmt.Sprintf("<a href='%s'>%s</a> (%s)", trackURL, trackName, durStr)
-			} else {
-				trackLink = "<i>🔇 No song playing.</i>"
-			}
-
-			sb.WriteString("<tr>")
-			sb.WriteString(fmt.Sprintf("<td align='center'>%d</td>", i+1))
-			sb.WriteString(fmt.Sprintf("<td align='center'><code>%d</code></td>", chatID))
-			sb.WriteString(fmt.Sprintf("<td align='center'>%d</td>", queueLength))
-			sb.WriteString(fmt.Sprintf("<td align='left'>%s</td>", trackLink))
-			sb.WriteString("</tr>")
-		}
-
-		sb.WriteString("</table>")
-		sb.WriteString("</details>")
-		sb.WriteString("<br>")
-	}
-
-	richMessage := &td.InputRichMessage{Source: &td.RichMessageSourceHtml{Text: sb.String()}}
-	_, err := m.ReplyRichMessage(c, richMessage, nil)
+	text, _ := buildActiveRoomsHTML(c)
+	_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           sudoPanelBackKeyboard(),
+	})
 	return err
+}
+
+func buildLoggerStatusHTML(loggerOn bool, heading string) string {
+	statusLabel := "ᴏꜰꜰ"
+	if config.LoggerId == 0 {
+		statusLabel = "ᴜɴsᴇᴛ"
+	} else if loggerOn {
+		statusLabel = "ᴏɴ"
+	}
+
+	chatLine := "<code>Not configured (LOGGER_ID unset)</code>"
+	if config.LoggerId != 0 {
+		chatLine = fmt.Sprintf("<code>%d</code>", config.LoggerId)
+	}
+
+	return fmt.Sprintf(
+		"%s\n\n"+
+			"<blockquote>✦ <b>sᴛᴀᴛᴇ :-</b> <code>%s</code>\n"+
+			"✦ <b>ʟᴏɢɢᴇʀ ᴄʜᴀᴛ :-</b> %s\n\n"+
+			"• <code>/logger on</code> · Enable event logging\n"+
+			"• <code>/logger off</code> · Disable event logging</blockquote>",
+		heading,
+		statusLabel,
+		chatLine,
+	)
 }
 
 // Handles the /logger command to toggle logger status
 func loggerHandler(c *td.Client, m *td.Message) error {
+	deleteCmd(c, m)
 	if !isDev(c, m) {
-		return td.EndGroups
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           closeOnlyKeyboard(),
+		})
+		return err
 	}
 
 	if config.LoggerId == 0 {
-		_, _ = m.ReplyText(c, "Please set LOGGER_ID in .env first.", nil)
-		return td.EndGroups
+		text := "📝 <b>ʟᴏɢɢᴇʀ ɴᴏᴛ ᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n" +
+			"<blockquote>Set <code>LOGGER_ID</code> in your environment configuration to enable bot event logging.</blockquote>"
+		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           sudoPanelBackKeyboard(),
+		})
+		return err
 	}
 
 	loggerStatus := store.Instance.GetLoggerStatus()
-	args := strings.ToLower(Args(m))
-	if len(args) == 0 {
-		_, _ = m.ReplyText(c, fmt.Sprintf("Usage: /logger [enable|disable|on|off]\nCurrent status: %t", loggerStatus), nil)
-		return td.EndGroups
+	args := strings.ToLower(strings.TrimSpace(Args(m)))
+	if args == "" {
+		text := buildLoggerStatusHTML(loggerStatus, "📝 <b>ᴇᴠᴇɴᴛ ʟᴏɢɢᴇʀ</b>")
+		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           sudoPanelBackKeyboard(),
+		})
+		return err
 	}
 
 	switch args {
 	case "enable", "on":
 		_ = store.Instance.SetLoggerStatus(true)
-		_, _ = m.ReplyText(c, "Logger Enabled", nil)
+		text := buildLoggerStatusHTML(true, "✅ <b>ʟᴏɢɢᴇʀ ᴇɴᴀʙʟᴇᴅ</b>")
+		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           sudoPanelBackKeyboard(),
+		})
+		return err
+
 	case "disable", "off":
 		_ = store.Instance.SetLoggerStatus(false)
-		_, _ = m.ReplyText(c, "Logger disabled", nil)
-	default:
-		_, _ = m.ReplyText(c, "Invalid argument. Use 'enable', 'disable', 'on', or 'off'.", nil)
-	}
+		text := buildLoggerStatusHTML(false, "🛑 <b>ʟᴏɢɢᴇʀ ᴅɪsᴀʙʟᴇᴅ</b>")
+		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           sudoPanelBackKeyboard(),
+		})
+		return err
 
-	return td.EndGroups
+	default:
+		text := buildLoggerStatusHTML(loggerStatus, "⚠️ <b>ɪɴᴠᴀʟɪᴅ ʟᴏɢɢᴇʀ ᴏᴘᴛɪᴏɴ</b>")
+		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           sudoPanelBackKeyboard(),
+		})
+		return err
+	}
 }

@@ -54,16 +54,12 @@ var replyOpts = &gotdbot.SendMessageOpts{
 	DisableWebPagePreview: true,
 }
 
-// isDev checks if the user is a developer.
-// It returns true if the user is a developer, otherwise false.
+// isDev checks if the user is the bot owner or a configured/persistent sudo developer.
 func isDev(_ *gotdbot.Client, m *gotdbot.Message) bool {
-	for _, dev := range config.DEVS {
-		if dev == m.SenderID() {
-			return true
-		}
+	if m == nil {
+		return false
 	}
-
-	return false
+	return isDevUserID(m.SenderID())
 }
 
 func SenderID(sender gotdbot.MessageSender) int64 {
@@ -91,6 +87,15 @@ func resolveUserDisplayName(c *gotdbot.Client, userID int64) string {
 // resolveTargetUser resolves a target user ID and display name from:
 // 1) replied message, 2) text mention entity, 3) numeric user ID, or 4) @username.
 func resolveTargetUser(c *gotdbot.Client, m *gotdbot.Message) (int64, string, error) {
+	return resolveTargetUserWithSelf(c, m, false)
+}
+
+// resolveTargetUserAllowSelf resolves a target user without rejecting self-targeted inputs.
+func resolveTargetUserAllowSelf(c *gotdbot.Client, m *gotdbot.Message) (int64, string, error) {
+	return resolveTargetUserWithSelf(c, m, true)
+}
+
+func resolveTargetUserWithSelf(c *gotdbot.Client, m *gotdbot.Message, allowSelf bool) (int64, string, error) {
 	if m == nil {
 		return 0, "", errors.New("missing message")
 	}
@@ -128,7 +133,7 @@ func resolveTargetUser(c *gotdbot.Client, m *gotdbot.Message) (int64, string, er
 		return 0, "", errors.New("target must be a Telegram user")
 	}
 
-	if m.SenderID() == userID {
+	if !allowSelf && m.SenderID() == userID {
 		return 0, "", errors.New("cannot perform action on yourself")
 	}
 

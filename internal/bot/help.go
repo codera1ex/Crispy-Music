@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/codera1ex/crispy-music/internal/config"
-
 	td "github.com/AshokShau/gotdbot"
 )
 
@@ -68,31 +66,6 @@ var helpCategories = map[string]helpCategoryDef{
 			{Usage: "/myplaylists", Desc: "List all of your saved playlists."},
 		},
 	},
-}
-
-var adminHelpCategory = helpCategoryDef{
-	Title: "Admin & Developer Panel",
-	Items: []helpCommandItem{
-		{Usage: "/settings", Desc: "Configure group play rights, auto-clean, and room chat."},
-		{Usage: "/stats", Desc: "View runtime, CPU, memory, and database statistics."},
-		{Usage: "/av", Desc: "List all active voice rooms and current tracks."},
-		{Usage: "/logger [on|off]", Desc: "Toggle bot event logging to the logger chat."},
-	},
-}
-
-func isDevUserID(userID int64) bool {
-	if userID == 0 {
-		return false
-	}
-	if config.OwnerId != 0 && userID == config.OwnerId {
-		return true
-	}
-	for _, dev := range config.DEVS {
-		if dev == userID {
-			return true
-		}
-	}
-	return false
 }
 
 func helpMainCaption() string {
@@ -328,25 +301,6 @@ func editHelpCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML s
 	return capErr
 }
 
-// adminHelpHandler handles the /admin command for bot owner and sudo/dev users.
-func adminHelpHandler(c *td.Client, m *td.Message) error {
-	if !isDev(c, m) {
-		if m.IsPrivate() {
-			_, _ = m.ReplyText(c, "🔒 <b>Access Restricted</b> · Owner and developer access only.", replyOpts)
-		}
-		return td.EndGroups
-	}
-
-	deleteCmd(c, m)
-	captionHTML, _, page, totalPages := renderCategoryPage(adminHelpCategory, 1)
-	_, err := c.SendMessage(m.ChatId, captionHTML, &td.SendMessageOpts{
-		ParseMode:             "HTML",
-		DisableWebPagePreview: true,
-		ReplyMarkup:           helpCategoryKeyboard("help_sys", page, totalPages, true),
-	})
-	return err
-}
-
 func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	data := cb.DataString()
 
@@ -383,9 +337,9 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			_ = cb.Answer(c, "Owner & developers only.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		captionHTML, richHTML, page, totalPages := renderCategoryPage(adminHelpCategory, requestedPage)
-		_ = cb.Answer(c, fmt.Sprintf("Page %d/%d", page, totalPages), nil)
-		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, captionHTML, helpCategoryKeyboard("help_sys", page, totalPages, true))
+		captionHTML, kb := buildAdminCmdsCard(requestedPage)
+		_ = cb.Answer(c, "Admin Commands", nil)
+		_ = editAdminCard(c, cb.ChatId, cb.MessageId, captionHTML, kb)
 		return nil
 	}
 

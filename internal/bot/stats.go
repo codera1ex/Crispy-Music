@@ -7,7 +7,6 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/store"
 	"fmt"
 	"os"
 	"runtime"
@@ -169,69 +168,27 @@ func statsHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 
 	if !isDev(c, m) {
-		return td.EndGroups
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           closeOnlyKeyboard(),
+		})
+		return err
 	}
 
-	msg := m
-	sysMsg, err := msg.ReplyText(c, "⏳ <b>Collecting runtime metrics…</b>", replyOpts)
+	sysMsg, err := c.SendMessage(m.ChatId, "⏳ <b>ᴄᴏʟʟᴇᴄᴛɪɴɢ ʀᴜɴᴛɪᴍᴇ ᴍᴇᴛʀɪᴄs…</b>", &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+	})
 	if err != nil {
 		return err
 	}
 
-	stats := gatherAppStats()
-
-	chats, _ := store.Instance.GetAllChats()
-	users, _ := store.Instance.GetAllUsers()
-
-	memLine := fmt.Sprintf("• Ram usage: %s\n", stats.AppMemUsed)
-	if stats.MemLimit != "" {
-		memLine = fmt.Sprintf("• Ram usage: %s | %s\n", stats.AppMemUsed, stats.MemLimit)
-	}
-
-	text := fmt.Sprintf(
-		"<b>%s — Runtime Status</b>\n"+
-			"────────────────────────────────────\n\n"+
-			"<b>System</b>\n"+
-			"• CPU usage: %s (%d cores)\n"+
-			"• Ram usage: %s | %s\n"+
-			"• Storage: %s | %s\n\n"+
-			"<b>Application</b>\n"+
-			"• Uptime: %s\n"+
-			"• Goroutines: %d\n"+
-			"• Go Version: %s\n"+
-			"• CPU usage: %s\n"+
-			"%s"+
-			"• Heap: %s\n"+
-			"• GC Runs: %d (pause %s)\n\n"+
-			"<b>Database</b>\n"+
-			"• Chats: %d\n"+
-			"• Users: %d\n\n"+
-			"────────────────────────────────────",
-
-		c.Me().FirstName,
-
-		stats.SystemCPU,
-		stats.CPUCores,
-		stats.SystemMemUsed,
-		stats.SystemMemTotal,
-		stats.DiskUsed,
-		stats.DiskTotal,
-
-		stats.Uptime,
-		stats.Goroutines,
-		stats.GoVersion,
-		stats.AppCPU,
-
-		memLine,
-
-		stats.AppHeap,
-		stats.GCCount,
-		stats.GCPause,
-
-		len(chats),
-		len(users),
-	)
-
-	_, _ = sysMsg.EditText(c, text, &td.EditMessageTextOpts{ParseMode: "HTML"})
+	text := buildSystemStatsHTML(c)
+	_, _ = c.EditMessageText(m.ChatId, sysMsg.Id, text, &td.EditMessageTextOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           sudoPanelBackKeyboard(),
+	})
 	return nil
 }
