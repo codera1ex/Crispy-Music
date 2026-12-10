@@ -1,52 +1,52 @@
 :root {
-    color-scheme: dark;
-    --canvas: #07070b;
-    --surface: rgb(14 14 21 / 84%);
-    --raised: rgb(22 22 33 / 90%);
-    --hover: rgb(34 34 50 / 94%);
-    --text: #f4f4f6;
-    --muted: #a1a1b5;
-    --subtle: #8e8ea3;
-    --line: rgb(167 139 250 / 16%);
-    --accent: #a78bfa;
-    --action: #8b5cf6;
-    --accent-cyan: #22d3ee;
+    color-scheme: light;
+    --canvas: #f6f3fa;
+    --surface: rgba(255, 255, 255, 0.86);
+    --raised: rgba(255, 255, 255, 0.94);
+    --hover: rgba(243, 232, 255, 0.85);
+    --text: #1e1b4b;
+    --muted: #64748b;
+    --subtle: #64748b;
+    --line: rgba(168, 85, 247, 0.14);
+    --accent: #a855f7;
+    --action: #ec4899;
+    --accent-cyan: #93c5fd;
     --accent-text: #ffffff;
-    --danger: #fca5a5;
-    --danger-text: #450a0a;
-    --success: #6ee7b7;
-    --selection: rgb(139 92 246 / 20%);
-    --message-self: var(--selection);
+    --danger: #e11d48;
+    --danger-text: #ffffff;
+    --success: #059669;
+    --selection: rgba(236, 72, 153, 0.14);
+    --message-self: rgba(243, 232, 255, 0.9);
     --section-heading: var(--muted);
-    --switch-off: #4a4a58;
-    --switch-on: var(--action);
-    --glass: rgb(18 18 28 / 72%);
-    --glass-strong: rgb(14 14 22 / 92%);
-    --glass-edge: rgb(167 139 250 / 16%);
+    --switch-off: #cbd5e1;
+    --switch-on: var(--accent);
+    --glass: rgba(255, 255, 255, 0.74);
+    --glass-strong: rgba(255, 255, 255, 0.9);
+    --glass-edge: rgba(168, 85, 247, 0.14);
     --glass-blur: 18px;
-    --glass-saturate: 140%;
+    --glass-saturate: 145%;
     --ambient:
-        radial-gradient(64% 52% at 14% 4%, rgb(139 92 246 / 18%), transparent 64%),
-        radial-gradient(50% 44% at 88% 10%, rgb(34 211 238 / 10%), transparent 64%),
-        radial-gradient(58% 46% at 50% 96%, rgb(109 40 217 / 12%), transparent 68%);
-    --player-surface: rgb(12 12 19 / 88%);
-    --control: rgb(24 24 36 / 88%);
-    --control-action: var(--action);
-    --control-border: rgb(167 139 250 / 16%);
-    --control-highlight: rgb(255 255 255 / 7%);
-    --control-edge: var(--muted);
-    --range-track: rgb(255 255 255 / 14%);
-    --shadow-control: 0 2px 12px rgb(0 0 0 / 38%), inset 0 1px 0 rgb(255 255 255 / 7%);
-    --shadow-soft: 0 8px 24px rgb(0 0 0 / 36%);
-    --shadow-action: 0 8px 28px rgb(139 92 246 / 42%), inset 0 1px 0 rgb(255 255 255 / 24%);
-    --shadow-pressed: inset 0 2px 6px rgb(0 0 0 / 52%);
-    --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 6%);
-    --shadow-surface: 0 16px 44px rgb(0 0 0 / 52%), inset 0 1px 0 rgb(255 255 255 / 7%);
-    --shadow-floating: 0 18px 46px rgb(0 0 0 / 60%), 0 0 0 1px rgb(167 139 250 / 14%);
-    --overlay: rgb(5 5 9 / 78%);
-    --overlay-selection: rgb(5 5 9 / 68%);
-    --shadow-toast: 0 14px 34px rgb(0 0 0 / 54%);
-    --shadow: 0 26px 68px rgb(0 0 0 / 76%), inset 0 1px 0 rgb(255 255 255 / 8%);
+        radial-gradient(66% 52% at 12% 4%, rgba(233, 213, 255, 0.72), transparent 66%),
+        radial-gradient(52% 46% at 88% 10%, rgba(252, 231, 243, 0.78), transparent 64%),
+        radial-gradient(60% 48% at 50% 96%, rgba(219, 234, 254, 0.75), transparent 68%);
+    --player-surface: rgba(255, 255, 255, 0.88);
+    --control: rgba(243, 238, 251, 0.92);
+    --control-action: linear-gradient(135deg, #a855f7 0%, #ec4899 100%);
+    --control-border: rgba(168, 85, 247, 0.16);
+    --control-highlight: rgba(255, 255, 255, 0.92);
+    --control-edge: rgba(100, 116, 139, 0.35);
+    --range-track: rgba(168, 85, 247, 0.16);
+    --shadow-control: 0 4px 14px rgba(109, 40, 217, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-soft: 0 8px 24px rgba(109, 40, 217, 0.08);
+    --shadow-action: 0 10px 24px rgba(236, 72, 153, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    --shadow-pressed: inset 0 2px 5px rgba(30, 27, 75, 0.12);
+    --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-surface: 0 14px 36px rgba(109, 40, 217, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-floating: 0 16px 40px rgba(109, 40, 217, 0.14), 0 0 0 1px rgba(168, 85, 247, 0.14);
+    --overlay: rgba(30, 27, 75, 0.24);
+    --overlay-selection: rgba(30, 27, 75, 0.16);
+    --shadow-toast: 0 12px 30px rgba(109, 40, 217, 0.2);
+    --shadow: 0 24px 60px rgba(109, 40, 217, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
     --radius: 16px;
     --settings-row-height: 72px;
     --settings-icon-size: 40px;
@@ -95,43 +95,44 @@
 
 :root[data-theme="light"] {
     color-scheme: light;
-    --canvas: #f5f5f8;
-    --surface: rgb(255 255 255 / 82%);
-    --raised: rgb(244 244 250 / 92%);
-    --hover: rgb(236 233 254 / 92%);
-    --text: #18181b;
-    --muted: #52525b;
-    --subtle: #52525b;
-    --line: rgb(24 24 27 / 9%);
-    --accent: #7c3aed;
-    --action: #8b5cf6;
+    --canvas: #f6f3fa;
+    --surface: rgba(255, 255, 255, 0.86);
+    --raised: rgba(255, 255, 255, 0.94);
+    --hover: rgba(243, 232, 255, 0.85);
+    --text: #1e1b4b;
+    --muted: #64748b;
+    --subtle: #64748b;
+    --line: rgba(168, 85, 247, 0.14);
+    --accent: #a855f7;
+    --action: #ec4899;
     --accent-text: #ffffff;
-    --danger: #b91c1c;
+    --danger: #e11d48;
     --danger-text: #ffffff;
-    --success: #047857;
-    --selection: rgb(139 92 246 / 13%);
-    --switch-off: #a1a1aa;
-    --glass: rgb(255 255 255 / 76%);
-    --glass-strong: rgb(255 255 255 / 92%);
-    --glass-edge: rgb(24 24 27 / 9%);
+    --success: #059669;
+    --selection: rgba(236, 72, 153, 0.14);
+    --switch-off: #cbd5e1;
+    --glass: rgba(255, 255, 255, 0.74);
+    --glass-strong: rgba(255, 255, 255, 0.9);
+    --glass-edge: rgba(168, 85, 247, 0.14);
     --ambient:
-        radial-gradient(60% 50% at 15% 8%, rgb(139 92 246 / 10%), transparent 62%),
-        radial-gradient(50% 45% at 88% 12%, rgb(6 182 212 / 8%), transparent 60%);
-    --player-surface: rgb(255 255 255 / 88%);
-    --control: rgb(244 244 250 / 92%);
-    --control-highlight: rgb(255 255 255 / 85%);
-    --range-track: #d4d4d8;
-    --shadow-control: 0 2px 8px rgb(24 24 27 / 6%), inset 0 1px 0 rgb(255 255 255 / 85%);
-    --shadow-soft: 0 6px 18px rgb(24 24 27 / 8%);
-    --shadow-action: 0 8px 20px rgb(139 92 246 / 26%), inset 0 1px 0 rgb(255 255 255 / 30%);
-    --shadow-pressed: inset 0 2px 4px rgb(24 24 27 / 12%);
-    --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 90%);
-    --shadow-surface: 0 10px 28px rgb(24 24 27 / 8%), inset 0 1px 0 rgb(255 255 255 / 90%);
-    --shadow-floating: 0 12px 32px rgb(24 24 27 / 14%);
-    --shadow: 0 22px 60px rgb(24 24 27 / 22%), inset 0 1px 0 rgb(255 255 255 / 95%);
-    --shadow-toast: 0 8px 24px rgb(24 24 27 / 16%);
-    --overlay: rgb(24 24 27 / 32%);
-    --overlay-selection: rgb(24 24 27 / 24%);
+        radial-gradient(66% 52% at 12% 4%, rgba(233, 213, 255, 0.72), transparent 66%),
+        radial-gradient(52% 46% at 88% 10%, rgba(252, 231, 243, 0.78), transparent 64%),
+        radial-gradient(60% 48% at 50% 96%, rgba(219, 234, 254, 0.75), transparent 68%);
+    --player-surface: rgba(255, 255, 255, 0.88);
+    --control: rgba(243, 238, 251, 0.92);
+    --control-highlight: rgba(255, 255, 255, 0.92);
+    --range-track: rgba(168, 85, 247, 0.16);
+    --shadow-control: 0 4px 14px rgba(109, 40, 217, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-soft: 0 8px 24px rgba(109, 40, 217, 0.08);
+    --shadow-action: 0 10px 24px rgba(236, 72, 153, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    --shadow-pressed: inset 0 2px 5px rgba(30, 27, 75, 0.12);
+    --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-surface: 0 14px 36px rgba(109, 40, 217, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-floating: 0 16px 40px rgba(109, 40, 217, 0.14), 0 0 0 1px rgba(168, 85, 247, 0.14);
+    --shadow: 0 24px 60px rgba(109, 40, 217, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --shadow-toast: 0 12px 30px rgba(109, 40, 217, 0.2);
+    --overlay: rgba(30, 27, 75, 0.24);
+    --overlay-selection: rgba(30, 27, 75, 0.16);
 }
 
 .button, .icon-button, .play-button {
