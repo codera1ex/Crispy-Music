@@ -46,10 +46,19 @@ func pingHandler(c *td.Client, m *td.Message) error {
 
 // startKeyboard builds the minimal inline keyboard for /start without repo/source links.
 func startKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
+	cmdBtn := utils.HelpBtn
+	cmdBtn.Text = "📖 Commands"
+
+	if botUsername == "" {
+		return &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{{cmdBtn}},
+		}
+	}
+
 	rows := [][]td.InlineKeyboardButton{
 		{
 			{
-				Text:  "＋ Add to Group",
+				Text:  "➕ Add to Group",
 				Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?startgroup=true", botUsername)},
 				Style: td.ButtonStylePrimary{},
 			},
@@ -60,7 +69,7 @@ func startKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
 				Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web", botUsername)},
 				Style: td.ButtonStyleDefault{},
 			},
-			utils.HelpBtn,
+			cmdBtn,
 		},
 	}
 	return &td.ReplyMarkupInlineKeyboard{Rows: rows}
@@ -88,8 +97,9 @@ func startHandler(c *td.Client, m *td.Message) error {
 		}
 		response := fmt.Sprintf(
 			"<img src=\"%s\"/>\n"+
-				"<h3>%s</h3>\n"+
-				"<p>Synchronized music rooms &amp; live voice chat right inside Telegram.<br/>Add to a group and send <code>/play</code>.</p>",
+				"<h3>🎵 %s</h3>\n"+
+				"<p>Stream synchronized music &amp; live voice rooms together in Telegram.</p>\n"+
+				"<p><b>Quick Start:</b> Add me to a group &amp; send <code>/play &lt;song&gt;</code></p>",
 			html.EscapeString(config.StartImg),
 			botName,
 		)
@@ -111,8 +121,9 @@ func startHandler(c *td.Client, m *td.Message) error {
 
 	uptime := getFormattedDuration(time.Since(startTime))
 	htmlText := fmt.Sprintf(
-		"<h3>◈ %s · Ready</h3>\n"+
-			"<p>Synchronized music rooms &amp; live voice chat · <code>%s</code> uptime.<br/>Send <code>/play</code> or open <code>/player</code>.</p>",
+		"<h3>🎵 %s · Online</h3>\n"+
+			"<p>Synchronized music &amp; live voice rooms ready · <code>%s</code> uptime.</p>\n"+
+			"<p><b>Quick Start:</b> Send <code>/play &lt;song&gt;</code> or open <code>/player</code></p>",
 		botName,
 		uptime,
 	)

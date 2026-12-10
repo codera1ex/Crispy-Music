@@ -16,10 +16,38 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
-func helpBackKeyboard() *td.ReplyMarkupInlineKeyboard {
+func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
+	userBtn := utils.UserBtn
+	userBtn.Text = "🎵 Listeners"
+	adminBtn := utils.AdminBtn
+	adminBtn.Text = "🛡 Admins"
+	ownerBtn := utils.OwnerBtn
+	ownerBtn.Text = "👑 Owner"
+	playlistBtn := utils.PlaylistBtn
+	playlistBtn.Text = "📁 Playlists"
+	devsBtn := utils.DevsBtn
+	devsBtn.Text = "⚙ Devs"
+
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
-			{utils.HelpBtn, utils.HomeBtn},
+			{userBtn, adminBtn, ownerBtn},
+			{playlistBtn, devsBtn},
+			{utils.HomeBtn, utils.CloseBtn},
+		},
+	}
+}
+
+func helpBackKeyboard() *td.ReplyMarkupInlineKeyboard {
+	backBtn := utils.HelpBtn
+	backBtn.Text = "← Back"
+	backBtn.Style = td.ButtonStylePrimary{}
+
+	homeBtn := utils.HomeBtn
+	homeBtn.Style = td.ButtonStyleDefault{}
+
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{backBtn, homeBtn},
 			{utils.CloseBtn},
 		},
 	}
@@ -37,61 +65,49 @@ func getHelpCategories() map[string]struct {
 		Markup  *td.ReplyMarkupInlineKeyboard
 	}{
 		"help_user": {
-			Title: "Listener Commands",
-			Content: `<table bordered striped>
-  <tr><th>Command</th><th>Action</th></tr>
-  <tr><td><code>/play [query]</code></td><td>Play or queue a song or link.</td></tr>
-  <tr><td><code>/fplay [query]</code></td><td>Play immediately ahead of the queue.</td></tr>
-  <tr><td><code>/player</code></td><td>Open the Web Player room.</td></tr>
-  <tr><td><code>/queue</code></td><td>View current &amp; upcoming tracks.</td></tr>
-  <tr><td><code>/ping</code></td><td>Check latency and uptime.</td></tr>
-  <tr><td><code>/privacy</code></td><td>Data use &amp; privacy details.</td></tr>
-</table>`,
+			Title: "🎵 Listener Commands",
+			Content: `<p>• <code>/play &lt;song&gt;</code> — Play or queue a track<br/>` +
+				`• <code>/fplay &lt;song&gt;</code> — Play immediately next<br/>` +
+				`• <code>/player</code> — Open the Mini App player<br/>` +
+				`• <code>/queue</code> — View current &amp; upcoming tracks<br/>` +
+				`• <code>/ping</code> — Check bot latency &amp; uptime<br/>` +
+				`• <code>/privacy</code> — Data use &amp; privacy details</p>`,
 			Markup: back,
 		},
 		"help_admin": {
-			Title: "Admin Commands",
-			Content: `<table bordered striped>
-  <tr><th>Command</th><th>Action</th></tr>
-  <tr><td><code>/pause</code> · <code>/resume</code></td><td>Pause or resume room playback.</td></tr>
-  <tr><td><code>/skip</code> · <code>/stop</code></td><td>Skip track or stop the session.</td></tr>
-  <tr><td><code>/seek [sec]</code></td><td>Jump forward in the track.</td></tr>
-  <tr><td><code>/remove [idx]</code></td><td>Remove a queued track.</td></tr>
-  <tr><td><code>/loop [0-10]</code></td><td>Repeat the current track.</td></tr>
-  <tr><td><code>/auth</code> · <code>/unauth</code></td><td>Grant or revoke DJ rights.</td></tr>
-  <tr><td><code>/authlist</code> · <code>/reload</code></td><td>List DJs or refresh admins.</td></tr>
-</table>`,
+			Title: "🛡 Admin Commands",
+			Content: `<p>• <code>/pause</code> — Pause room playback<br/>` +
+				`• <code>/resume</code> — Resume paused playback<br/>` +
+				`• <code>/skip</code> — Skip to the next track<br/>` +
+				`• <code>/stop</code> — Stop playback &amp; clear room<br/>` +
+				`• <code>/seek &lt;sec&gt;</code> — Jump forward in track<br/>` +
+				`• <code>/remove &lt;pos&gt;</code> — Remove a queued track<br/>` +
+				`• <code>/loop &lt;0-10&gt;</code> — Repeat current track<br/>` +
+				`• <code>/auth</code> / <code>/unauth</code> — Manage DJ rights<br/>` +
+				`• <code>/authlist</code> — List authorized DJs<br/>` +
+				`• <code>/reload</code> — Refresh admin cache</p>`,
 			Markup: back,
 		},
 		"help_devs": {
-			Title: "Developer Commands",
-			Content: `<table bordered striped>
-  <tr><th>Command</th><th>Action</th></tr>
-  <tr><td><code>/stats</code></td><td>Runtime, CPU, memory &amp; DB stats.</td></tr>
-  <tr><td><code>/av</code></td><td>List active rooms.</td></tr>
-  <tr><td><code>/logger</code></td><td>Toggle startup &amp; error logging.</td></tr>
-</table>`,
+			Title: "⚙ Developer Commands",
+			Content: `<p>• <code>/stats</code> — Runtime, CPU, memory &amp; DB stats<br/>` +
+				`• <code>/av</code> — View active voice rooms<br/>` +
+				`• <code>/logger</code> — Toggle event logging</p>`,
 			Markup: back,
 		},
 		"help_owner": {
-			Title: "Owner Commands",
-			Content: `<table bordered striped>
-  <tr><th>Command</th><th>Action</th></tr>
-  <tr><td><code>/settings</code></td><td>Configure play rights, auto-clean &amp; chat.</td></tr>
-</table>`,
+			Title: "👑 Owner Commands",
+			Content: `<p>• <code>/settings</code> — Configure play rights, auto-clean &amp; room chat</p>`,
 			Markup: back,
 		},
 		"help_playlist": {
-			Title: "Playlist Commands",
-			Content: `<table bordered striped>
-  <tr><th>Command</th><th>Action</th></tr>
-  <tr><td><code>/createplaylist [name]</code></td><td>Create a personal playlist.</td></tr>
-  <tr><td><code>/deleteplaylist [id]</code></td><td>Delete a playlist.</td></tr>
-  <tr><td><code>/addtoplaylist [id] [url]</code></td><td>Save a track to a playlist.</td></tr>
-  <tr><td><code>/removefromplaylist [id] [n]</code></td><td>Remove a saved track.</td></tr>
-  <tr><td><code>/playlistinfo [id]</code></td><td>View tracks in a playlist.</td></tr>
-  <tr><td><code>/myplaylists</code></td><td>List all your playlists.</td></tr>
-</table>`,
+			Title: "📁 Playlist Commands",
+			Content: `<p>• <code>/createplaylist &lt;name&gt;</code> — Create a playlist<br/>` +
+				`• <code>/deleteplaylist &lt;id&gt;</code> — Delete a playlist<br/>` +
+				`• <code>/addtoplaylist &lt;id&gt; &lt;url&gt;</code> — Save a track<br/>` +
+				`• <code>/removefromplaylist &lt;id&gt; &lt;n&gt;</code> — Remove a track<br/>` +
+				`• <code>/playlistinfo &lt;id&gt;</code> — View playlist tracks<br/>` +
+				`• <code>/myplaylists</code> — List your playlists</p>`,
 			Markup: back,
 		},
 	}
@@ -109,7 +125,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			botName = "Crispy Music"
 		}
 		response := fmt.Sprintf(
-			"<h3>◈ %s · Commands</h3>\n<p>Choose a category below.</p>",
+			"<h3>📖 %s · Command Guide</h3>\n<p>Browse commands by category below.<br/>Tap any section to view usage &amp; controls.</p>",
 			botName,
 		)
 
@@ -118,7 +134,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 				Text: response,
 			},
 		}
-		_, _ = c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{ReplyMarkup: utils.HelpMenuKeyboard()})
+		_, _ = c.EditMessageTextContent(cb.ChatId, &td.InputMessageRichMessage{Message: richMessage}, cb.MessageId, &td.EditMessageTextContentOpts{ReplyMarkup: helpMenuKeyboard()})
 		return nil
 	}
 
@@ -131,8 +147,9 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 		response := fmt.Sprintf(
 			"<img src=\"%s\"/>\n"+
-				"<h3>%s</h3>\n"+
-				"<p>Synchronized music rooms &amp; live voice chat right inside Telegram.<br/>Add to a group and send <code>/play</code>.</p>",
+				"<h3>🎵 %s</h3>\n"+
+				"<p>Stream synchronized music &amp; live voice rooms together in Telegram.</p>\n"+
+				"<p><b>Quick Start:</b> Add me to a group &amp; send <code>/play &lt;song&gt;</code></p>",
 			html.EscapeString(config.StartImg),
 			botName,
 		)
@@ -148,7 +165,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if category, ok := helpCategories[data]; ok {
 		_ = cb.Answer(c, category.Title, nil)
-		response := fmt.Sprintf("<h3>◈ %s</h3>\n%s", category.Title, category.Content)
+		response := fmt.Sprintf("<h3>%s</h3>\n%s", category.Title, category.Content)
 		richMessage := &td.InputRichMessage{
 			Source: &td.RichMessageSourceHtml{
 				Text: response,
