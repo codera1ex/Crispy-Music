@@ -637,3 +637,8 @@ window.addEventListener('pageshow', e => {
     }
 });
 window.addEventListener('online', connect);
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !state.stopped && !state.sessionFailure && state.connection !== 'connected') {
+        connect();
+    }
+});

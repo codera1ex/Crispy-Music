@@ -1605,16 +1605,59 @@ function renderSleep() {
 
 function messageNode(message) {
     const timestamp = Number(message.timestamp) || Date.now();
-    const own = message.userId === state.permissions.userId;
+    const own = message.userId != null && state.permissions.userId != null && String(message.userId) === String(state.permissions.userId);
+    const canModify = Boolean(state.permissions.userId) && (own || Boolean(state.permissions.isAdmin));
     const bubble = element('div', {class: 'chat-bubble'});
     if (!own) bubble.append(element('strong', {
         class: 'chat-sender',
         text: `${message.sender || 'Listener'}${message.isAdmin ? ' · Admin' : ''}`
     }));
-    bubble.append(element('p', {text: message.text}), element('time', {
-        datetime: new Date(timestamp).toISOString(),
-        text: new Date(timestamp).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
-    }));
+
+    const metaChildren = [
+        element('time', {
+            datetime: new Date(timestamp).toISOString(),
+            text: new Date(timestamp).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
+        })
+    ];
+
+    if (canModify) {
+        if (own) {
+            const editBtn = element('button', {
+                type: 'button',
+                class: 'chat-msg-action',
+                'aria-label': 'Edit message',
+                text: 'Edit'
+            });
+            editBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                const currentText = bubble.querySelector('.chat-msg-text')?.textContent ?? message.text ?? '';
+                const next = window.prompt('Edit message:', currentText);
+                if (next === null) return;
+                const trimmed = next.trim();
+                if (!trimmed || trimmed === currentText) return;
+                send('chat_edit', {messageId: message.id, text: trimmed});
+            });
+            metaChildren.push(editBtn);
+        }
+
+        const delBtn = element('button', {
+            type: 'button',
+            class: 'chat-msg-action danger',
+            'aria-label': 'Delete message',
+            text: 'Delete'
+        });
+        delBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            send('chat_delete', {messageId: message.id});
+        });
+        metaChildren.push(delBtn);
+    }
+
+    bubble.append(
+        element('p', {class: 'chat-msg-text', text: message.text}),
+        element('div', {class: 'chat-msg-meta'}, metaChildren)
+    );
+
     const nodes = [];
     if (!own) {
         const image = element('div', {class: 'avatar message-avatar', 'aria-label': message.sender || 'Listener'});
@@ -2321,6 +2364,14 @@ on('request-error', data => {
         state.chat.cooldownUntil = 0;
         renderChatStatus();
     }
+});
+on('chat-message-edited', msg => {
+    const row = dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(msg.id))}"] .chat-msg-text`);
+    if (row) row.textContent = msg.text;
+});
+on('chat-message-deleted', ({id}) => {
+    dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(id))}"]`)?.remove();
+    if (!state.chat.messages.length) renderChatHistory();
 });
 on('transport-lost', () => {
     autoplayRequest = null;

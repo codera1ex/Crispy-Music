@@ -406,6 +406,47 @@ func (c *ChatCacher) AddChatMessage(chatID int64, msg *ChatMessage) {
 // CheckAndSetCooldown checks if user is on rate-limit cooldown for chat messages.
 // Returns allowed=true if message can be sent (updating last sent timestamp),
 // or allowed=false and remainingSeconds if rate limited.
+// EditChatMessage updates an existing chat message's text in memory if allowed.
+func (c *ChatCacher) EditChatMessage(chatID int64, msgID string, actorUserID int64, isAdmin bool, newText string) (*ChatMessage, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.chatCache[chatID]
+	if !ok || len(data.ChatHistory) == 0 {
+		return nil, false
+	}
+	for _, m := range data.ChatHistory {
+		if m != nil && m.ID == msgID {
+			if m.UserID != actorUserID && !isAdmin {
+				return nil, false
+			}
+			m.Text = newText
+			cp := *m
+			return &cp, true
+		}
+	}
+	return nil, false
+}
+
+// DeleteChatMessage removes a chat message from memory if allowed.
+func (c *ChatCacher) DeleteChatMessage(chatID int64, msgID string, actorUserID int64, isAdmin bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.chatCache[chatID]
+	if !ok || len(data.ChatHistory) == 0 {
+		return false
+	}
+	for i, m := range data.ChatHistory {
+		if m != nil && m.ID == msgID {
+			if m.UserID != actorUserID && !isAdmin {
+				return false
+			}
+			data.ChatHistory = append(data.ChatHistory[:i], data.ChatHistory[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (c *ChatCacher) CheckAndSetCooldown(chatID int64, userID int64, enabled bool, cooldownSec int) (bool, float64) {
 	if !enabled {
 		return false, 0

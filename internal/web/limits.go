@@ -121,7 +121,7 @@ func validateClientMessage(msg ClientMessage) error {
 		if name == "" || utf8.RuneCountInString(name) > maxPlaylistNameLength {
 			return errors.New("Playlist names must contain 1–40 characters.")
 		}
-	case "chat_message":
+	case "chat_message", "chat_edit":
 		if utf8.RuneCountInString(strings.TrimSpace(msg.Text)) > maxChatMessageLength {
 			return errors.New("Messages can contain up to 500 characters.")
 		}
