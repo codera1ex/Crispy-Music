@@ -1,16 +1,17 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/stream"
-	"github.com/codera1ex/crispy-music/internal/utils"
-	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
 	"html"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"github.com/codera1ex/crispy-music/internal/web"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -32,32 +33,47 @@ func getWebAppURL(botUsername string, userID int64) string {
 func cleanTitle(title string) string {
 	title = strings.TrimSpace(title)
 	runes := []rune(title)
-	if len(runes) > 30 {
-		return string(runes[:30]) + "..."
+	if len(runes) > 34 {
+		return string(runes[:34]) + "…"
 	}
 	return title
 }
 
-func richQueueButtons(trackID string, userID int64, webAppURL string) string {
+func cleanArtist(channel string) string {
+	channel = strings.TrimSpace(channel)
+	if channel == "" {
+		return "Melody Studio"
+	}
+	runes := []rune(channel)
+	if len(runes) > 24 {
+		return string(runes[:24]) + "…"
+	}
+	return channel
+}
+
+func richPlayerRow(webAppURL string) string {
 	return fmt.Sprintf(
-		"<tg-button-row><tg-button type='callback_data' data='inline_pnow:%s:%d' style='danger'>▶ Play Now</tg-button><tg-button type='callback_data' data='inline_skip:%d:%s'>⏭ Skip</tg-button></tg-button-row><tg-button-row><tg-button type='url' url='%s' style='primary'>🎧 Open Melody Player</tg-button></tg-button-row>",
-		trackID,
-		userID,
-		userID,
-		trackID,
+		"<tg-button-row><tg-button type='url' url='%s' style='primary'>🎧 Open Melody Player</tg-button></tg-button-row>",
 		html.EscapeString(webAppURL),
 	)
 }
 
-func richJoinRoomButton(webAppURL string) string {
-	return fmt.Sprintf("<tg-button-row><tg-button type='url' url='%s' style='primary'>🎧 Open Melody Player</tg-button></tg-button-row>", html.EscapeString(webAppURL))
+func richQueueControls(trackID string, userID int64, webAppURL string) string {
+	return fmt.Sprintf(
+		"<tg-button-row><tg-button type='callback_data' data='inline_pnow:%s:%d' style='danger'>⚡ Play Now</tg-button><tg-button type='callback_data' data='inline_skip:%d:%s' style='primary'>⏭ Skip</tg-button></tg-button-row>%s",
+		trackID,
+		userID,
+		userID,
+		trackID,
+		richPlayerRow(webAppURL),
+	)
 }
 
-func richStartBotButton() string {
-	return "<tg-button-row><tg-button type='callback_data' data='play_unblock' style='primary'>🚀 Activate Melody Music</tg-button></tg-button-row>"
+func richStartBotRow() string {
+	return "<tg-button-row><tg-button type='callback_data' data='play_unblock' style='primary'>✨ Activate Melody Music</tg-button></tg-button-row>"
 }
 
-func joinRoomMarkup(webAppURL string) *td.ReplyMarkupInlineKeyboard {
+func inlineResultMarkup(trackID string, userID int64, webAppURL string) *td.ReplyMarkupInlineKeyboard {
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
 			{
@@ -69,36 +85,72 @@ func joinRoomMarkup(webAppURL string) *td.ReplyMarkupInlineKeyboard {
 					Style: td.ButtonStylePrimary{},
 				},
 			},
+			{
+				{
+					Text: "⚡ Play Now",
+					Type: &td.InlineKeyboardButtonTypeCallback{
+						Data: []byte(fmt.Sprintf("inline_pnow:%s:%d", trackID, userID)),
+					},
+					Style: td.ButtonStyleDanger{},
+				},
+				{
+					Text: "⏭ Skip",
+					Type: &td.InlineKeyboardButtonTypeCallback{
+						Data: []byte(fmt.Sprintf("inline_skip:%d:%s", userID, trackID)),
+					},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
 		},
 	}
 }
 
-func buildNowStreamingRich(title, trackURL, duration, webAppURL string) string {
+func buildNowStreamingRich(title, artist, trackURL, duration, webAppURL string) string {
 	if trackURL == "" {
 		trackURL = webAppURL
 	}
 
 	return fmt.Sprintf(
-		"✦ <b>MELODY MUSIC</b> · <code>LIVE</code><br/>────────────────────<br/>🎵 <b><a href='%s'>%s</a></b> · <code>%s</code><br/><i>Synced Web Playback</i>%s",
+		"<blockquote>✦ <b>MELODY MUSIC</b> · <code>LIVE</code><br/>🎵 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code></blockquote>%s",
 		html.EscapeString(trackURL),
 		html.EscapeString(cleanTitle(title)),
-		duration,
-		richJoinRoomButton(webAppURL),
+		html.EscapeString(cleanArtist(artist)),
+		html.EscapeString(duration),
+		richPlayerRow(webAppURL),
 	)
 }
 
-func buildQueueRich(queuePos int, title, trackURL, duration, trackID string, userID int64, webAppURL string) string {
+func buildQueueRich(queuePos int, title, artist, trackURL, duration, trackID string, userID int64, webAppURL string) string {
 	if trackURL == "" {
 		trackURL = webAppURL
 	}
 
 	return fmt.Sprintf(
-		"✦ <b>MELODY MUSIC</b> · <code>QUEUE #%d</code><br/>────────────────────<br/>🎶 <b><a href='%s'>%s</a></b> · <code>%s</code><br/><i>Up Next in Melody Room</i>%s",
+		"<blockquote>✦ <b>MELODY QUEUE</b> · <code>#%d</code><br/>🎶 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code><br/>📌 <i>Queued in your live session</i></blockquote>%s",
 		queuePos,
 		html.EscapeString(trackURL),
 		html.EscapeString(cleanTitle(title)),
-		duration,
-		richQueueButtons(trackID, userID, webAppURL),
+		html.EscapeString(cleanArtist(artist)),
+		html.EscapeString(duration),
+		richQueueControls(trackID, userID, webAppURL),
+	)
+}
+
+func buildStatusCardRich(tag, title, subtitle, webAppURL string, showStart bool) string {
+	buttons := ""
+	if showStart {
+		buttons += richStartBotRow()
+	}
+	if webAppURL != "" {
+		buttons += richPlayerRow(webAppURL)
+	}
+
+	return fmt.Sprintf(
+		"<blockquote>✦ <b>MELODY MUSIC</b> · <code>%s</code><br/>✨ <b>%s</b><br/><i>%s</i></blockquote>%s",
+		html.EscapeString(tag),
+		title,
+		subtitle,
+		buttons,
 	)
 }
 
@@ -128,12 +180,18 @@ func inlineQueryHandler(c *td.Client, u *td.UpdateNewInlineQuery) error {
 
 	query := strings.TrimSpace(u.Query)
 	if query == "" {
-		promptRich := fmt.Sprintf("✦ <b>MELODY MUSIC</b> · <code>INLINE</code><br/>────────────────────<br/>Type <code>@%s song name</code> or paste a link to stream.", botUsername)
+		promptRich := buildStatusCardRich(
+			"INLINE DECK",
+			"Instant Track Search",
+			fmt.Sprintf("Type <code>@%s song name</code> or paste a link to stream.", html.EscapeString(botUsername)),
+			"",
+			false,
+		)
 		return u.Answer(c, []td.InputInlineQueryResult{
 			&td.InputInlineQueryResultArticle{
 				Id:          "search_prompt",
-				Title:       "Search for a song",
-				Description: "Type a song name or URL to play in Web Player.",
+				Title:       "✦ Search on Melody Music",
+				Description: "Type any song, artist, or link to queue & play",
 				InputMessageContent: &td.InputMessageRichMessage{
 					Message: &td.InputRichMessage{
 						Source: &td.RichMessageSourceHtml{Text: promptRich},
@@ -146,12 +204,18 @@ func inlineQueryHandler(c *td.Client, u *td.UpdateNewInlineQuery) error {
 	wrapper := stream.NewDlWrapper(query)
 	searchResult, err := wrapper.Search()
 	if err != nil || searchResult == nil || len(searchResult.Results) == 0 {
-		noResultsRich := fmt.Sprintf("✦ <b>MELODY MUSIC</b> · <code>NO MATCH</code><br/>────────────────────<br/>No tracks found for <code>%s</code>.", html.EscapeString(query))
+		noResultsRich := buildStatusCardRich(
+			"NO MATCH",
+			"No Tracks Found",
+			fmt.Sprintf("Nothing matched <code>%s</code>. Try another title or link.", html.EscapeString(query)),
+			"",
+			false,
+		)
 		return u.Answer(c, []td.InputInlineQueryResult{
 			&td.InputInlineQueryResultArticle{
 				Id:          "no_results",
-				Title:       "No results found",
-				Description: "No tracks found matching your query.",
+				Title:       "✦ No matching tracks found",
+				Description: "Try a different song name, artist, or URL",
 				InputMessageContent: &td.InputMessageRichMessage{
 					Message: &td.InputRichMessage{
 						Source: &td.RichMessageSourceHtml{Text: noResultsRich},
@@ -176,19 +240,22 @@ func inlineQueryHandler(c *td.Client, u *td.UpdateNewInlineQuery) error {
 			continue
 		}
 
+		durText := utils.SecToMin(track.Duration)
+		artistText := cleanArtist(track.Channel)
 		inlineTrackCache.Set(track.Id, track)
-		richContent := buildNowStreamingRich(track.Title, track.Url, utils.SecToMin(track.Duration), webAppURL)
+		richContent := buildNowStreamingRich(track.Title, artistText, track.Url, durText, webAppURL)
+
 		results = append(results, &td.InputInlineQueryResultArticle{
 			Id:           track.Id,
-			Title:        track.Title,
-			Description:  fmt.Sprintf("%s • %s min", track.Channel, utils.SecToMin(track.Duration)),
+			Title:        fmt.Sprintf("🎵 %s", strings.TrimSpace(track.Title)),
+			Description:  fmt.Sprintf("⏱ %s  •  %s", durText, artistText),
 			ThumbnailUrl: track.Thumbnail,
 			InputMessageContent: &td.InputMessageRichMessage{
 				Message: &td.InputRichMessage{
 					Source: &td.RichMessageSourceHtml{Text: richContent},
 				},
 			},
-			ReplyMarkup: joinRoomMarkup(webAppURL),
+			ReplyMarkup: inlineResultMarkup(track.Id, u.SenderUserId, webAppURL),
 		})
 	}
 
@@ -221,7 +288,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 	}
 
 	if !room.ChatCache.IsActive(cb.SenderUserId) {
-		_ = cb.Answer(c, "There is no active playback.", &td.CallbackAnswerOpts{ShowAlert: false})
+		_ = cb.Answer(c, "No active playback in your session.", &td.CallbackAnswerOpts{ShowAlert: false})
 		return nil
 	}
 
@@ -239,7 +306,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 		}
 
 		if cb.SenderUserId != ownerID {
-			_ = cb.Answer(c, "Only the room owner can control playback.", &td.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "Only the session owner can control playback.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 
@@ -247,7 +314,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 		webAppURL := getWebAppURL(botUsername, ownerID)
 
 		if current := room.ChatCache.GetPlayingTrack(ownerID); current != nil && current.TrackID == trackID {
-			_ = cb.Answer(c, "This track is already playing.", nil)
+			_ = cb.Answer(c, "Already playing in your session.", nil)
 			return nil
 		}
 
@@ -266,7 +333,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 			return nil
 		}
 
-		_ = cb.Answer(c, "Playing now...", nil)
+		_ = cb.Answer(c, "⚡ Playing now…", nil)
 
 		if err := web.PlayNext(c, ownerID); err != nil {
 			c.Logger.Warn("Failed to play track now", "error", err)
@@ -274,7 +341,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 		}
 
 		if cb.InlineMessageId != "" {
-			newRich := buildNowStreamingRich(matchedTrack.Name, matchedTrack.URL, utils.SecToMin(matchedTrack.Duration), webAppURL)
+			newRich := buildNowStreamingRich(matchedTrack.Name, "", matchedTrack.URL, utils.SecToMin(matchedTrack.Duration), webAppURL)
 			if err := editInlineRichHTML(c, cb.InlineMessageId, newRich); err != nil {
 				c.Logger.Warn("Failed to edit inline rich HTML", "error", err)
 			}
@@ -293,11 +360,11 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 		}
 
 		if cb.SenderUserId != ownerID {
-			_ = cb.Answer(c, "Only the room owner can control playback.", &td.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "Only the session owner can control playback.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 
-		_ = cb.Answer(c, "Skipping...", nil)
+		_ = cb.Answer(c, "⏭ Skipping…", nil)
 
 		if err := web.PlayNext(c, ownerID); err != nil {
 			c.Logger.Warn("Failed to skip track", "error", err)
@@ -308,7 +375,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 			if nowPlaying := room.ChatCache.GetPlayingTrack(ownerID); nowPlaying != nil {
 				botUsername := getBotUsername(c)
 				webAppURL := getWebAppURL(botUsername, ownerID)
-				newRich := buildNowStreamingRich(nowPlaying.Name, nowPlaying.URL, utils.SecToMin(nowPlaying.Duration), webAppURL)
+				newRich := buildNowStreamingRich(nowPlaying.Name, "", nowPlaying.URL, utils.SecToMin(nowPlaying.Duration), webAppURL)
 				if err := editInlineRichHTML(c, cb.InlineMessageId, newRich); err != nil {
 					c.Logger.Warn("Failed to edit inline rich HTML", "error", err)
 				}
@@ -322,7 +389,7 @@ func inlineCallbackHandler(c *td.Client, cb *td.UpdateNewInlineCallbackQuery) er
 			trackID = trackID[idx+1:]
 		}
 
-		if err := cb.Answer(c, "Starting playback...", nil); err != nil {
+		if err := cb.Answer(c, "🎵 Starting playback…", nil); err != nil {
 			c.Logger.Warn("Failed to answer callback query", "error", err)
 		}
 
@@ -341,7 +408,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 
 	c.Logger.Debug("handleInlinePlay started", "userId", userID, "trackID", trackID, "inlineMsgID", inlineMsgID)
 
-	updater, err := c.SendMessage(userID, "🎵 <b>Syncing your Melody room…</b>", &td.SendMessageOpts{
+	updater, err := c.SendMessage(userID, "✦ <b>MELODY MUSIC</b> · <i>Syncing your queue &amp; playback…</i>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})
@@ -349,11 +416,12 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 	if err != nil {
 		c.Logger.Warn("Failed to send PM to user", "userId", userID, "error", err)
 		if inlineMsgID != "" {
-			startBotRich := fmt.Sprintf(
-				"✦ <b>MELODY MUSIC</b> · <code>SETUP</code><br/>────────────────────<br/>🔒 <b>Start Private Chat First</b><br/>Open <a href='https://t.me/%s?start=true'>@%s</a> once to unlock personal playback.%s",
-				botUsername,
-				botUsername,
-				richStartBotButton(),
+			startBotRich := buildStatusCardRich(
+				"ACTIVATE BOT",
+				"Start Private Chat First",
+				fmt.Sprintf("Open <a href='https://t.me/%s?start=true'>@%s</a> once to unlock instant inline queue &amp; streaming.", html.EscapeString(botUsername), html.EscapeString(botUsername)),
+				"",
+				true,
 			)
 
 			if editErr := editInlineRichHTML(c, inlineMsgID, startBotRich); editErr != nil {
@@ -382,7 +450,8 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 				}
 
 				if inlineMsgID != "" {
-					if editErr := editInlineRichHTML(c, inlineMsgID, "✦ <b>MELODY MUSIC</b> · <code>NOT FOUND</code><br/>────────────────────<br/>⚠️ <b>Track not found.</b>"); editErr != nil {
+					notFoundRich := buildStatusCardRich("UNAVAILABLE", "Track Not Found", "Could not fetch this track. Try another search.", "", false)
+					if editErr := editInlineRichHTML(c, inlineMsgID, notFoundRich); editErr != nil {
 						c.Logger.Warn("Failed to edit inline message", "error", editErr)
 					}
 				}
@@ -395,7 +464,13 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 				c.Logger.Warn("Failed to edit PM text", "error", editErr)
 			}
 			if inlineMsgID != "" {
-				limitRich := fmt.Sprintf("⚠️ <b>Track exceeds max duration of %d minutes.</b>%s", config.SongDurationLimit/60, richJoinRoomButton(webAppURL))
+				limitRich := buildStatusCardRich(
+					"DURATION LIMIT",
+					fmt.Sprintf("Max Limit: %d Minutes", config.SongDurationLimit/60),
+					"Pick a shorter track to queue or stream.",
+					webAppURL,
+					false,
+				)
 				if editErr := editInlineRichHTML(c, inlineMsgID, limitRich); editErr != nil {
 					c.Logger.Warn("Failed to edit inline message", "error", editErr)
 				}
@@ -409,7 +484,13 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 			}
 
 			if inlineMsgID != "" {
-				existRich := fmt.Sprintf("⚠️ <b>Track already in queue or playing.</b>%s", richJoinRoomButton(webAppURL))
+				existRich := buildStatusCardRich(
+					"IN QUEUE",
+					"Already in Your Queue",
+					"Open the player to manage or jump to this track.",
+					webAppURL,
+					false,
+				)
 				if editErr := editInlineRichHTML(c, inlineMsgID, existRich); editErr != nil {
 					c.Logger.Warn("Failed to edit inline message", "error", editErr)
 				}
@@ -425,7 +506,8 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 		if err = handleSingleTrack(c, userMsg, updater, track, "", userID, false); err != nil {
 			c.Logger.Warn("Failed to play inline track", "error", err)
 			if inlineMsgID != "" {
-				if editErr := editInlineRichHTML(c, inlineMsgID, "✦ <b>MELODY MUSIC</b> · <code>ERROR</code><br/>────────────────────<br/>⚠️ <b>Failed to play track.</b>"); editErr != nil {
+				failRich := buildStatusCardRich("PLAYBACK ERROR", "Could Not Start Track", "Please try again or pick another song.", "", false)
+				if editErr := editInlineRichHTML(c, inlineMsgID, failRich); editErr != nil {
 					c.Logger.Warn("Failed to edit inline message", "error", editErr)
 				}
 			}
@@ -438,9 +520,14 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 
 		qLen := room.ChatCache.GetQueueLength(userID)
 		if qLen > 1 {
-			queueRich := buildQueueRich(qLen, track.Title, track.Url, utils.SecToMin(track.Duration), track.Id, userID, webAppURL)
+			queueRich := buildQueueRich(qLen, track.Title, track.Channel, track.Url, utils.SecToMin(track.Duration), track.Id, userID, webAppURL)
 			if editErr := editInlineRichHTML(c, inlineMsgID, queueRich); editErr != nil {
 				c.Logger.Warn("Failed to edit inline queue message", "error", editErr)
+			}
+		} else {
+			nowRich := buildNowStreamingRich(track.Title, track.Channel, track.Url, utils.SecToMin(track.Duration), webAppURL)
+			if editErr := editInlineRichHTML(c, inlineMsgID, nowRich); editErr != nil {
+				c.Logger.Warn("Failed to edit inline now-streaming message", "error", editErr)
 			}
 		}
 	}()
