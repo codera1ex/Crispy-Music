@@ -447,6 +447,7 @@ type ClientMessage struct {
 	PlaylistID        string       `json:"playlistId,omitempty"`
 	PlaylistName      string       `json:"playlistName,omitempty"`
 	TrackID           string       `json:"trackId,omitempty"`
+	MessageID	string	`json:"messageId,omitempty"`
 	Text              string       `json:"text,omitempty"`
 	ChatEnabled       *bool        `json:"chatEnabled,omitempty"`
 	ChatCooldown      *int         `json:"chatCooldown,omitempty"`
@@ -1626,5 +1627,51 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		}
 		payload, _ := json.Marshal(bcMsg)
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
-	}
+	
+	case "chat_edit":
+		userID, isAdmin, _, _, _, _ := client.GetInfo()
+		if userID == 0 {
+			sendError(client, "Telegram authentication required to edit messages.")
+			return
+		}
+		msgID := strings.TrimSpace(msg.MessageID)
+		text := strings.TrimSpace(msg.Text)
+		if msgID == "" || text == "" {
+			return
+		}
+		if len([]rune(text)) > maxChatMessageLength {
+			sendError(client, "Message is too long — 500 characters maximum.")
+			return
+		}
+		updated, ok := room.ChatCache.EditChatMessage(client.RoomID, msgID, userID, isAdmin, text)
+		if !ok {
+			sendError(client, "Cannot edit this message.")
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"event": "chat_message_edited",
+			"data":  updated,
+		})
+		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
+
+	case "chat_delete":
+		userID, isAdmin, _, _, _, _ := client.GetInfo()
+		if userID == 0 {
+			sendError(client, "Telegram authentication required to delete messages.")
+			return
+		}
+		msgID := strings.TrimSpace(msg.MessageID)
+		if msgID == "" {
+			return
+		}
+		if !room.ChatCache.DeleteChatMessage(client.RoomID, msgID, userID, isAdmin) {
+			sendError(client, "Cannot delete this message.")
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"event": "chat_message_deleted",
+			"data":  map[string]any{"id": msgID},
+		})
+		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
+}
 }

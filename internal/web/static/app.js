@@ -1606,19 +1606,52 @@ function renderSleep() {
 function messageNode(message) {
     const timestamp = Number(message.timestamp) || Date.now();
     const own = message.userId != null && state.permissions.userId != null && String(message.userId) === String(state.permissions.userId);
-    const canModify = Boolean(state.permissions.userId) && (own || Boolean(state.permissions.isAdmin));
+    const canModify = Boolean(state.permissions.userId) && own;
     const bubble = element('div', {class: 'chat-bubble'});
     if (!own) bubble.append(element('strong', {
         class: 'chat-sender',
         text: `${message.sender || 'Listener'}${message.isAdmin ? ' · Admin' : ''}`
     }));
 
-    const metaChildren = [
+    const textEl = element('p', {class: 'chat-msg-text', text: message.text});
+    const metaBar = element('div', {class: 'chat-msg-meta'}, [
         element('time', {
             datetime: new Date(timestamp).toISOString(),
             text: new Date(timestamp).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
         })
-    ];
+    ]);
+
+    const editBox = element('div', {class: 'chat-edit-box', hidden: true});
+    const editInput = element('input', {
+        type: 'text',
+        class: 'chat-edit-input',
+        maxLength: 500,
+        value: message.text || ''
+    });
+    const saveBtn = element('button', {type: 'button', class: 'chat-msg-action', text: 'Save'});
+    const cancelBtn = element('button', {type: 'button', class: 'chat-msg-action', text: 'Cancel'});
+
+    const closeEdit = () => {
+        editBox.hidden = true;
+        textEl.hidden = false;
+        metaBar.hidden = false;
+    };
+
+    const submitEdit = () => {
+        const currentText = textEl.textContent ?? '';
+        const trimmed = editInput.value.trim();
+        closeEdit();
+        if (!trimmed || trimmed === currentText) return;
+        send('chat_edit', {messageId: message.id, text: trimmed});
+    };
+
+    saveBtn.addEventListener('click', e => { e.stopPropagation(); submitEdit(); });
+    cancelBtn.addEventListener('click', e => { e.stopPropagation(); editInput.value = textEl.textContent ?? ''; closeEdit(); });
+    editInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); submitEdit(); }
+        else if (e.key === 'Escape') { e.preventDefault(); editInput.value = textEl.textContent ?? ''; closeEdit(); }
+    });
+    editBox.append(editInput, saveBtn, cancelBtn);
 
     if (canModify) {
         if (own) {
@@ -1628,16 +1661,15 @@ function messageNode(message) {
                 'aria-label': 'Edit message',
                 text: 'Edit'
             });
-            editBtn.addEventListener('click', event => {
-                event.stopPropagation();
-                const currentText = bubble.querySelector('.chat-msg-text')?.textContent ?? message.text ?? '';
-                const next = window.prompt('Edit message:', currentText);
-                if (next === null) return;
-                const trimmed = next.trim();
-                if (!trimmed || trimmed === currentText) return;
-                send('chat_edit', {messageId: message.id, text: trimmed});
+            editBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                editInput.value = textEl.textContent ?? message.text ?? '';
+                textEl.hidden = true;
+                metaBar.hidden = true;
+                editBox.hidden = false;
+                editInput.focus();
             });
-            metaChildren.push(editBtn);
+            metaBar.append(editBtn);
         }
 
         const delBtn = element('button', {
@@ -1646,17 +1678,43 @@ function messageNode(message) {
             'aria-label': 'Delete message',
             text: 'Delete'
         });
-        delBtn.addEventListener('click', event => {
-            event.stopPropagation();
+        const confirmDelBtn = element('button', {
+            type: 'button',
+            class: 'chat-msg-action danger',
+            hidden: true,
+            text: 'Confirm'
+        });
+        const cancelDelBtn = element('button', {
+            type: 'button',
+            class: 'chat-msg-action',
+            hidden: true,
+            text: 'No'
+        });
+
+        delBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            delBtn.hidden = true;
+            confirmDelBtn.hidden = false;
+            cancelDelBtn.hidden = false;
+        });
+        cancelDelBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            confirmDelBtn.hidden = true;
+            cancelDelBtn.hidden = true;
+            delBtn.hidden = false;
+        });
+        confirmDelBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            confirmDelBtn.hidden = true;
+            cancelDelBtn.hidden = true;
+            delBtn.hidden = false;
             send('chat_delete', {messageId: message.id});
         });
-        metaChildren.push(delBtn);
+
+        metaBar.append(delBtn, confirmDelBtn, cancelDelBtn);
     }
 
-    bubble.append(
-        element('p', {class: 'chat-msg-text', text: message.text}),
-        element('div', {class: 'chat-msg-meta'}, metaChildren)
-    );
+    bubble.append(textEl, editBox, metaBar);
 
     const nodes = [];
     if (!own) {

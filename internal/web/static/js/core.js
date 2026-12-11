@@ -465,6 +465,23 @@ function receive(message) {
             state.chat.status = 'ready';
             emit('chat-history');
             break;
+        case 'chat_message_edited': {
+            const msg = data || {};
+            if (msg.id) {
+                const existing = state.chat.messages.find(m => String(m.id) === String(msg.id));
+                if (existing) existing.text = msg.text;
+                emit('chat-message-edited', msg);
+            }
+            break;
+        }
+        case 'chat_message_deleted': {
+            const id = String(data?.id || '');
+            if (id) {
+                state.chat.messages = state.chat.messages.filter(m => String(m.id) !== id);
+                emit('chat-message-deleted', {id});
+            }
+            break;
+        }
         case 'chat_message':
             if (!state.chat.messages.some(m => m.id === data.id)) {
                 state.chat.messages.push(data);

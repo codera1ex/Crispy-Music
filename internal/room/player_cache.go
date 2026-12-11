@@ -428,16 +428,16 @@ func (c *ChatCacher) EditChatMessage(chatID int64, msgID string, actorUserID int
 }
 
 // DeleteChatMessage removes a chat message from memory if allowed.
-func (c *ChatCacher) DeleteChatMessage(chatID int64, msgID string, actorUserID int64, isAdmin bool) bool {
+func (c *ChatCacher) DeleteChatMessage(chatID int64, msgID string, actorUserID int64, _ bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	data, ok := c.chatCache[chatID]
-	if !ok || len(data.ChatHistory) == 0 {
+	if !ok || len(data.ChatHistory) == 0 || actorUserID == 0 {
 		return false
 	}
-	for i, m := range data.ChatHistory {
-		if m != nil && m.ID == msgID {
-			if m.UserID != actorUserID && !isAdmin {
+	for i, msg := range data.ChatHistory {
+		if msg != nil && msg.ID == msgID {
+			if msg.UserID != actorUserID {
 				return false
 			}
 			data.ChatHistory = append(data.ChatHistory[:i], data.ChatHistory[i+1:]...)
