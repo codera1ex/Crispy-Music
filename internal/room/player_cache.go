@@ -21,6 +21,10 @@ type ChatMessage struct {
 	Text      string `json:"text"`
 	Timestamp int64  `json:"timestamp"` // epoch ms
 	IsAdmin   bool   `json:"isAdmin"`
+	Edited        bool   `json:"edited,omitempty"`
+	EditedAt      int64  `json:"editedAt,omitempty"`
+	ReplyToID     string `json:"replyToId,omitempty"`
+	ReplyToSender string `json:"replyToSender,omitempty"`
 }
 
 // VCData contains the state associated with a chat.

@@ -1654,6 +1654,33 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		})
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
 
+	case "chat_typing":
+		userID, _, senderName, _, _, _ := client.GetInfo()
+		if userID == 0 {
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"event": "chat_typing",
+			"data":  map[string]any{"userId": userID, "sender": senderName},
+		})
+		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
+
+	case "chat_reaction":
+		userID, _, senderName, _, _, _ := client.GetInfo()
+		if userID == 0 {
+			return
+		}
+		emoji := strings.TrimSpace(msg.Text)
+		msgID := strings.TrimSpace(msg.MessageID)
+		if msgID == "" || emoji == "" {
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"event": "chat_reaction",
+			"data":  map[string]any{"id": msgID, "emoji": emoji, "userId": userID, "sender": senderName},
+		})
+		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
+
 	case "chat_delete":
 		userID, isAdmin, _, _, _, _ := client.GetInfo()
 		if userID == 0 {
@@ -1670,7 +1697,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"event": "chat_message_deleted",
-			"data":  map[string]any{"id": msgID},
+			"data":  map[string]any{"id": msgID, "sender": "", "userId": userID},
 		})
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
 }

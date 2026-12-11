@@ -1604,6 +1604,13 @@ function renderSleep() {
 }
 
 function messageNode(message) {
+    if (message && message.kind === 'notice') {
+        return element('div', {
+            class: 'chat-activity-notice',
+            'data-message': message.id,
+            role: 'status'
+        }, message.text);
+    }
     const timestamp = Number(message.timestamp) || Date.now();
     const own = message.userId != null && state.permissions.userId != null && String(message.userId) === String(state.permissions.userId);
     const canModify = Boolean(state.permissions.userId) && own;
@@ -1659,7 +1666,7 @@ function messageNode(message) {
                 type: 'button',
                 class: 'chat-msg-action',
                 'aria-label': 'Edit message',
-                text: 'Edit'
+                text: '✏️'
             });
             editBtn.addEventListener('click', e => {
                 e.stopPropagation();
@@ -1676,7 +1683,7 @@ function messageNode(message) {
             type: 'button',
             class: 'chat-msg-action danger',
             'aria-label': 'Delete message',
-            text: 'Delete'
+            text: '🗑️'
         });
         const confirmDelBtn = element('button', {
             type: 'button',
@@ -1714,6 +1721,14 @@ function messageNode(message) {
         metaBar.append(delBtn, confirmDelBtn, cancelDelBtn);
     }
 
+    if (message.edited) {
+        const editedBadge = element('span', {
+            class: 'chat-edited-tag',
+            title: message.editedAt ? `Edited at ${new Date(message.editedAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}` : 'Edited'
+        }, '✏️ edited');
+        metaBar.append(editedBadge);
+    }
+
     bubble.append(textEl, editBox, metaBar);
 
     const nodes = [];
@@ -1726,6 +1741,30 @@ function messageNode(message) {
         class: `chat-message${own ? ' self' : ''}`,
         'data-message': message.id
     }, [...nodes, bubble]);
+}
+
+function appendChatActivityNotice(label) {
+    if (!label) return;
+    const entry = {
+        id: `notice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'notice',
+        text: label
+    };
+    state.chat.messages.push(entry);
+    if (state.chat.messages.length > 100) {
+        state.chat.messages = state.chat.messages.slice(-100);
+    }
+    const container = dom['chat-messages'];
+    if (!container) return;
+    const emptyEl = container.querySelector('.empty-state, .chat-empty');
+    if (emptyEl) emptyEl.remove();
+    const notice = element('div', {
+        class: 'chat-activity-notice',
+        'data-message': entry.id,
+        role: 'status'
+    }, label);
+    container.append(notice);
+    container.scrollTop = container.scrollHeight;
 }
 
 function renderChatHistory() {
@@ -2424,12 +2463,38 @@ on('request-error', data => {
     }
 });
 on('chat-message-edited', msg => {
-    const row = dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(msg.id))}"] .chat-msg-text`);
+    const myName = [state.user?.first_name, state.user?.last_name].filter(Boolean).join(' ').trim(); const who = (msg.sender && msg.sender !== 'User' && msg.sender !== 'Someone' ? msg.sender : '') || state.chat.messages.find(m => String(m.id) === String(msg.id))?.sender || myName || 'Listener';
+    const article = dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(msg.id))}"]`);
+    const row = article?.querySelector('.chat-msg-text');
     if (row) row.textContent = msg.text;
+    const meta = article?.querySelector('.chat-msg-meta, .metaBar') || article?.querySelector('.chat-bubble');
+    if (meta && !meta.querySelector('.chat-edited-tag')) {
+        const badge = element('span', {
+            class: 'chat-edited-tag',
+            title: msg.editedAt ? `Edited at ${new Date(msg.editedAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}` : 'Edited'
+        }, '✏️ edited');
+        meta.append(badge);
+    }
+    appendChatActivityNotice(`✏️ ${who} edited a message`);
 });
-on('chat-message-deleted', ({id}) => {
-    dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(id))}"]`)?.remove();
-    if (!state.chat.messages.length) renderChatHistory();
+on('chat-typing', data => {
+    if (!dom['chat-composer-state'] || !data?.sender) return;
+    dom['chat-composer-state'].textContent = `${data.sender} is typing…`;
+});
+on('chat-message-deleted', payload => {
+    const id = typeof payload === 'string' ? payload : payload?.id;
+    const article = id != null ? dom['chat-messages']?.querySelector(`[data-message="${CSS.escape(String(id))}"]`) : null;
+    const cachedMsg = state.chat.messages.find(m => String(m.id) === String(id));
+    const domSender = article?.querySelector('.chat-sender')?.textContent?.replace(/\s*·\s*Admin$/i, '').trim();
+    const myName = [state.user?.first_name, state.user?.last_name].filter(Boolean).join(' ').trim();
+    const rawSender = (typeof payload === 'object' ? payload?.sender : '')?.trim();
+    const who = (rawSender && rawSender !== 'User' && rawSender !== 'Someone' ? rawSender : '')
+        || cachedMsg?.sender?.trim()
+        || domSender
+        || myName
+        || 'Listener';
+    article?.remove();
+    appendChatActivityNotice(`🗑️ ${who} deleted a message`);
 });
 on('transport-lost', () => {
     autoplayRequest = null;

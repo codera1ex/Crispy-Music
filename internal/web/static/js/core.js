@@ -469,11 +469,17 @@ function receive(message) {
             const msg = data || {};
             if (msg.id) {
                 const existing = state.chat.messages.find(m => String(m.id) === String(msg.id));
-                if (existing) existing.text = msg.text;
+                if (existing) { existing.text = msg.text; existing.edited = true; existing.editedAt = msg.editedAt || Date.now(); }
                 emit('chat-message-edited', msg);
             }
             break;
         }
+        case 'chat_typing':
+            emit('chat-typing', data || {});
+            break;
+        case 'chat_reaction':
+            emit('chat-reaction', data || {});
+            break;
         case 'chat_message_deleted': {
             const id = String(data?.id || '');
             if (id) {

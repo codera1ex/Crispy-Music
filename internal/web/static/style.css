@@ -9691,3 +9691,44 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
         transform: none;
     }
 }
+
+
+/* Chat UX & Touch Polish */
+.chat-edited-tag {
+    font-size: 0.72rem;
+    opacity: 0.78;
+    margin-left: 4px;
+    font-style: italic;
+}
+
+.chat-message .chat-actions button,
+.chat-message .metaBar button,
+#chat-send,
+.chat-composer button {
+    min-width: 38px;
+    min-height: 38px;
+    border-radius: 10px;
+    touch-action: manipulation;
+}
+
+@media (max-width: 640px) {
+    #chat-messages {
+        gap: 10px;
+        padding-bottom: 12px;
+    }
+    .chat-message .chat-actions button,
+    #chat-send {
+        min-width: 42px;
+        min-height: 42px;
+    }
+}
+
+.chat-activity-notice {
+    align-self: center;
+    font-size: 0.74rem;
+    opacity: 0.8;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    margin: 2px 0;
+}
