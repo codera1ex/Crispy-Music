@@ -401,7 +401,7 @@ func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 	var reply *td.Message
 	var err error
 	if bot != nil {
-		reply, err = bot.SendMessage(chatID, fmt.Sprintf("⏳ <b>Syncing room…</b>\n<code>%s</code>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML"})
+		reply, err = bot.SendMessage(chatID, fmt.Sprintf("<blockquote>✦ <b>MELODY MUSIC</b> · <code>SYNCING</code><br/>🎵 <b>%s</b><br/><i>Preparing room &amp; audio stream…</i></blockquote>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
 		if err != nil {
 			slog.Info("[PlayTrack] Failed to send message", "error", err)
 			return err
