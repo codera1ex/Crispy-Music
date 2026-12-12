@@ -138,6 +138,13 @@ func gatherAppStats() *AppStats {
 
 	dUsed, dTotal := diskUsage(root)
 
+	for _, p := range []string{"./data", "./downloads", "/app/data", root} {
+		if _, err := os.Stat(p); err == nil {
+			dUsed, dTotal = diskUsage(p)
+			break
+		}
+	}
+
 	stats := &AppStats{
 		Uptime:     time.Since(startTime).Round(time.Second).String(),
 		Goroutines: runtime.NumGoroutine(),
@@ -160,6 +167,7 @@ func gatherAppStats() *AppStats {
 
 	if limit := readContainerMemLimit(); limit > 0 {
 		stats.MemLimit = humanBytes(limit)
+		stats.SystemMemTotal = stats.MemLimit
 	}
 
 	return stats
