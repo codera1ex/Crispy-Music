@@ -60,6 +60,9 @@ func deleteCmd(c *td.Client, m *td.Message) {
 }
 
 func adminMode(c *td.Client, m *td.Message) bool {
+	if !ensureForceSub(c, m) {
+		return false
+	}
 	if m.IsPrivate() { return true }
 	chatID := m.ChatId
 	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) { return false }
@@ -79,6 +82,9 @@ func adminMode(c *td.Client, m *td.Message) bool {
 }
 
 func adminModeCB(c *td.Client, cb *td.UpdateNewCallbackQuery) bool {
+	if !ensureForceSubCB(c, cb) {
+		return false
+	}
 	if cb.IsPrivate() { return true }
 	chatID := cb.ChatId
 	if !checkBotAdmin(c, chatID, func(_, p string) { _ = cb.Answer(c, p, &td.CallbackAnswerOpts{ShowAlert: true}) }) { return false }
@@ -97,6 +103,9 @@ func adminModeCB(c *td.Client, cb *td.UpdateNewCallbackQuery) bool {
 }
 
 func playMode(c *td.Client, m *td.Message) bool {
+	if !ensureForceSub(c, m) {
+		return false
+	}
 	if m.IsPrivate() { return true }
 	chatID := m.ChatID()
 	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) { return false }

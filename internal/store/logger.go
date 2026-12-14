@@ -13,8 +13,16 @@ import (
 
 // GetLoggerStatus retrieves the logger status for a given bot.
 func (db *Database) GetLoggerStatus() bool {
-	if cached, ok := db.loggerCache.Get("logger"); ok {
-		return cached
+	if db == nil {
+		return false
+	}
+	if db.loggerCache != nil {
+		if cached, ok := db.loggerCache.Get("logger"); ok {
+			return cached
+		}
+	}
+	if db.cacheDB == nil {
+		return false
 	}
 
 	ctx, cancel := db.ctx()
@@ -27,12 +35,17 @@ func (db *Database) GetLoggerStatus() bool {
 	if err != nil {
 		return false
 	}
-	db.loggerCache.Set("logger", doc.Status)
+	if db.loggerCache != nil {
+		db.loggerCache.Set("logger", doc.Status)
+	}
 	return doc.Status
 }
 
 // SetLoggerStatus enables or disables the logger for a bot.
 func (db *Database) SetLoggerStatus(status bool) error {
+	if db == nil || db.cacheDB == nil {
+		return nil
+	}
 	ctx, cancel := db.ctx()
 	defer cancel()
 	_, err := db.cacheDB.UpdateOne(ctx,
@@ -40,7 +53,7 @@ func (db *Database) SetLoggerStatus(status bool) error {
 		bson.M{"$set": bson.M{"status": status}},
 		options.UpdateOne().SetUpsert(true),
 	)
-	if err == nil {
+	if err == nil && db.loggerCache != nil {
 		db.loggerCache.Set("logger", status)
 	}
 	return err

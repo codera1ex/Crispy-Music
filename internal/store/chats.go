@@ -7,11 +7,15 @@
 package store
 
 import (
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/utils"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -71,8 +75,11 @@ func (db *Database) getChat(chatID int64) (*Chats, error) {
 	return &chat, nil
 }
 
-// AddChat adds a new chat to the database if it does not already exist.
+// AddChat adds a new group chat to the database if it does not already exist.
 func (db *Database) AddChat(chatID int64) error {
+	if db == nil || db.chatDB == nil || chatID >= 0 {
+		return nil
+	}
 	chat, _ := db.getChat(chatID)
 	if chat != nil {
 		return nil // Chat already exists.
@@ -83,9 +90,30 @@ func (db *Database) AddChat(chatID int64) error {
 
 	_, err := db.chatDB.UpdateOne(ctx, bson.M{"_id": chatID}, bson.M{"$setOnInsert": bson.M{}}, options.UpdateOne().SetUpsert(true))
 	if err == nil {
+		if db.chatCache != nil {
+			db.chatCache.Set(toKey(chatID), &Chats{ID: chatID})
+		}
 		slog.Info("[DB] A new chat has been added", "id", chatID)
 	}
 	return err
+}
+
+// DeleteChat removes a group chat from both the database and cache.
+func (db *Database) DeleteChat(chatID int64) error {
+	if db == nil {
+		return nil
+	}
+	if db.chatDB != nil {
+		ctx, cancel := db.ctx()
+		defer cancel()
+		if _, err := db.chatDB.DeleteOne(ctx, bson.M{"_id": chatID}); err != nil {
+			return err
+		}
+	}
+	if db.chatCache != nil {
+		db.chatCache.Delete(toKey(chatID))
+	}
+	return nil
 }
 
 func (db *Database) GetChatEnabled(chatID int64) bool {
@@ -183,7 +211,76 @@ func (db *Database) SetCmdDelete(chatID int64, cmdDelete bool) error {
 	return err
 }
 
+func parseNumericID(v any) int64 {
+	switch val := v.(type) {
+	case int64:
+		return val
+	case int32:
+		return int64(val)
+	case int:
+		return int64(val)
+	case float64:
+		if val == float64(int64(val)) {
+			return int64(val)
+		}
+	case string:
+		if id, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil {
+			return id
+		}
+	}
+	return 0
+}
+
+func extractEntityID(primary any, legacy int64) int64 {
+	if id := parseNumericID(primary); id != 0 {
+		return id
+	}
+	return legacy
+}
+
+func filterUniqueIDs(ids []int64, keep func(int64) bool, exclude ...int64) []int64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	excluded := make(map[int64]struct{}, len(exclude))
+	for _, id := range exclude {
+		if id != 0 {
+			excluded[id] = struct{}{}
+		}
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || !keep(id) {
+			continue
+		}
+		if _, skip := excluded[id]; skip {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// FilterUniqueGroupIDs returns sorted, deduplicated negative Telegram group/supergroup IDs.
+func FilterUniqueGroupIDs(ids []int64, exclude ...int64) []int64 {
+	return filterUniqueIDs(ids, func(id int64) bool { return id < 0 }, exclude...)
+}
+
+// FilterUniqueUserIDs returns sorted, deduplicated positive Telegram user IDs.
+func FilterUniqueUserIDs(ids []int64, exclude ...int64) []int64 {
+	return filterUniqueIDs(ids, func(id int64) bool { return id > 0 }, exclude...)
+}
+
 func (db *Database) GetAllChats() ([]int64, error) {
+	if db == nil || db.chatDB == nil {
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -195,17 +292,51 @@ func (db *Database) GetAllChats() ([]int64, error) {
 		_ = cursor.Close(ctx)
 	}(cursor, ctx)
 
+	seen := make(map[int64]struct{})
 	var chats []int64
 	for cursor.Next(ctx) {
-		var doc Chats
-		if err := cursor.Decode(&doc); err != nil {
-			return nil, err
+		var raw struct {
+			RawID              any    `bson:"_id"`
+			LegacyChatID       int64  `bson:"chat_id"`
+			AdminPlay          bool   `bson:"admin_play"`
+			AdminMode          string `bson:"admin_mode"`
+			CmdDelete          bool   `bson:"cmd_delete"`
+			AutoDelete         bool   `bson:"auto_delete"`
+			AutoDeleteMinutes  int    `bson:"auto_delete_minutes"`
+			ChatEnabled        bool   `bson:"chat_enabled"`
+			ChatCooldown       int    `bson:"chat_cooldown"`
+			WebAppChatInstance string `bson:"webapp_chat_instance,omitempty"`
 		}
-		chats = append(chats, doc.ID)
-		db.chatCache.Set(toKey(doc.ID), &doc)
+		if err := cursor.Decode(&raw); err != nil {
+			continue
+		}
+		chatID := extractEntityID(raw.RawID, raw.LegacyChatID)
+		if chatID >= 0 {
+			continue
+		}
+		if _, dup := seen[chatID]; dup {
+			continue
+		}
+		seen[chatID] = struct{}{}
+		chats = append(chats, chatID)
+		if db.chatCache != nil {
+			doc := Chats{
+				ID:                 chatID,
+				AdminPlay:          raw.AdminPlay,
+				AdminMode:          raw.AdminMode,
+				CmdDelete:          raw.CmdDelete,
+				AutoDelete:         raw.AutoDelete,
+				AutoDeleteMinutes:  raw.AutoDeleteMinutes,
+				ChatEnabled:        raw.ChatEnabled,
+				ChatCooldown:       raw.ChatCooldown,
+				WebAppChatInstance: raw.WebAppChatInstance,
+			}
+			db.chatCache.Set(toKey(chatID), &doc)
+		}
 	}
 	if err := cursor.Err(); err != nil {
 		return nil, err
 	}
+	slices.Sort(chats)
 	return chats, nil
 }

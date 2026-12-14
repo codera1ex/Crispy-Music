@@ -27,6 +27,10 @@ func prepareShareHandler(bot *td.Client, w http.ResponseWriter, r *http.Request)
 		http.Error(w, "valid Telegram authentication required", http.StatusUnauthorized)
 		return
 	}
+	if allowed, channelTitle, joinURL := checkForceSub(bot, initData.User.ID); !allowed {
+		writeForceSubHTTPError(w, channelTitle, joinURL)
+		return
+	}
 	var track struct {
 		Title  string `json:"title"`
 		Artist string `json:"artist"`

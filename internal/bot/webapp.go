@@ -113,6 +113,9 @@ func buildWebAppCaption(c *td.Client, m *td.Message) string {
 }
 
 func webAppCommandHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 	chatID := m.ChatId
 	_, botUsername := botIdentity(c)
@@ -185,6 +188,9 @@ func groupWelcomeKeyboard(botUsername string, chatID int64) *td.ReplyMarkupInlin
 }
 
 func webAppVerifyCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
+	if !ensureForceSubCB(c, cb) {
+		return nil
+	}
 	data := cb.DataString()
 	if cb.ChatId >= 0 || cb.ChatInstance == 0 {
 		return cb.Answer(c, "Open the player from the Telegram group you want to use.", &td.CallbackAnswerOpts{ShowAlert: true})
