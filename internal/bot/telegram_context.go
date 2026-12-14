@@ -65,8 +65,12 @@ func recordTelegramChatContext(c *td.Client, cb *td.UpdateNewCallbackQuery) erro
 	return td.ContinueGroups
 }
 
-func recordIncomingMessageActivity(c *td.Client, m *td.Message) error {
-	if m == nil || m.IsOutgoing {
+func recordIncomingMessageActivity(c *td.Client, update *td.UpdateNewMessage) error {
+	if update == nil || update.Message == nil {
+		return td.ContinueGroups
+	}
+	m := update.Message
+	if m.IsOutgoing {
 		return td.ContinueGroups
 	}
 	var botID int64
