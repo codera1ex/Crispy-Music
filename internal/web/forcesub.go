@@ -39,7 +39,7 @@ func checkForceSub(bot *td.Client, userID int64) (allowed bool, channelTitle, jo
 	if userID <= 0 || slices.Contains(config.DEVS, userID) {
 		return true, "", ""
 	}
-	if store.Instance != nil && !store.Instance.GetForceSubSettings().Enabled {
+	if !store.Instance.GetForceSubSettings().Enabled {
 		return true, "", ""
 	}
 	forceSubCheckerMu.RLock()

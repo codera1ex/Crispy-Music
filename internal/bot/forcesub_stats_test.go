@@ -36,12 +36,21 @@ func TestForceSubMemberStatus(t *testing.T) {
 
 func TestForceSubDefaultsAndDevBypass(t *testing.T) {
 	prevStore := store.Instance
-	store.Instance = nil
+	testDB := (*store.Database)(nil)
+	store.Instance = testDB
 	t.Cleanup(func() { store.Instance = prevStore })
 
 	prevDevs := config.DEVS
+	prevOwner := config.OwnerId
+	prevLogger := config.LoggerId
 	config.DEVS = []int64{424242}
-	t.Cleanup(func() { config.DEVS = prevDevs })
+	config.OwnerId = 424242
+	config.LoggerId = 0
+	t.Cleanup(func() {
+		config.DEVS = prevDevs
+		config.OwnerId = prevOwner
+		config.LoggerId = prevLogger
+	})
 
 	if err := store.Instance.SetForceSubSettings(store.ForceSubSettings{Enabled: false}); err != nil {
 		t.Fatalf("reset force-sub failed: %v", err)

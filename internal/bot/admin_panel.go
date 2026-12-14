@@ -93,8 +93,12 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 	users, chats := queryAdminEntityCounts(c)
 	activeRooms := len(room.ChatCache.GetActiveChats())
 	uptime := getFormattedDuration(time.Since(startTime))
-	loggerOn := store.Instance.GetLoggerStatus()
-	fsubCfg := store.Instance.GetForceSubSettings()
+	loggerOn := false
+	fsubCfg := store.ForceSubSettings{Enabled: false}
+	if store.Instance != nil {
+		loggerOn = store.Instance.GetLoggerStatus()
+		fsubCfg = store.Instance.GetForceSubSettings()
+	}
 
 	loggerText := "ᴏꜰꜰ"
 	loggerBtn := "ʟᴏɢɢᴇʀ : ᴏꜰꜰ"

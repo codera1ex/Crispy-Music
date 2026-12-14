@@ -102,7 +102,7 @@ func TestSearchRejectsOversizedUnicodeQuery(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/search?q="+url.QueryEscape(strings.Repeat("界", 201)), nil)
 	r.Header.Set("X-Telegram-Init-Data", partnerInitData(42, "42"))
 	response := httptest.NewRecorder()
-	searchHandler(response, r)
+	searchHandler(nil, response, r)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("query status=%d, body=%s", response.Code, response.Body.String())
 	}
