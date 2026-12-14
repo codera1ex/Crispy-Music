@@ -1,20 +1,23 @@
 package store
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/room"
 )
 
 func newTestDB() *Database {
 	return &Database{
-		chatCache:    room.NewCache[*Chats](20 * time.Minute),
-		userCache:    room.NewCache[*Users](20 * time.Minute),
-		authCache:    room.NewCache[[]int64](20 * time.Minute),
-		langCache:    room.NewCache[string](20 * time.Minute),
-		loggerCache:  room.NewCache[bool](20 * time.Minute),
-		blChatsCache: room.NewCache[[]int64](20 * time.Minute),
-		blUsersCache: room.NewCache[[]int64](20 * time.Minute),
+		chatCache:     room.NewCache[*Chats](20 * time.Minute),
+		userCache:     room.NewCache[*Users](20 * time.Minute),
+		authCache:     room.NewCache[[]int64](20 * time.Minute),
+		langCache:     room.NewCache[string](20 * time.Minute),
+		loggerCache:   room.NewCache[bool](20 * time.Minute),
+		forceSubCache: room.NewCache[*ForceSubSettings](20 * time.Minute),
+		blChatsCache:  room.NewCache[[]int64](20 * time.Minute),
+		blUsersCache:  room.NewCache[[]int64](20 * time.Minute),
 	}
 }
 
@@ -117,5 +120,72 @@ func TestPlaylistUtils(t *testing.T) {
 	id2 := generateUniquePlaylistID()
 	if id1 == "" || id2 == "" || id1 == id2 {
 		t.Fatalf("generateUniquePlaylistID generated invalid or duplicate IDs: %s, %s", id1, id2)
+	}
+}
+
+func TestForceSubStoreDefaultsAndNormalization(t *testing.T) {
+	db := newTestDB()
+	def := db.GetForceSubSettings()
+	if def.Enabled {
+		t.Fatalf("expected ForceSubSettings.Enabled to default to false, got true")
+	}
+
+	if err := db.SetForceSubSettings(ForceSubSettings{
+		Enabled:      true,
+		Channel:      "@pplitsme",
+		ChannelID:    -1001234567890,
+		ChannelTitle: "Melody Updates",
+		InviteLink:   "https://t.me/pplitsme",
+	}); err != nil {
+		t.Fatalf("SetForceSubSettings failed: %v", err)
+	}
+
+	got := db.GetForceSubSettings()
+	if !got.Enabled || got.Channel != "@pplitsme" || got.ChannelID != -1001234567890 {
+		t.Fatalf("unexpected ForceSubSettings: %+v", got)
+	}
+
+	cases := []struct {
+		raw       string
+		wantCanon string
+		wantID    int64
+		wantErr   bool
+	}{
+		{raw: "@pplitsme", wantCanon: "@pplitsme"},
+		{raw: "https://t.me/pplitsme", wantCanon: "@pplitsme"},
+		{raw: "-1009876543210", wantCanon: "-1009876543210", wantID: -1009876543210},
+		{raw: "https://t.me/+abcdef", wantErr: true},
+		{raw: "123456", wantErr: true},
+		{raw: "", wantErr: true},
+	}
+	for _, tc := range cases {
+		canon, _, id, _, err := NormalizeForceSubTarget(tc.raw)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("NormalizeForceSubTarget(%q) err=%v wantErr=%v", tc.raw, err, tc.wantErr)
+		}
+		if !tc.wantErr && (canon != tc.wantCanon || id != tc.wantID) {
+			t.Fatalf("NormalizeForceSubTarget(%q) = (%q, %d), want (%q, %d)", tc.raw, canon, id, tc.wantCanon, tc.wantID)
+		}
+	}
+}
+
+func TestEntityCountDeduplicationAndDeleteChat(t *testing.T) {
+	groups := FilterUniqueGroupIDs([]int64{-1002, 0, 50, -1001, -1002, -999}, -999)
+	if !slices.Equal(groups, []int64{-1002, -1001}) {
+		t.Fatalf("unexpected filtered groups: %v", groups)
+	}
+
+	users := FilterUniqueUserIDs([]int64{0, -1001, 42, 7, 42, 999}, 999)
+	if !slices.Equal(users, []int64{7, 42}) {
+		t.Fatalf("unexpected filtered users: %v", users)
+	}
+
+	db := newTestDB()
+	db.chatCache.Set(toKey(-100123), &Chats{ID: -100123})
+	if err := db.DeleteChat(-100123); err != nil {
+		t.Fatalf("DeleteChat failed: %v", err)
+	}
+	if _, ok := db.chatCache.Get(toKey(-100123)); ok {
+		t.Fatalf("expected DeleteChat to evict chat from cache")
 	}
 }

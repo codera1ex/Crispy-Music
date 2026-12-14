@@ -35,6 +35,7 @@ type Database struct {
 	authCache    *room.Cache[[]int64]
 	langCache    *room.Cache[string]
 	loggerCache  *room.Cache[bool]
+	forceSubCache *room.Cache[*ForceSubSettings]
 	blChatsCache *room.Cache[[]int64]
 	blUsersCache *room.Cache[[]int64]
 }
@@ -80,8 +81,9 @@ func InitDatabase() error {
 		userCache:    room.NewCache[*Users](20 * time.Minute),
 		authCache:    room.NewCache[[]int64](20 * time.Minute),
 		langCache:    room.NewCache[string](20 * time.Minute),
-		loggerCache:  room.NewCache[bool](20 * time.Minute),
-		blChatsCache: room.NewCache[[]int64](20 * time.Minute),
+		loggerCache:   room.NewCache[bool](20 * time.Minute),
+		forceSubCache: room.NewCache[*ForceSubSettings](20 * time.Minute),
+		blChatsCache:  room.NewCache[[]int64](20 * time.Minute),
 		blUsersCache: room.NewCache[[]int64](20 * time.Minute),
 	}
 

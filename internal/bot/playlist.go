@@ -217,6 +217,9 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 	if cb == nil {
 		return nil
 	}
+	if !ensureForceSubCB(c, cb) {
+		return nil
+	}
 
 	data := cb.DataString()
 	parts := strings.Split(data, ":")
@@ -282,6 +285,9 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 }
 
 func createPlaylistHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	userID := m.SenderID()
@@ -348,6 +354,9 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 }
 
 func deletePlaylistHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	userID := m.SenderID()
@@ -407,6 +416,9 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 }
 
 func addToPlaylistHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	userID := m.SenderID()
@@ -509,6 +521,9 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 }
 
 func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	userID := m.SenderID()
@@ -611,6 +626,9 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 }
 
 func playlistInfoHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	args := strings.TrimSpace(Args(m))
@@ -640,6 +658,9 @@ func playlistInfoHandler(c *td.Client, m *td.Message) error {
 }
 
 func myPlaylistsHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 
 	text, markup, err := buildMyPlaylistsView(c, m.SenderID(), m.ChatId)

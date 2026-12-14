@@ -321,8 +321,14 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	chats, _ := store.Instance.GetAllChats()
-	users, _ := store.Instance.GetAllUsers()
+	var botID int64
+	if c != nil && c.Me() != nil {
+		botID = c.Me().Id
+	}
+	rawChats, _ := store.Instance.GetAllChats()
+	rawUsers, _ := store.Instance.GetAllUsers()
+	chats := store.FilterUniqueGroupIDs(rawChats, botID)
+	users := store.FilterUniqueUserIDs(rawUsers, botID)
 
 	groupSet := make(map[int64]bool, len(chats))
 	for _, id := range chats {

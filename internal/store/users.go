@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -23,9 +24,14 @@ type Users struct {
 
 // AddUser adds a new user to the database if they do not already exist.
 func (db *Database) AddUser(userID int64) error {
-	key := toKey(userID)
-	if _, ok := db.userCache.Get(key); ok {
+	if db == nil || db.userDB == nil || userID <= 0 {
 		return nil
+	}
+	key := toKey(userID)
+	if db.userCache != nil {
+		if _, ok := db.userCache.Get(key); ok {
+			return nil
+		}
 	}
 
 	ctx, cancel := db.ctx()
@@ -40,7 +46,9 @@ func (db *Database) AddUser(userID int64) error {
 		return err
 	}
 
-	db.userCache.Set(key, &Users{ID: userID})
+	if db.userCache != nil {
+		db.userCache.Set(key, &Users{ID: userID})
+	}
 	return nil
 }
 
@@ -80,8 +88,11 @@ func (db *Database) IsUserExist(userID int64) (bool, error) {
 	return true, nil
 }
 
-// GetAllUsers retrieves a list of all user IDs from the database.
+// GetAllUsers retrieves a deduplicated list of all valid positive user IDs from the database.
 func (db *Database) GetAllUsers() ([]int64, error) {
+	if db == nil || db.userDB == nil {
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -93,17 +104,32 @@ func (db *Database) GetAllUsers() ([]int64, error) {
 		_ = cursor.Close(ctx)
 	}(cursor, ctx)
 
+	seen := make(map[int64]struct{})
 	var users []int64
 	for cursor.Next(ctx) {
-		var doc Users
-		if err := cursor.Decode(&doc); err != nil {
-			return nil, err
+		var raw struct {
+			RawID        any   `bson:"_id"`
+			LegacyUserID int64 `bson:"user_id"`
 		}
-		users = append(users, doc.ID)
-		db.userCache.Set(toKey(doc.ID), &doc)
+		if err := cursor.Decode(&raw); err != nil {
+			continue
+		}
+		userID := extractEntityID(raw.RawID, raw.LegacyUserID)
+		if userID <= 0 {
+			continue
+		}
+		if _, dup := seen[userID]; dup {
+			continue
+		}
+		seen[userID] = struct{}{}
+		users = append(users, userID)
+		if db.userCache != nil {
+			db.userCache.Set(toKey(userID), &Users{ID: userID})
+		}
 	}
 	if err := cursor.Err(); err != nil {
 		return nil, err
 	}
+	slices.Sort(users)
 	return users, nil
 }

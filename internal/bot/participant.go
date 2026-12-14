@@ -42,10 +42,12 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 		return gotdbot.EndGroups
 	}
 
-	go storeChatToDB(chatID)
-
 	oldStatus := update.OldChatMember.Status
 	newStatus := update.NewChatMember.Status
+
+	if !isStatus[*gotdbot.ChatMemberStatusLeft](newStatus) && !isStatus[*gotdbot.ChatMemberStatusBanned](newStatus) {
+		go storeChatToDB(chatID)
+	}
 
 	if isAdmin(oldStatus) || isAdmin(newStatus) {
 		room.UpdateAdminCache(chatID, update.NewChatMember)
@@ -163,6 +165,9 @@ func onLeave(client *gotdbot.Client, chatID, userID int64) error {
 
 	if userID == client.Me().Id {
 		web.StopPlayback(client, chatID)
+		if store.Instance != nil {
+			_ = store.Instance.DeleteChat(chatID)
+		}
 	}
 
 	return nil
@@ -173,6 +178,9 @@ func onBan(client *gotdbot.Client, chatID, userID int64) error {
 
 	if userID == client.Me().Id {
 		web.StopPlayback(client, chatID)
+		if store.Instance != nil {
+			_ = store.Instance.DeleteChat(chatID)
+		}
 	}
 
 	return nil
@@ -206,6 +214,9 @@ func getSupergroup(client *gotdbot.Client, chatID int64) (*gotdbot.Supergroup, e
 	if err != nil {
 		if strings.Contains(err.Error(), "Invalid supergroup identifier") {
 			_ = client.LeaveChat(chatID)
+			if store.Instance != nil {
+				_ = store.Instance.DeleteChat(chatID)
+			}
 			return nil, nil
 		}
 
@@ -215,6 +226,9 @@ func getSupergroup(client *gotdbot.Client, chatID int64) (*gotdbot.Supergroup, e
 
 	if chat.IsDirectMessagesGroup {
 		_ = client.LeaveChat(chatID)
+		if store.Instance != nil {
+			_ = store.Instance.DeleteChat(chatID)
+		}
 		return nil, nil
 	}
 
@@ -281,6 +295,9 @@ func sendCookieExpiryAlert(c *gotdbot.Client, cookieFile, reason string) {
 
 // storeChatToDB persists the chat ID in the database
 func storeChatToDB(chatID int64) {
+	if store.Instance == nil {
+		return
+	}
 	slog.Debug("Storing chat reference", "chat_id", chatID)
 	switch {
 	case chatID > 0:

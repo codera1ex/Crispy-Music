@@ -36,8 +36,38 @@ export function createPlayback(audio) {
     }
 
     const savedVolume = Number(preferences.get('volume', 1));
+    let userMuted = Boolean(preferences.get('music-muted', false));
+    state.musicMuted = userMuted;
     audio.volume = Number.isFinite(savedVolume) ? Math.min(1, Math.max(0, savedVolume)) : 1;
-    audio.muted = preferences.get('music-muted', false);
+    audio.muted = userMuted;
+
+    function isMuted() {
+        return userMuted || audio.muted;
+    }
+
+    function applyMuteState(muted, {persist = true, resumeIfPlaying = true} = {}) {
+        userMuted = Boolean(muted);
+        state.musicMuted = userMuted;
+        audio.muted = userMuted;
+        if (persist) preferences.set('music-muted', userMuted);
+        if (userMuted) {
+            if (bufferingTimer) {
+                clearTimeout(bufferingTimer);
+                bufferingTimer = null;
+            }
+            if (!audio.paused) audio.pause();
+            if (state.room?.track && state.room.playback?.status === 'playing') status('Muted');
+            emit('volume');
+            return;
+        }
+        if (audio.volume === 0) {
+            audio.volume = .7;
+            if (persist) preferences.set('volume', audio.volume);
+        }
+        if (state.audioStatus === 'Muted') status('');
+        emit('volume');
+        if (resumeIfPlaying && state.joinedListening) synchronize();
+    }
 
     function status(value) {
         if (state.audioStatus !== value) {
@@ -73,12 +103,12 @@ export function createPlayback(audio) {
     }
 
     function readyToPlay() {
-        return state.connection === 'connected' && state.permissions.userId && state.joinedListening && state.room?.playback.status === 'playing' && state.room?.track?.ready !== false && source && mediaAvailable && !disposed;
+        return !isMuted() && state.connection === 'connected' && state.permissions.userId && state.joinedListening && state.room?.playback.status === 'playing' && state.room?.track?.ready !== false && source && mediaAvailable && !disposed;
     }
 
     function play() {
         if (playPending) return playPending;
-        if (!readyToPlay() || !audio.paused) return Promise.resolve();
+        if (isMuted() || !readyToPlay() || !audio.paused) return Promise.resolve();
         const currentGeneration = generation;
         // A join must wait for the attempt started by synchronize before revealing the room.
         const attempt = (async () => {
@@ -124,10 +154,12 @@ export function createPlayback(audio) {
         audio.pause();
         audio.removeAttribute('src');
         audio.load();
-        status(state.joinedListening ? 'Loading music…' : '');
+        audio.muted = userMuted;
+        status(state.joinedListening ? (userMuted ? 'Muted' : 'Loading music…') : '');
         if (!url) {
             audio.removeAttribute('src');
             audio.load();
+            audio.muted = userMuted;
             status('');
             return;
         }
@@ -162,6 +194,7 @@ export function createPlayback(audio) {
             mediaAvailable = true;
             audio.src = url;
             audio.load();
+            audio.muted = userMuted;
         }
     }
 
@@ -197,6 +230,18 @@ export function createPlayback(audio) {
             status('');
             return;
         }
+        audio.muted = userMuted;
+        if (isMuted()) {
+            if (bufferingTimer) {
+                clearTimeout(bufferingTimer);
+                bufferingTimer = null;
+            }
+            if (!audio.paused) audio.pause();
+            if (state.room.playback?.status === 'playing') status('Muted');
+            else status('Paused');
+            emit('progress', pendingSeek ?? playbackPosition());
+            return;
+        }
         const roomPlaying = state.room.playback?.status === 'playing';
         const transportAlive = state.connection === 'connected' || state.connection === 'reconnecting' || state.connection === 'connecting';
         const canKeepPlaying = roomPlaying && transportAlive && state.permissions.userId && track.ready !== false && source && mediaAvailable;
@@ -214,13 +259,16 @@ export function createPlayback(audio) {
         emit('progress', pendingSeek ?? playbackPosition());
     }
 
-    async function join() {
+    async function join({unmute = false} = {}) {
         if (disposed || state.stopped || state.connection !== 'connected' || !state.permissions.userId) return;
         state.joinedListening = true;
         state.audioBlocked = false;
+        if (unmute && isMuted()) {
+            applyMuteState(false, {persist: true, resumeIfPlaying: false});
+        }
         if (state.room?.track) {
             synchronize();
-            await play();
+            if (!isMuted()) await play();
         }
         emit('listening');
     }
@@ -325,7 +373,10 @@ export function createPlayback(audio) {
 
     if ('mediaSession' in navigator) {
         const setAction = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch {} };
-        setAction('play', () => { if (canControl() && state.room?.playback?.status !== 'playing') send('resume'); else audio.play().catch(() => {}); });
+        setAction('play', () => {
+            if (isMuted()) applyMuteState(false, {persist: true, resumeIfPlaying: false});
+            if (canControl() && state.room?.playback?.status !== 'playing') send('resume'); else if (readyToPlay()) play();
+        });
         setAction('pause', () => { if (canControl() && state.room?.playback?.status === 'playing') send('pause'); else audio.pause(); });
         setAction('nexttrack', () => { if (canControl()) send('skip'); });
         audio.addEventListener('play', syncMediaSession);
@@ -362,8 +413,10 @@ export function createPlayback(audio) {
         },
         toggle() {
             if (!canControl() || !state.room?.track) return;
-            if (!state.joinedListening) join();
-            send(state.room.playback.status === 'playing' ? 'pause' : 'resume');
+            const resuming = state.room.playback.status !== 'playing';
+            if (resuming && isMuted()) applyMuteState(false, {persist: true, resumeIfPlaying: false});
+            if (!state.joinedListening) join({unmute: resuming});
+            send(resuming ? 'resume' : 'pause');
         },
         seek(seconds) {
             if (!canControl() || !state.room?.track || !Number.isFinite(seconds) || seconds < 0 || (state.room.track.duration > 0 && seconds > state.room.track.duration)) return;
@@ -380,18 +433,20 @@ export function createPlayback(audio) {
             if (!Number.isFinite(value)) return;
             value = Math.max(0, Math.min(1, value));
             audio.volume = value;
-            audio.muted = value === 0;
             preferences.set('volume', audio.volume);
-            preferences.set('music-muted', audio.muted);
+            applyMuteState(value === 0, {persist: true, resumeIfPlaying: value > 0});
         },
         mute() {
-            audio.muted = !audio.muted;
-            if (!audio.muted && audio.volume === 0) audio.volume = .7;
-            preferences.set('volume', audio.volume);
-            preferences.set('music-muted', audio.muted);
+            applyMuteState(!userMuted, {persist: true, resumeIfPlaying: true});
+        },
+        setMuted(muted, {resumeIfPlaying = true} = {}) {
+            applyMuteState(muted, {persist: true, resumeIfPlaying});
+        },
+        syncMutedPreference(muted) {
+            applyMuteState(muted, {persist: false, resumeIfPlaying: false});
         },
         getVolume() {
-            return {volume: audio.volume, muted: audio.muted};
+            return {volume: audio.volume, muted: isMuted()};
         }
     };
 }

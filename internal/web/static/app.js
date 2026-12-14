@@ -1182,7 +1182,7 @@ function requestTrack(track, force) {
         notify('This track exceeds the playback duration limit.', 'warning');
         return;
     }
-    playback.join();
+    playback.join({unmute: force});
     send(force ? 'play' : 'enqueue', {track, force});
 }
 
@@ -1190,13 +1190,13 @@ function playMusicCollection(index = 0) {
     if (!canControl()) return;
     const tracks = musicCollectionTracks.slice(index, index + 100);
     if (!tracks.length) return;
-    playback.join();
+    playback.join({unmute: true});
     send('play_collection', {tracks});
 }
 
 function playMusicArtist() {
     if (!canControl() || !artistSongs.length) return;
-    playback.join();
+    playback.join({unmute: true});
     send('play_collection', {tracks: artistSongs.slice(0, 100)});
 }
 
@@ -1878,7 +1878,7 @@ function renderVoiceLocal() {
 }
 
 const pendingActions = new Map();
-const localActions = new Set(['select-playlist', 'workspace-back', 'toggle-passcode', 'expand-player', 'collapse-player', 'open-lyrics', 'open-listeners', 'close-listeners', 'open-chat', 'close-chat', 'open-voice', 'voice-settings', 'clear-search', 'sleep-focus', 'max-volume', 'cancel-dialog', 'open-settings', 'create-playlist', 'rename-playlist', 'save-track', 'save-current', 'share-track', 'share-current', 'repeat-track', 'shuffle-queue', 'clear-queue', 'stop-room', 'clear-history', 'remove-history', 'find-music', 'write-access', 'toggle-autoplay', 'track-menu', 'player-menu', 'open-music-collection', 'open-music-artist', 'retry-music-discovery', 'scroll-shelf']);
+const localActions = new Set(['select-playlist', 'workspace-back', 'toggle-passcode', 'expand-player', 'collapse-player', 'open-lyrics', 'open-listeners', 'close-listeners', 'open-chat', 'close-chat', 'open-voice', 'voice-settings', 'clear-search', 'sleep-focus', 'mute-music', 'max-volume', 'cancel-dialog', 'open-settings', 'create-playlist', 'rename-playlist', 'save-track', 'save-current', 'share-track', 'share-current', 'repeat-track', 'shuffle-queue', 'clear-queue', 'stop-room', 'clear-history', 'remove-history', 'find-music', 'write-access', 'toggle-autoplay', 'track-menu', 'player-menu', 'open-music-collection', 'open-music-artist', 'retry-music-discovery', 'scroll-shelf']);
 let sharing = false;
 
 async function shareTrack(track) {
@@ -2026,7 +2026,7 @@ const actions = {
     'close-chat': closeChat,
     'open-voice': openVoice,
     'close-voice': closeVoice,
-    'join-listening': () => playback.join(),
+    'join-listening': () => playback.join({unmute: true}),
     'play-pause': triggerPlayPause,
     'retry-audio': () => playback.retry(),
     'restart-track': () => playback.seek(0),
@@ -2114,7 +2114,7 @@ const actions = {
     },
     'play-playlist': () => {
         if (selectedPlaylist() && canControl()) {
-            playback.join();
+            playback.join({unmute: true});
             send('play_playlist', {playlistId: state.selectedPlaylist});
         }
     },
@@ -2351,6 +2351,28 @@ function hideToast() {
     }, 180);
 }
 
+let forceSubPromptOpen = false;
+on('force-sub-required', async data => {
+    const msg = data?.message || 'Join our channel first to unlock room playback, chat, voice, and playlists.';
+    if (!data?.joinUrl || forceSubPromptOpen) {
+        if (!forceSubPromptOpen) notify(msg, 'warning');
+        return;
+    }
+    forceSubPromptOpen = true;
+    try {
+        const title = data.channelTitle ? `Join ${data.channelTitle}` : 'Channel membership required';
+        if (await dialog({title, description: msg, action: 'Join channel'})) {
+            if (platform.isTelegramWebApp && typeof telegram?.openTelegramLink === 'function' && /^https:\/\/t\.me\//i.test(data.joinUrl)) {
+                telegram.openTelegramLink(data.joinUrl);
+            } else {
+                window.open(data.joinUrl, '_blank', 'noopener,noreferrer');
+            }
+        }
+    } finally {
+        forceSubPromptOpen = false;
+    }
+});
+
 on('notice', notice => {
     const {message, type = ''} = typeof notice === 'string' ? {message: notice} : notice;
     if (!message) return;
@@ -2572,7 +2594,7 @@ preferencesReady.then(() => {
     if (currentVolume.volume === initialVolume.volume && currentVolume.muted === initialVolume.muted) {
         const volume = Number(preferences.get('volume', 1));
         dom['music-audio'].volume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
-        dom['music-audio'].muted = preferences.get('music-muted', false);
+        playback.syncMutedPreference(preferences.get('music-muted', false));
         renderVolume();
     }
 });

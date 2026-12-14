@@ -654,6 +654,13 @@ func startCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 func startHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 	go storeChatToDB(chatID)
+	if m.SenderID() > 0 && m.SenderID() != chatID {
+		go storeChatToDB(m.SenderID())
+	}
+
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 
 	botName, botUsername := botIdentity(c)
 	banner := nextStartBanner()

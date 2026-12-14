@@ -203,7 +203,7 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	http.HandleFunc("/privacy", ServePrivacyHTML)
 	http.HandleFunc("/stream", streamHandler)
 	http.HandleFunc("/room", ServeWebAppHTML)
-	http.HandleFunc("/api/search", searchHandler)
+	http.HandleFunc("/api/search", func(w http.ResponseWriter, r *http.Request) { searchHandler(bot, w, r) })
 	http.HandleFunc("/api/music-discovery", musicDiscoveryHandler)
 	http.HandleFunc("/api/music-collection", musicCollectionHandler)
 	http.HandleFunc("/api/music-artist", musicArtistHandler)
@@ -214,7 +214,7 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	go http.ListenAndServe("0.0.0.0:"+config.Port, nil)
 }
 
-func searchHandler(w http.ResponseWriter, r *http.Request) {
+func searchHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 	initDataRaw := r.URL.Query().Get("init_data")
 	if initDataRaw == "" {
 		initDataRaw = r.Header.Get("X-Telegram-Init-Data")
@@ -223,6 +223,11 @@ func searchHandler(w http.ResponseWriter, r *http.Request) {
 	initData, valid := verifyTelegramInitData(initDataRaw, config.Token)
 	if !valid || initData == nil || initData.User == nil || initData.User.ID <= 0 {
 		http.Error(w, "unauthorized: valid Telegram authentication required", http.StatusUnauthorized)
+		return
+	}
+
+	if allowed, channelTitle, joinURL := checkForceSub(bot, initData.User.ID); !allowed {
+		writeForceSubHTTPError(w, channelTitle, joinURL)
 		return
 	}
 

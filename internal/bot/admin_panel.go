@@ -38,6 +38,7 @@ var adminCommandDocs = []helpCommandItem{
 	{Usage: "/stats", Desc: "Inspect live Go memory, CPU, goroutines, and database counts."},
 	{Usage: "/av", Desc: "List active voice rooms, playing tracks, and queue lengths."},
 	{Usage: "/logger [on|off]", Desc: "Toggle playback event logging to the configured log chat."},
+	{Usage: "/fsub [@channel | on | off]", Desc: "Configure or toggle lightweight Force-Sub channel gate."},
 	{Usage: "/broadcast [-users|-groups] [-fwd] [-pin]", Desc: "Deliver messages with confirmation preview and live progress."},
 	{Usage: "/addsudo [reply | id | @user]", Desc: "Grant persistent sudo privileges (Owner only)."},
 	{Usage: "/rmsudo [reply | id | @user]", Desc: "Revoke persistent sudo privileges (Owner only)."},
@@ -64,13 +65,36 @@ func editAdminCard(c *td.Client, chatID, messageID int64, textHTML string, marku
 	return textErr
 }
 
+func queryAdminEntityCounts(c *td.Client) (users []int64, chats []int64) {
+	if store.Instance == nil {
+		return nil, nil
+	}
+	var botID int64
+	if c != nil && c.Me() != nil {
+		botID = c.Me().Id
+	}
+	rawChats, err := store.Instance.GetAllChats()
+	if err != nil {
+		slog.Warn("[AdminStats] Failed to fetch groups", "error", err)
+	} else {
+		chats = store.FilterUniqueGroupIDs(rawChats, botID)
+	}
+	rawUsers, err := store.Instance.GetAllUsers()
+	if err != nil {
+		slog.Warn("[AdminStats] Failed to fetch users", "error", err)
+	} else {
+		users = store.FilterUniqueUserIDs(rawUsers, botID)
+	}
+	return users, chats
+}
+
 func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 	botName, _ := botIdentity(c)
-	chats, _ := store.Instance.GetAllChats()
-	users, _ := store.Instance.GetAllUsers()
+	users, chats := queryAdminEntityCounts(c)
 	activeRooms := len(room.ChatCache.GetActiveChats())
 	uptime := getFormattedDuration(time.Since(startTime))
 	loggerOn := store.Instance.GetLoggerStatus()
+	fsubCfg := store.Instance.GetForceSubSettings()
 
 	loggerText := "ᴏꜰꜰ"
 	loggerBtn := "ʟᴏɢɢᴇʀ : ᴏꜰꜰ"
@@ -81,6 +105,21 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 		loggerBtn = "ʟᴏɢɢᴇʀ : ᴏɴ"
 	}
 
+	fsubText := "ᴏꜰꜰ"
+	fsubBtn := "ꜰᴏʀᴄᴇ-sᴜʙ : ᴏꜰꜰ"
+	if fsubCfg.Enabled {
+		fsubBtn = "ꜰᴏʀᴄᴇ-sᴜʙ : ᴏɴ"
+		target := strings.TrimSpace(fsubCfg.Channel)
+		if target == "" {
+			target = defaultForceSubTarget()
+		}
+		if target != "" {
+			fsubText = fmt.Sprintf("ᴏɴ (%s)", html.EscapeString(target))
+		} else {
+			fsubText = "ᴏɴ"
+		}
+	}
+
 	caption := fmt.Sprintf(
 		"👑 <b>%s · ᴀᴅᴍɪɴ ᴄᴇɴᴛᴇʀ</b>\n\n"+
 			"<blockquote>✦ <b>ᴜᴘᴛɪᴍᴇ :-</b> <code>%s</code>\n"+
@@ -88,7 +127,8 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 			"✦ <b>ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs :-</b> <code>%d</code>\n"+
 			"✦ <b>ʀᴇɢɪsᴛᴇʀᴇᴅ ɢʀᴏᴜᴘs :-</b> <code>%d</code>\n"+
 			"✦ <b>ᴏᴡɴᴇʀ &amp; sᴜᴅᴏᴇʀs :-</b> <code>%d</code>\n"+
-			"✦ <b>ʟᴏɢɢᴇʀ sᴛᴀᴛᴇ :-</b> <code>%s</code></blockquote>\n\n"+
+			"✦ <b>ʟᴏɢɢᴇʀ sᴛᴀᴛᴇ :-</b> <code>%s</code>\n"+
+			"✦ <b>ꜰᴏʀᴄᴇ-sᴜʙ :-</b> <code>%s</code></blockquote>\n\n"+
 			"Select a control module below.",
 		botName,
 		uptime,
@@ -97,6 +137,7 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 		len(chats),
 		totalDevCount(),
 		loggerText,
+		fsubText,
 	)
 
 	kb := &td.ReplyMarkupInlineKeyboard{
@@ -127,21 +168,25 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_logger")},
 				},
 				{
-					Text: "ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ",
-					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_maint")},
+					Text: fsubBtn,
+					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_fsub")},
 				},
 			},
 			{
+				{
+					Text: "ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ",
+					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_maint")},
+				},
 				{
 					Text: "ᴄᴍᴅ ɢᴜɪᴅᴇ",
 					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_cmds:p1")},
 				},
+			},
+			{
 				{
 					Text: "ʀᴇꜰʀᴇsʜ",
 					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("admin_home")},
 				},
-			},
-			{
 				{
 					Text: "ᴄʟᴏsᴇ",
 					Type: &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
@@ -155,8 +200,7 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 func buildSystemStatsHTML(c *td.Client) string {
 	botName, _ := botIdentity(c)
 	stats := gatherAppStats()
-	chats, _ := store.Instance.GetAllChats()
-	users, _ := store.Instance.GetAllUsers()
+	users, chats := queryAdminEntityCounts(c)
 	activeChats := room.ChatCache.GetActiveChats()
 
 	queuedTotal := 0
@@ -720,6 +764,52 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			_ = cb.Answer(c, "Logger Disabled", nil)
 		}
 		caption, kb := buildAdminHomeCard(c)
+		_ = editAdminCard(c, cb.ChatId, cb.MessageId, caption, kb)
+
+	case data == "admin_fsub":
+		_ = cb.Answer(c, "Force-Sub Settings", nil)
+		cfg := store.Instance.GetForceSubSettings()
+		caption, kb := buildForceSubAdminCard(c, cfg, "")
+		_ = editAdminCard(c, cb.ChatId, cb.MessageId, caption, kb)
+
+	case data == "admin_fsub_toggle":
+		cfg := store.Instance.GetForceSubSettings()
+		notice := ""
+		if cfg.Enabled {
+			cfg.Enabled = false
+			if err := store.Instance.SetForceSubSettings(cfg); err != nil {
+				_ = cb.Answer(c, "Failed to update Force-Sub.", &td.CallbackAnswerOpts{ShowAlert: true})
+				return nil
+			}
+			_ = cb.Answer(c, "Force-Sub Disabled", nil)
+			notice = "✅ Force-Sub is now <code>ᴏꜰꜰ</code>."
+		} else {
+			target := strings.TrimSpace(cfg.Channel)
+			if target == "" {
+				target = defaultForceSubTarget()
+			}
+			if target == "" {
+				_ = cb.Answer(c, "Set a channel first with /fsub @channel", &td.CallbackAnswerOpts{ShowAlert: true})
+				return nil
+			}
+			resolved, err := resolveForceSubTarget(c, target)
+			if err != nil {
+				_ = cb.Answer(c, "Unable to resolve Force-Sub channel.", &td.CallbackAnswerOpts{ShowAlert: true})
+				notice = fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error()))
+				caption, kb := buildForceSubAdminCard(c, cfg, notice)
+				_ = editAdminCard(c, cb.ChatId, cb.MessageId, caption, kb)
+				return nil
+			}
+			resolved.Enabled = true
+			cfg = resolved
+			if err := store.Instance.SetForceSubSettings(cfg); err != nil {
+				_ = cb.Answer(c, "Failed to save Force-Sub config.", &td.CallbackAnswerOpts{ShowAlert: true})
+				return nil
+			}
+			_ = cb.Answer(c, "Force-Sub Enabled", nil)
+			notice = "✅ Force-Sub is now <code>ᴏɴ</code>."
+		}
+		caption, kb := buildForceSubAdminCard(c, cfg, notice)
 		_ = editAdminCard(c, cb.ChatId, cb.MessageId, caption, kb)
 
 	case data == "admin_maint":

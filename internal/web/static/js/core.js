@@ -52,6 +52,7 @@ export const state = {
     stopped: false,
     sessionFailure: null,
     joinedListening: false,
+    musicMuted: Boolean(preferences.get('music-muted', false)),
     audioStatus: '',
     audioBlocked: false,
     view: 'home',
@@ -322,7 +323,16 @@ export async function searchAPI(query, signal) {
         signal,
         headers: {'X-Telegram-Init-Data': launch.initData}
     });
-    if (!response.ok) throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to search music.' : 'Search is unavailable. Try again.');
+    if (!response.ok) {
+        if (response.status === 403) {
+            const forbidden = await response.json().catch(() => null);
+            if (forbidden?.code === 'force_sub_required') {
+                emit('force-sub-required', forbidden);
+                throw new Error(forbidden.error || 'Join our channel first to search music.');
+            }
+        }
+        throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to search music.' : 'Search is unavailable. Try again.');
+    }
     const data = await response.json();
     if (data.error) throw new Error(data.error);
     if (Number.isSafeInteger(data.maxDuration) && data.maxDuration > 0) state.limits.maxTrackDuration = data.maxDuration;
@@ -529,6 +539,12 @@ function receive(message) {
                     invalid: message.code === 'partner_password_invalid',
                     message: data
                 });
+                break;
+            }
+            if (message.code === 'force_sub_required') {
+                const details = typeof data === 'object' && data ? data : {message: String(data || 'Join our channel first to continue.')};
+                emit('force-sub-required', details);
+                emit('request-error', {type: message.command, requestId: message.requestId, message: details.message});
                 break;
             }
             if (message.code === 'write_access_required') {

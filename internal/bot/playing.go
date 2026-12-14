@@ -910,6 +910,9 @@ func playingTimelineCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery)
 
 // playingHandler handles the /playing command.
 func playingHandler(c *td.Client, m *td.Message) error {
+	if !ensureForceSub(c, m) {
+		return td.EndGroups
+	}
 	deleteCmd(c, m)
 	chatID := m.ChatId
 

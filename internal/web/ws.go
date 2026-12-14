@@ -593,6 +593,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendErrorCode(client, "Choose Use this session before sending room commands.", "session_in_use")
 			return
 		}
+		if isForceSubProtectedWSCommand(msg.Type) {
+			if allowed, channelTitle, joinURL := checkForceSub(bot, userID); !allowed {
+				sendForceSubWSError(client, channelTitle, joinURL)
+				return
+			}
+		}
 	}
 	if err := validateClientMessage(msg); err != nil {
 		sendError(client, err.Error())
@@ -614,6 +620,14 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		}
 
 		log.Info("[WebApp] Client joined room", "roomId", client.RoomID, "userID", userID, "isAdmin", permissions.IsAdmin, "allowsWriteToPM", allowsWriteToPM)
+		if store.Instance != nil {
+			if userID > 0 && (bot == nil || bot.Me() == nil || userID != bot.Me().Id) {
+				go func(uid int64) { _ = store.Instance.AddUser(uid) }(userID)
+			}
+			if client.RoomID < 0 {
+				go func(rid int64) { _ = store.Instance.AddChat(rid) }(client.RoomID)
+			}
+		}
 		client.sendUserInfo()
 
 		history := room.ChatCache.GetChatHistory(client.RoomID)
