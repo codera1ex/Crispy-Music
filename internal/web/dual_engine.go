@@ -639,10 +639,8 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 
 	activeRoom.mu.Lock()
 	activeRoom.vcMuted = false
-	if activeRoom.Status == "paused" {
-		activeRoom.Status = "playing"
-		activeRoom.ServerTime = time.Now().UnixMilli()
-	}
+	activeRoom.Status = "playing"
+	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.mu.Unlock()
 
 	log.Info("[VC] Auto-unmuted VC assistant for active Mini App listeners", "chat_id", chatID, "assistant_id", aid)

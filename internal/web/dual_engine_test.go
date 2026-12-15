@@ -519,9 +519,11 @@ func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
 	activeRoom.activeEngine = session.EngineVCAssistant
 	activeRoom.leaseHandle = h
 	activeRoom.assistantID = "vc-1"
+	activeRoom.currentTrackID = "trk1"
 	activeRoom.Status = "paused"
 	activeRoom.vcMuted = true
 	activeRoom.mu.Unlock()
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk1", Name: "Song", FilePath: "/tmp/a.mp3", Duration: 180})
 
 	// Private Talk-only connection must NOT trigger VC assistant auto-unmute.
 	ptClient := voiceTestClient(chatID, 1001, false)

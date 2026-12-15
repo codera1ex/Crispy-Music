@@ -502,6 +502,13 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	effEngine, sessionDoc := activeEngineForChat(chatID)
 	var vcSession *VCSessionInfo
 	if effEngine == session.EngineVCAssistant {
+		if playingTrack == nil && !vcMuted && status == "stopped" {
+			activeRoom.mu.Lock()
+			if activeRoom.Status == "playing" {
+				status = "playing"
+			}
+			activeRoom.mu.Unlock()
+		}
 		if trackData != nil {
 			trackData.AudioURL = ""
 		}
