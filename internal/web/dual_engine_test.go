@@ -783,16 +783,8 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 	activeRoom.mu.Unlock()
 
 	// 2) User joins Mini App during handover window -> VC stops/leaves and Mini App continues playback.
-	listener := &Client{
-		RoomID:        chatID,
-		UserID:        8001,
-		Username:      "listener1",
-		Name:          "Listener",
-		Mode:          modeListen,
-		sessionActive: true,
-		send:          make(chan []byte, 16),
-	}
-	if !HubInstance.Register(nil, listener) {
+	listener := voiceTestClient(chatID, 8001, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
 		t.Fatal("failed to register Mini App listener")
 	}
 	listener.touchHeartbeat()
@@ -864,13 +856,13 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 
 	var notices []string
 	var noticeMu sync.Mutex
-	restoreNotifier := SetGroupStatusNotifierForTest(func(_ *td.Client, _ int64, htmlText string, _ *td.ReplyMarkupInlineKeyboard) error {
+	RegisterGroupStatusNotifier(func(_ *td.Client, _ int64, htmlText string, _ *td.ReplyMarkupInlineKeyboard) error {
 		noticeMu.Lock()
 		notices = append(notices, htmlText)
 		noticeMu.Unlock()
 		return nil
 	})
-	defer restoreNotifier()
+	t.Cleanup(func() { RegisterGroupStatusNotifier(nil) })
 
 	prevCanRestrict := botCanRestrictHook
 	prevUnban := botUnbanMemberHook
