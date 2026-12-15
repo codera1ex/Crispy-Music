@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -256,7 +257,7 @@ func isInviteRetryableError(err error) bool {
 	return false
 }
 
-func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assistant.Pool, req assistant.PlayRequest) (*assistant.AssistantAccount, error) {
+func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assistant.Pool, req assistant.PlayRequest) (*assistant.Account, error) {
 	if req.InviteLink == "" && groupInviteResolver != nil {
 		req.InviteLink = groupInviteResolver(bot, req.ChatID)
 	}

@@ -592,9 +592,12 @@ func TestPlayVCWithInviteRecoveryOnExpiredHash(t *testing.T) {
 		},
 	}
 
-	pool := assistant.NewPool([]assistant.AssistantAccount{
-		{ID: "assistant-1", SessionString: "sess-1"},
-	}, drv)
+	pool := assistant.NewPool(assistant.PoolOptions{
+		Sessions: []config.AssistantSessionConfig{
+			{ID: "assistant-1", SessionString: "sess-1"},
+		},
+		Driver: drv,
+	})
 
 	prevResolver := groupInviteResolver
 	prevCreator := groupInviteCreator
@@ -635,9 +638,12 @@ func TestPlayVCWithInviteRecoveryOnExpiredHash(t *testing.T) {
 func TestPlayVCAlreadyJoinedSkipsFreshInvite(t *testing.T) {
 	chatID := int64(-1002899628783)
 	drv := &mockVCDriver{}
-	pool := assistant.NewPool([]assistant.AssistantAccount{
-		{ID: "assistant-1", SessionString: "sess-1"},
-	}, drv)
+	pool := assistant.NewPool(assistant.PoolOptions{
+		Sessions: []config.AssistantSessionConfig{
+			{ID: "assistant-1", SessionString: "sess-1"},
+		},
+		Driver: drv,
+	})
 
 	prevResolver := groupInviteResolver
 	prevCreator := groupInviteCreator
