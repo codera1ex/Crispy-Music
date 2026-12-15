@@ -536,13 +536,6 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		}
 	}()
 
-	activeRoom.mu.Lock()
-	gen := activeRoom.playbackGen
-	if gen == 0 {
-		gen = activeRoom.nextPlaybackGenLocked()
-	}
-	activeRoom.mu.Unlock()
-
 	if currentEngine != session.EngineVCAssistant {
 		acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
 		h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, chatID, song, 0)
