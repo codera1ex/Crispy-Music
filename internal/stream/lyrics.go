@@ -36,6 +36,11 @@ func FetchLyrics(ctx context.Context, trackURL string) (*Lyrics, error) {
 		return nil, err
 	}
 	if config.ApiUrl == "" || config.ApiKey == "" {
+		if typeTubeEnabled() {
+			if ttLyrics, ttErr := currentTypeTube().FetchLyrics(ctx, canonical); ttErr == nil && ttLyrics != nil {
+				return ttLyrics, nil
+			}
+		}
 		return nil, ErrLyricsUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -51,6 +56,11 @@ func FetchLyrics(ctx context.Context, trackURL string) (*Lyrics, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
+		if typeTubeEnabled() {
+			if ttLyrics, ttErr := currentTypeTube().FetchLyrics(ctx, canonical); ttErr == nil && ttLyrics != nil {
+				return ttLyrics, nil
+			}
+		}
 		return nil, ErrLyricsUnavailable
 	}
 	defer resp.Body.Close()
@@ -61,6 +71,11 @@ func FetchLyrics(ctx context.Context, trackURL string) (*Lyrics, error) {
 		return nil, ErrLyricsUnsupported
 	}
 	if resp.StatusCode != http.StatusOK {
+		if typeTubeEnabled() {
+			if ttLyrics, ttErr := currentTypeTube().FetchLyrics(ctx, canonical); ttErr == nil && ttLyrics != nil {
+				return ttLyrics, nil
+			}
+		}
 		return nil, ErrLyricsUnavailable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))

@@ -39,6 +39,10 @@ var (
 	ApiUrl = getEnv("API_URL", defaultAPIURL)
 	ApiKey = os.Getenv("API_KEY")
 
+	TypeTubeAPIKey  = strings.TrimSpace(os.Getenv("TYPETUBE_API_KEY"))
+	TypeTubeBaseURL = strings.TrimRight(getEnv("TYPETUBE_BASE_URL", "https://api.typetube.xyz"), "/")
+	TypeTubeCluster = strings.TrimSpace(os.Getenv("TYPETUBE_CLUSTER"))
+
 	OwnerId  = getEnvInt64("OWNER_ID", 0)
 	LoggerId = getEnvInt64("LOGGER_ID", 0)
 

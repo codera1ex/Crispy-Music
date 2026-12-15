@@ -108,6 +108,9 @@ func (y *youTubeData) getInfo() (*utils.PlatformTracks, error) {
 		return getYouTubePlaylist(ctx, playlistID)
 
 	case videoID != "":
+		if tr, ok := tryTypeTubeResolve(y.Query); ok && tr != nil {
+			return &utils.PlatformTracks{Results: []utils.GetUrlTrack{*tr}}, nil
+		}
 		for _, query := range []string{videoID, y.Query} {
 			tracks, err := searchYouTube(query, 10)
 			if err != nil {
@@ -142,6 +145,10 @@ func (y *youTubeData) getInfo() (*utils.PlatformTracks, error) {
 func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 	if y.isValid() {
 		return y.getInfo()
+	}
+
+	if tracks, ok := tryTypeTubeSearch(y.Query, 10); ok {
+		return &utils.PlatformTracks{Results: tracks}, nil
 	}
 
 	tracks, err := searchYouTubeMusic(context.Background(), y.Query, 10)
@@ -189,6 +196,12 @@ func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {
 func (y *youTubeData) downloadTrack(info *utils.TrackInfo, video bool) (string, error) {
 	if !video && info.CdnURL != "" {
 		return info.CdnURL, nil
+	}
+
+	if !video {
+		if filePath, ok := tryTypeTubeDownload(info.Id); ok {
+			return filePath, nil
+		}
 	}
 
 	if !video && y.ApiUrl != "" && y.APIKey != "" {
