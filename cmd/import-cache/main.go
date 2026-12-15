@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -40,11 +39,6 @@ type legacyCacheEntry struct {
 	FilePath    string `json:"file_path"`
 }
 
-var (
-	captionKeyRegex  = regexp.MustCompile(`(?i)key:\s*([a-z0-9:_-]+)`)
-	captionHashRegex = regexp.MustCompile(`(?i)hash:\s*([a-f0-9]{16,64})`)
-)
-
 func main() {
 	manifestPath := flag.String("file", "", "Path to JSON array or NDJSON legacy backup file")
 	audioDir := flag.String("dir", "", "Optional directory containing local audio files to import/upload")
@@ -63,9 +57,8 @@ func main() {
 		slog.Error("Invalid config", "error", err)
 		os.Exit(1)
 	}
-	if err := store.InitDatabase(); err != nil {
-		slog.Error("Failed to initialize MongoDB", "error", err)
-		os.Exit(1)
+	if _, err := store.InitFileCacheIndex(config.CacheIndexPath); err != nil {
+		slog.Warn("Failed loading VPS file cache index; starting fresh", "path", config.CacheIndexPath, "error", err)
 	}
 
 	var client *gotdbot.Client
@@ -226,7 +219,7 @@ func scanChannelHistory(ctx context.Context, client *gotdbot.Client, db *store.D
 		for _, msg := range res.Messages {
 			scanned++
 			fromMsgID = msg.Id
-			if rec := parseChannelAudioMessage(&msg, channelID); rec != nil {
+			if rec := stream.ParseChannelAudioMessage(&msg, channelID); rec != nil {
 				if err := db.UpsertCachedTrack(ctx, rec); err == nil {
 					indexed++
 				}
@@ -237,51 +230,6 @@ func scanChannelHistory(ctx context.Context, client *gotdbot.Client, db *store.D
 		}
 	}
 	return scanned, indexed, nil
-}
-
-func parseChannelAudioMessage(msg *gotdbot.Message, channelID int64) *store.CachedTrack {
-	if msg == nil {
-		return nil
-	}
-	audioMsg, ok := msg.Content.(*gotdbot.MessageAudio)
-	if !ok || audioMsg == nil || audioMsg.Audio == nil {
-		return nil
-	}
-	title := strings.TrimSpace(audioMsg.Audio.Title)
-	if title == "" {
-		title = strings.TrimSpace(strings.TrimSuffix(audioMsg.Audio.FileName, filepath.Ext(audioMsg.Audio.FileName)))
-	}
-	artist := strings.TrimSpace(audioMsg.Audio.Performer)
-	var captionText string
-	if audioMsg.Caption != nil {
-		captionText = audioMsg.Caption.Text
-	}
-
-	var trackKey, fileHash string
-	if m := captionKeyRegex.FindStringSubmatch(captionText); len(m) == 2 {
-		trackKey = strings.ToLower(strings.TrimSpace(m[1]))
-	}
-	if m := captionHashRegex.FindStringSubmatch(captionText); len(m) == 2 {
-		fileHash = strings.ToLower(strings.TrimSpace(m[1]))
-	}
-	if trackKey == "" {
-		trackKey = store.NormalizeTrackKey("", title, artist)
-	}
-	if trackKey == "" {
-		return nil
-	}
-
-	return &store.CachedTrack{
-		TrackKey:    trackKey,
-		FileHash:    fileHash,
-		Title:       title,
-		Artist:      artist,
-		DurationSec: audioMsg.Audio.Duration,
-		ChannelID:   channelID,
-		MessageID:   msg.Id,
-		FileID:      msg.RemoteFileID(),
-		CreatedAt:   time.Now().UTC(),
-	}
 }
 
 func loadEntries(manifestPath, audioDir string) ([]legacyCacheEntry, error) {

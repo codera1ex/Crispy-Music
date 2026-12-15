@@ -8,6 +8,7 @@ package store
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -53,5 +54,54 @@ func TestCachedTracksStoreAndNormalization(t *testing.T) {
 	byHash, err := Instance.GetCachedTrackByHash(ctx, "abc123hash")
 	if err != nil || byHash == nil || byHash.TrackKey != k1 {
 		t.Fatalf("expected hash lookup hit, got %+v err=%v", byHash, err)
+	}
+
+	// Same song queried with a different TrackID and messy title/artist casing/spacing
+	// must still hit via normalized MetaKey.
+	byMeta, err := Instance.FindCachedTrack(ctx, "different-source-id", "  never   gonna give you up ", " rick astley ")
+	if err != nil || byMeta == nil || byMeta.MessageID != 42 {
+		t.Fatalf("expected meta_key hit for different TrackID, got rec=%+v err=%v", byMeta, err)
+	}
+}
+
+func TestFileCacheIndexPersistenceAndActivePreference(t *testing.T) {
+	indexPath := filepath.Join(t.TempDir(), "nested", "cache_index.json")
+	prev := Instance
+	defer func() { Instance = prev }()
+
+	if _, err := InitFileCacheIndex(indexPath); err != nil {
+		t.Fatalf("InitFileCacheIndex failed: %v", err)
+	}
+
+	ctx := context.Background()
+	// Insert a stub entry without MessageID/FileID first, then an active channel-backed entry for the same song.
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey: "id:stub-source",
+		Title:    "Blinding Lights",
+		Artist:   "The Weeknd",
+		FileHash: "hash-stub",
+	})
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:    "id:active-source",
+		Title:       "Blinding Lights",
+		Artist:      "The Weeknd",
+		FileHash:    "hash-active",
+		ChannelID:   -100999777,
+		MessageID:   321,
+		FileID:      "file-321",
+		DurationSec: 200,
+	})
+
+	// Reload from disk to verify atomic JSON persistence without MongoDB.
+	reloaded, err := LoadFileCacheIndex(indexPath)
+	if err != nil {
+		t.Fatalf("LoadFileCacheIndex reload failed: %v", err)
+	}
+	Instance = &Database{cacheIndex: reloaded}
+
+	// Even when querying the stub TrackID, FindCachedTrack prefers the active channel-backed record via MetaKey.
+	got, err := Instance.FindCachedTrack(ctx, "stub-source", "Blinding Lights", "The Weeknd")
+	if err != nil || got == nil || got.MessageID != 321 || got.FileID != "file-321" {
+		t.Fatalf("expected active channel-backed record preferred on reload, got %+v err=%v", got, err)
 	}
 }

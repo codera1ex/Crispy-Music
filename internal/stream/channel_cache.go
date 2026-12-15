@@ -36,7 +36,14 @@ const (
 	uploadQueueCapacity    = 64
 )
 
-var floodWaitExtract = regexp.MustCompile(`(?i)(?:flood_wait|retry_after)[:_\s]+(\d+)`)
+var (
+	floodWaitExtract    = regexp.MustCompile(`(?i)(?:flood_wait|retry_after)[:_\s]+(\d+)`)
+	captionKeyRegex     = regexp.MustCompile(`(?i)\bkey:\s*([^\s|]+)`)
+	captionHashRegex    = regexp.MustCompile(`(?i)\bhash:\s*([a-f0-9]{16,64})`)
+	captionMetaRegex    = regexp.MustCompile(`(?i)#meta_([a-f0-9]{64})\b`)
+	captionTitleRegex   = regexp.MustCompile(`(?i)\btitle:\s*([^|\n]+)`)
+	captionArtistRegex  = regexp.MustCompile(`(?i)\bartist:\s*([^|\n]+)`)
+)
 
 // ChannelTransfer abstracts TDLib channel download and audio upload for testability.
 type ChannelTransfer interface {
@@ -84,34 +91,56 @@ func (tdChannelTransfer) DownloadFromChannel(ctx context.Context, bot *td.Client
 	}
 }
 
-func (tdChannelTransfer) UploadToChannel(_ context.Context, bot *td.Client, channelID int64, filePath string, cached *utils.PlayerCache, trackKey, fileHash string) (int64, string, error) {
-	if bot == nil || channelID == 0 {
-		return 0, "", fmt.Errorf("cache channel upload disabled")
+func sanitizeTagValue(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", " ")
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+// FormatCacheChannelCaption builds the deterministic HTML caption with #meta_<hash> and key/title/artist tags
+// so multiple bots sharing CACHE_CHANNEL_ID can parse and index each other's uploads.
+func FormatCacheChannelCaption(cached *utils.PlayerCache, trackKey, fileHash string) string {
+	rawTitle := strings.TrimSpace(cached.Name)
+	if rawTitle == "" {
+		rawTitle = "Unknown Track"
 	}
-	title := html.EscapeString(strings.TrimSpace(cached.Name))
-	if title == "" {
-		title = "Unknown Track"
-	}
-	artist := html.EscapeString(strings.TrimSpace(cached.Channel))
-	if artist == "" {
-		artist = "Unknown Artist"
+	rawArtist := strings.TrimSpace(cached.Channel)
+	if rawArtist == "" {
+		rawArtist = "Unknown Artist"
 	}
 	dur := "LIVE"
 	if cached.Duration > 0 {
 		dur = utils.SecToMin(cached.Duration)
 	}
-	caption := fmt.Sprintf(
+	metaHash := store.TitleArtistHash(rawTitle, rawArtist)
+	tagLine := fmt.Sprintf("#meta_%s | key:%s | title:%s | artist:%s",
+		metaHash,
+		strings.TrimSpace(trackKey),
+		sanitizeTagValue(rawTitle),
+		sanitizeTagValue(rawArtist),
+	)
+	return fmt.Sprintf(
 		"🎵 <b>%s</b>\n"+
 			"👤 <b>Artist:</b> %s\n"+
 			"⏱ <b>Duration:</b> <code>%s</code>\n"+
 			"🔑 <b>Key:</b> <code>%s</code>\n"+
-			"🔐 <b>Hash:</b> <code>%s</code>",
-		title,
-		artist,
+			"🔐 <b>Hash:</b> <code>%s</code>\n"+
+			"🏷 <code>%s</code>",
+		html.EscapeString(rawTitle),
+		html.EscapeString(rawArtist),
 		dur,
 		html.EscapeString(trackKey),
 		html.EscapeString(fileHash),
+		html.EscapeString(tagLine),
 	)
+}
+
+func (tdChannelTransfer) UploadToChannel(_ context.Context, bot *td.Client, channelID int64, filePath string, cached *utils.PlayerCache, trackKey, fileHash string) (int64, string, error) {
+	if bot == nil || channelID == 0 {
+		return 0, "", fmt.Errorf("cache channel upload disabled")
+	}
+	caption := FormatCacheChannelCaption(cached, trackKey, fileHash)
 
 	sent, err := bot.SendAudio(channelID, td.InputFileLocal{Path: filePath}, &td.SendAudioOpts{
 		Caption:   caption,
@@ -455,4 +484,122 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 // EnqueueChannelUpload queues a non-blocking background upload to CACHE_CHANNEL_ID.
 func EnqueueChannelUpload(bot *td.Client, cached *utils.PlayerCache, localPath string) bool {
 	return defaultUploader.Enqueue(bot, cached, localPath)
+}
+
+// ParseChannelAudioContent extracts a CachedTrack from a TDLib MessageAudio content and caption tags.
+func ParseChannelAudioContent(channelID, messageID int64, content td.MessageContent, fileID string) *store.CachedTrack {
+	audioMsg, ok := content.(*td.MessageAudio)
+	if !ok || audioMsg == nil || audioMsg.Audio == nil {
+		return nil
+	}
+	var captionText string
+	if audioMsg.Caption != nil {
+		captionText = audioMsg.Caption.Text
+	}
+
+	title := strings.TrimSpace(audioMsg.Audio.Title)
+	if title == "" {
+		if m := captionTitleRegex.FindStringSubmatch(captionText); len(m) == 2 {
+			title = strings.TrimSpace(m[1])
+		}
+	}
+	if title == "" {
+		title = strings.TrimSpace(strings.TrimSuffix(audioMsg.Audio.FileName, filepath.Ext(audioMsg.Audio.FileName)))
+	}
+
+	artist := strings.TrimSpace(audioMsg.Audio.Performer)
+	if artist == "" {
+		if m := captionArtistRegex.FindStringSubmatch(captionText); len(m) == 2 {
+			artist = strings.TrimSpace(m[1])
+		}
+	}
+
+	if fileID == "" && audioMsg.Audio.Audio != nil && audioMsg.Audio.Audio.Remote != nil {
+		fileID = strings.TrimSpace(audioMsg.Audio.Audio.Remote.Id)
+	}
+
+	var trackKey, fileHash, metaKey string
+	if m := captionKeyRegex.FindStringSubmatch(captionText); len(m) == 2 {
+		trackKey = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	if m := captionHashRegex.FindStringSubmatch(captionText); len(m) == 2 {
+		fileHash = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	if m := captionMetaRegex.FindStringSubmatch(captionText); len(m) == 2 {
+		metaKey = "meta:" + strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	if metaKey == "" {
+		metaKey = store.MetaTrackKey(title, artist)
+	}
+	if trackKey == "" {
+		trackKey = metaKey
+	}
+	if trackKey == "" && fileHash != "" {
+		trackKey = "hash:" + fileHash
+	}
+	if trackKey == "" {
+		return nil
+	}
+
+	return &store.CachedTrack{
+		TrackKey:    trackKey,
+		MetaKey:     metaKey,
+		FileHash:    fileHash,
+		Title:       title,
+		Artist:      artist,
+		DurationSec: audioMsg.Audio.Duration,
+		ChannelID:   channelID,
+		MessageID:   messageID,
+		FileID:      fileID,
+		CreatedAt:   time.Now().UTC(),
+	}
+}
+
+// ParseChannelAudioMessage extracts a CachedTrack from a TDLib Message in CACHE_CHANNEL_ID.
+func ParseChannelAudioMessage(msg *td.Message, channelID int64) *store.CachedTrack {
+	if msg == nil {
+		return nil
+	}
+	if channelID == 0 {
+		channelID = msg.ChatId
+	}
+	return ParseChannelAudioContent(channelID, msg.Id, msg.Content, msg.RemoteFileID())
+}
+
+// SyncChannelAudioMessage parses an incoming message from CACHE_CHANNEL_ID and persists it to the VPS file index.
+func SyncChannelAudioMessage(ctx context.Context, msg *td.Message, channelID int64) bool {
+	if msg == nil || store.Instance == nil || channelID == 0 || msg.ChatId != channelID {
+		return false
+	}
+	rec := ParseChannelAudioMessage(msg, channelID)
+	if rec == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := store.Instance.UpsertCachedTrack(ctx, rec); err != nil {
+		slog.Warn("[CacheChannel] Failed syncing incoming channel audio", "chat_id", channelID, "message_id", msg.Id, "error", err)
+		return false
+	}
+	return true
+}
+
+// SyncChannelAudioContent parses an edited/updated message content event in CACHE_CHANNEL_ID and persists it.
+func SyncChannelAudioContent(ctx context.Context, chatID, messageID int64, content td.MessageContent) bool {
+	if store.Instance == nil || config.CacheChannelID == 0 || chatID != config.CacheChannelID || messageID <= 0 {
+		return false
+	}
+	rec := ParseChannelAudioContent(chatID, messageID, content, "")
+	if rec == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := store.Instance.UpsertCachedTrack(ctx, rec); err != nil {
+		slog.Warn("[CacheChannel] Failed syncing updated channel audio", "chat_id", chatID, "message_id", messageID, "error", err)
+		return false
+	}
+	return true
 }

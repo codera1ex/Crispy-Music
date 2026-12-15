@@ -210,3 +210,99 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for title|artist-deduplicated record in cached_tracks")
 }
+
+func TestDlCachedTrackCacheFirstSkipsUpstreamAndSyncsSharedChannel(t *testing.T) {
+	indexPath := filepath.Join(t.TempDir(), "cache_index.json")
+	prevDB := store.Instance
+	defer func() { store.Instance = prevDB }()
+	if _, err := store.InitFileCacheIndex(indexPath); err != nil {
+		t.Fatalf("InitFileCacheIndex failed: %v", err)
+	}
+
+	prevChan := config.CacheChannelID
+	config.CacheChannelID = -100888999
+	defer func() { config.CacheChannelID = prevChan }()
+
+	// Another bot posts audio to the shared CACHE_CHANNEL_ID with deterministic caption tags.
+	caption := FormatCacheChannelCaption(&utils.PlayerCache{
+		TrackID:  "other-bot-id",
+		Name:     "Instant Crush",
+		Channel:  "Daft Punk",
+		Duration: 337,
+	}, "id:other-bot-id", "deadbeef0123456789abcdef01234567")
+
+	incomingMsg := &td.Message{
+		Id:     707,
+		ChatId: config.CacheChannelID,
+		Content: &td.MessageAudio{
+			Audio: &td.Audio{
+				Title:     "Instant Crush",
+				Performer: "Daft Punk",
+				Duration:  337,
+				Audio: &td.File{
+					Remote: &td.RemoteFile{Id: "remote-file-707"},
+				},
+			},
+			Caption: &td.FormattedText{Text: caption},
+		},
+	}
+	if ok := SyncChannelAudioMessage(context.Background(), incomingMsg, config.CacheChannelID); !ok {
+		t.Fatal("expected SyncChannelAudioMessage to index incoming channel post")
+	}
+
+	// Also verify UpdateMessageContent syncs updated metadata into cache_index.json.
+	if ok := SyncChannelAudioContent(context.Background(), config.CacheChannelID, 707, incomingMsg.Content); !ok {
+		t.Fatal("expected SyncChannelAudioContent to succeed")
+	}
+
+	cachedFile := filepath.Join(t.TempDir(), "instant_crush.m4a")
+	if err := os.WriteFile(cachedFile, []byte("cached-m4a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeTransfer := &fakeChannelTransfer{dlPath: cachedFile}
+	restoreTransfer := SetChannelTransferForTest(fakeTransfer)
+	defer restoreTransfer()
+
+	var upstreamCalls atomic.Int32
+	missFile := filepath.Join(t.TempDir(), "miss.m4a")
+	if err := os.WriteFile(missFile, []byte("upstream-m4a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restoreUpstream := SetUpstreamDownloaderForTest(func(_ *utils.PlayerCache, _ *td.Client) (string, error) {
+		upstreamCalls.Add(1)
+		return missFile, nil
+	})
+	defer restoreUpstream()
+
+	// Cache HIT by meta_key (different TrackID, same normalized title/artist) must skip yt-dlp/upstream.
+	hitTrack := &utils.PlayerCache{
+		TrackID:  "different-yt-id",
+		Name:     "  instant   crush ",
+		Channel:  " daft punk ",
+		Platform: utils.YouTube,
+		URL:      "https://www.youtube.com/watch?v=a5uQMwRMHcs",
+	}
+	gotPath, err := DlCachedTrack(hitTrack, &td.Client{}, nil)
+	if err != nil || gotPath != cachedFile {
+		t.Fatalf("expected cache-first path %q, got %q err=%v", cachedFile, gotPath, err)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("expected yt-dlp/upstream to be skipped on cache hit, got %d calls", upstreamCalls.Load())
+	}
+
+	// Cache MISS must invoke upstream downloader.
+	missTrack := &utils.PlayerCache{
+		TrackID:  "uncached-yt-id",
+		Name:     "Completely Uncached Song",
+		Channel:  "Unknown",
+		Platform: utils.YouTube,
+		URL:      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	}
+	gotMissPath, err := DlCachedTrack(missTrack, &td.Client{}, nil)
+	if err != nil || gotMissPath != missFile {
+		t.Fatalf("expected upstream miss path %q, got %q err=%v", missFile, gotMissPath, err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("expected 1 upstream call on cache miss, got %d", upstreamCalls.Load())
+	}
+}

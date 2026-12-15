@@ -1,13 +1,16 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
+	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/stream"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -70,6 +73,10 @@ func recordIncomingMessageActivity(c *td.Client, update *td.UpdateNewMessage) er
 		return td.ContinueGroups
 	}
 	m := update.Message
+	if config.CacheChannelID != 0 && m.ChatId == config.CacheChannelID {
+		stream.SyncChannelAudioMessage(context.Background(), m, config.CacheChannelID)
+		return td.ContinueGroups
+	}
 	if m.IsOutgoing {
 		return td.ContinueGroups
 	}
@@ -78,5 +85,13 @@ func recordIncomingMessageActivity(c *td.Client, update *td.UpdateNewMessage) er
 		botID = c.Me().Id
 	}
 	trackChatAndUser(botID, m.ChatId, m.SenderID())
+	return td.ContinueGroups
+}
+
+func syncUpdatedCacheChannelMessage(_ *td.Client, u *td.UpdateMessageContent) error {
+	if u == nil || config.CacheChannelID == 0 || u.ChatId != config.CacheChannelID {
+		return td.ContinueGroups
+	}
+	stream.SyncChannelAudioContent(context.Background(), u.ChatId, u.MessageId, u.NewContent)
 	return td.ContinueGroups
 }

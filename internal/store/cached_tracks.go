@@ -10,14 +10,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // CachedTrack maps a normalized track key to an uploaded audio message in the private cache channel.
@@ -34,7 +34,165 @@ type CachedTrack struct {
 	CreatedAt   time.Time `bson:"created_at" json:"createdAt"`
 }
 
-var cachedTrackMemMu sync.RWMutex
+type fileCacheDiskPayload struct {
+	Version int            `json:"version"`
+	Tracks  []*CachedTrack `json:"tracks"`
+}
+
+// FileCacheIndex is a thread-safe, atomic-write JSON cache index stored on the VPS filesystem.
+type FileCacheIndex struct {
+	mu     sync.RWMutex
+	path   string
+	byKey  map[string]*CachedTrack
+	byMeta map[string][]*CachedTrack
+	byHash map[string][]*CachedTrack
+}
+
+// NewMemoryCacheIndex creates an in-memory cache index (used by unit tests without disk persistence).
+func NewMemoryCacheIndex() *FileCacheIndex {
+	return &FileCacheIndex{
+		byKey:  make(map[string]*CachedTrack),
+		byMeta: make(map[string][]*CachedTrack),
+		byHash: make(map[string][]*CachedTrack),
+	}
+}
+
+// LoadFileCacheIndex loads (or initializes) a file-backed cache index at path.
+func LoadFileCacheIndex(path string) (*FileCacheIndex, error) {
+	idx := NewMemoryCacheIndex()
+	idx.path = strings.TrimSpace(path)
+	if idx.path == "" {
+		return idx, nil
+	}
+
+	raw, err := os.ReadFile(idx.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return idx, nil
+		}
+		return idx, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return idx, nil
+	}
+
+	var payload fileCacheDiskPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return idx, err
+	}
+	for _, rec := range payload.Tracks {
+		if rec == nil {
+			continue
+		}
+		norm := normalizeCachedTrackRecord(rec)
+		if norm.TrackKey == "" {
+			continue
+		}
+		idx.byKey[norm.TrackKey] = norm
+	}
+	idx.rebuildSecondaryLocked()
+	return idx, nil
+}
+
+// InitFileCacheIndex initializes store.Instance with only the VPS file-backed cache index (no MongoDB required).
+func InitFileCacheIndex(path string) (*Database, error) {
+	idx, err := LoadFileCacheIndex(path)
+	db := &Database{cacheIndex: idx}
+	Instance = db
+	return db, err
+}
+
+func normalizeCachedTrackRecord(rec *CachedTrack) *CachedTrack {
+	cp := *rec
+	cp.TrackKey = strings.ToLower(strings.TrimSpace(cp.TrackKey))
+	cp.FileHash = strings.ToLower(strings.TrimSpace(cp.FileHash))
+	cp.Title = strings.TrimSpace(cp.Title)
+	cp.Artist = strings.TrimSpace(cp.Artist)
+	cp.FileID = strings.TrimSpace(cp.FileID)
+	if cp.MetaKey == "" && cp.Title != "" {
+		cp.MetaKey = MetaTrackKey(cp.Title, cp.Artist)
+	} else {
+		cp.MetaKey = strings.ToLower(strings.TrimSpace(cp.MetaKey))
+	}
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	return &cp
+}
+
+func (idx *FileCacheIndex) rebuildSecondaryLocked() {
+	idx.byMeta = make(map[string][]*CachedTrack, len(idx.byKey))
+	idx.byHash = make(map[string][]*CachedTrack, len(idx.byKey))
+	for _, rec := range idx.byKey {
+		if rec == nil {
+			continue
+		}
+		if rec.MetaKey != "" {
+			idx.byMeta[rec.MetaKey] = append(idx.byMeta[rec.MetaKey], rec)
+		}
+		if rec.FileHash != "" {
+			idx.byHash[rec.FileHash] = append(idx.byHash[rec.FileHash], rec)
+		}
+	}
+}
+
+func (idx *FileCacheIndex) saveLocked() error {
+	if idx.path == "" {
+		return nil
+	}
+	dir := filepath.Dir(idx.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	tracks := make([]*CachedTrack, 0, len(idx.byKey))
+	for _, rec := range idx.byKey {
+		if rec != nil {
+			cp := *rec
+			tracks = append(tracks, &cp)
+		}
+	}
+	sort.Slice(tracks, func(i, j int) bool {
+		return tracks[i].TrackKey < tracks[j].TrackKey
+	})
+
+	data, err := json.Marshal(fileCacheDiskPayload{
+		Version: 1,
+		Tracks:  tracks,
+	})
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".cache_index_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, idx.path); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
+}
 
 // TitleArtistHash computes a stable SHA-256 hash of normalized "title|artist".
 func TitleArtistHash(title, artist string) string {
@@ -94,100 +252,82 @@ func AlternateTrackKeys(trackID, title, artist string) []string {
 	return keys
 }
 
-// EnsureCachedTracksIndexes creates the unique track_key index and file_hash index on cached_tracks.
-func (db *Database) EnsureCachedTracksIndexes(ctx context.Context) error {
-	if db == nil || db.cachedTracksDB == nil {
-		return nil
-	}
-	models := []mongo.IndexModel{
-		{
-			Keys:    bson.D{{Key: "track_key", Value: 1}},
-			Options: options.Index().SetUnique(true),
-		},
-		{
-			Keys: bson.D{{Key: "file_hash", Value: 1}},
-		},
-		{
-			Keys: bson.D{{Key: "meta_key", Value: 1}},
-		},
-	}
-	_, err := db.cachedTracksDB.Indexes().CreateMany(ctx, models)
-	return err
-}
-
-// GetCachedTrack retrieves a cached track entry by exact normalized track_key.
-func (db *Database) GetCachedTrack(ctx context.Context, trackKey string) (*CachedTrack, error) {
-	if db == nil || strings.TrimSpace(trackKey) == "" {
-		return nil, nil
-	}
-	if db.cachedTracksDB == nil {
-		cachedTrackMemMu.RLock()
-		rec := db.cachedTrackMem[trackKey]
-		cachedTrackMemMu.RUnlock()
-		if rec == nil {
-			return nil, nil
-		}
-		cp := *rec
-		return &cp, nil
-	}
-
-	var rec CachedTrack
-	err := db.cachedTracksDB.FindOne(ctx, bson.M{"track_key": trackKey}).Decode(&rec)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &rec, nil
-}
-
 func isActiveCachedTrack(rec *CachedTrack) bool {
 	return rec != nil && rec.ChannelID != 0 && (rec.MessageID > 0 || rec.FileID != "")
 }
 
-// GetCachedTrackByMetaKey retrieves a cached track matching a normalized "meta:<hash>" identity.
-func (db *Database) GetCachedTrackByMetaKey(ctx context.Context, metaKey string) (*CachedTrack, error) {
-	if db == nil || strings.TrimSpace(metaKey) == "" {
-		return nil, nil
-	}
-	if db.cachedTracksDB == nil {
-		cachedTrackMemMu.RLock()
-		defer cachedTrackMemMu.RUnlock()
-		var fallback *CachedTrack
-		for _, rec := range db.cachedTrackMem {
-			if rec == nil {
-				continue
-			}
-			recMeta := rec.MetaKey
-			if recMeta == "" && rec.Title != "" {
-				recMeta = MetaTrackKey(rec.Title, rec.Artist)
-			}
-			if rec.TrackKey == metaKey || recMeta == metaKey {
-				if isActiveCachedTrack(rec) {
-					cp := *rec
-					return &cp, nil
-				}
-				if fallback == nil {
-					cp := *rec
-					fallback = &cp
-				}
-			}
+func pickPreferredTrack(list []*CachedTrack) *CachedTrack {
+	var fallback *CachedTrack
+	for _, rec := range list {
+		if rec == nil {
+			continue
 		}
-		return fallback, nil
+		if isActiveCachedTrack(rec) {
+			cp := *rec
+			return &cp
+		}
+		if fallback == nil {
+			cp := *rec
+			fallback = &cp
+		}
 	}
+	return fallback
+}
 
-	var rec CachedTrack
-	filter := bson.M{"$or": []bson.M{{"track_key": metaKey}, {"meta_key": metaKey}}}
-	opts := options.FindOne().SetSort(bson.D{{Key: "message_id", Value: -1}})
-	err := db.cachedTracksDB.FindOne(ctx, filter, opts).Decode(&rec)
-	if errors.Is(err, mongo.ErrNoDocuments) {
+// EnsureCachedTracksIndexes is retained as a no-op now that cached tracks live in the VPS file index.
+func (db *Database) EnsureCachedTracksIndexes(_ context.Context) error {
+	return nil
+}
+
+func (db *Database) ensureCacheIndex() *FileCacheIndex {
+	if db == nil {
+		return nil
+	}
+	if db.cacheIndex == nil {
+		db.cacheIndex = NewMemoryCacheIndex()
+	}
+	return db.cacheIndex
+}
+
+// GetCachedTrack retrieves a cached track entry by exact normalized track_key.
+func (db *Database) GetCachedTrack(_ context.Context, trackKey string) (*CachedTrack, error) {
+	key := strings.ToLower(strings.TrimSpace(trackKey))
+	if db == nil || key == "" {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	idx := db.ensureCacheIndex()
+	idx.mu.RLock()
+	rec := idx.byKey[key]
+	idx.mu.RUnlock()
+	if rec == nil {
+		return nil, nil
 	}
-	return &rec, nil
+	cp := *rec
+	return &cp, nil
+}
+
+// GetCachedTrackByMetaKey retrieves a cached track matching a normalized "meta:<hash>" identity.
+func (db *Database) GetCachedTrackByMetaKey(_ context.Context, metaKey string) (*CachedTrack, error) {
+	key := strings.ToLower(strings.TrimSpace(metaKey))
+	if db == nil || key == "" {
+		return nil, nil
+	}
+	idx := db.ensureCacheIndex()
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
+	if direct := idx.byKey[key]; isActiveCachedTrack(direct) {
+		cp := *direct
+		return &cp, nil
+	}
+	if best := pickPreferredTrack(idx.byMeta[key]); best != nil {
+		return best, nil
+	}
+	if direct := idx.byKey[key]; direct != nil {
+		cp := *direct
+		return &cp, nil
+	}
+	return nil, nil
 }
 
 // FindCachedTrack checks ID-based, metadata title|artist, and hash keys in order,
@@ -234,119 +374,60 @@ func (db *Database) FindCachedTrack(ctx context.Context, trackID, title, artist 
 }
 
 // GetCachedTrackByHash retrieves a cached track entry by file_hash.
-func (db *Database) GetCachedTrackByHash(ctx context.Context, fileHash string) (*CachedTrack, error) {
-	if db == nil || strings.TrimSpace(fileHash) == "" {
+func (db *Database) GetCachedTrackByHash(_ context.Context, fileHash string) (*CachedTrack, error) {
+	hash := strings.ToLower(strings.TrimSpace(fileHash))
+	if db == nil || hash == "" {
 		return nil, nil
 	}
-	if db.cachedTracksDB == nil {
-		cachedTrackMemMu.RLock()
-		defer cachedTrackMemMu.RUnlock()
-		for _, rec := range db.cachedTrackMem {
-			if rec != nil && rec.FileHash == fileHash {
-				cp := *rec
-				return &cp, nil
-			}
-		}
-		return nil, nil
-	}
-
-	var rec CachedTrack
-	err := db.cachedTracksDB.FindOne(ctx, bson.M{"file_hash": fileHash}).Decode(&rec)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	idx := db.ensureCacheIndex()
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return pickPreferredTrack(idx.byHash[hash]), nil
 }
 
-// UpsertCachedTrack inserts or updates a cached track record keyed by track_key,
+// UpsertCachedTrack inserts or updates a cached track record in the VPS file-backed index,
 // preserving existing message_id/file_id/channel_id if the incoming record omits them.
-func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) error {
+func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error {
 	if db == nil || rec == nil || strings.TrimSpace(rec.TrackKey) == "" {
 		return nil
 	}
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = time.Now().UTC()
-	}
-	if rec.MetaKey == "" && rec.Title != "" {
-		rec.MetaKey = MetaTrackKey(rec.Title, rec.Artist)
-	}
+	idx := db.ensureCacheIndex()
+	cp := normalizeCachedTrackRecord(rec)
 
-	if db.cachedTracksDB == nil {
-		cachedTrackMemMu.Lock()
-		if db.cachedTrackMem == nil {
-			db.cachedTrackMem = make(map[string]*CachedTrack)
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+
+	if existing := idx.byKey[cp.TrackKey]; existing != nil {
+		if cp.MetaKey == "" {
+			cp.MetaKey = existing.MetaKey
 		}
-		cp := *rec
-		if existing := db.cachedTrackMem[rec.TrackKey]; existing != nil {
-			if cp.MetaKey == "" {
-				cp.MetaKey = existing.MetaKey
-			}
-			if cp.FileHash == "" {
-				cp.FileHash = existing.FileHash
-			}
-			if cp.Title == "" {
-				cp.Title = existing.Title
-			}
-			if cp.Artist == "" {
-				cp.Artist = existing.Artist
-			}
-			if cp.DurationSec == 0 {
-				cp.DurationSec = existing.DurationSec
-			}
-			if cp.ChannelID == 0 {
-				cp.ChannelID = existing.ChannelID
-			}
-			if cp.MessageID == 0 {
-				cp.MessageID = existing.MessageID
-			}
-			if cp.FileID == "" {
-				cp.FileID = existing.FileID
-			}
+		if cp.FileHash == "" {
+			cp.FileHash = existing.FileHash
 		}
-		db.cachedTrackMem[rec.TrackKey] = &cp
-		cachedTrackMemMu.Unlock()
-		return nil
+		if cp.Title == "" {
+			cp.Title = existing.Title
+		}
+		if cp.Artist == "" {
+			cp.Artist = existing.Artist
+		}
+		if cp.DurationSec == 0 {
+			cp.DurationSec = existing.DurationSec
+		}
+		if cp.ChannelID == 0 {
+			cp.ChannelID = existing.ChannelID
+		}
+		if cp.MessageID == 0 {
+			cp.MessageID = existing.MessageID
+		}
+		if cp.FileID == "" {
+			cp.FileID = existing.FileID
+		}
+		if !existing.CreatedAt.IsZero() {
+			cp.CreatedAt = existing.CreatedAt
+		}
 	}
 
-	setFields := bson.M{}
-	if rec.MetaKey != "" {
-		setFields["meta_key"] = rec.MetaKey
-	}
-	if rec.FileHash != "" {
-		setFields["file_hash"] = rec.FileHash
-	}
-	if rec.Title != "" {
-		setFields["title"] = rec.Title
-	}
-	if rec.Artist != "" {
-		setFields["artist"] = rec.Artist
-	}
-	if rec.DurationSec > 0 {
-		setFields["duration_sec"] = rec.DurationSec
-	}
-	if rec.ChannelID != 0 {
-		setFields["channel_id"] = rec.ChannelID
-	}
-	if rec.MessageID > 0 {
-		setFields["message_id"] = rec.MessageID
-	}
-	if rec.FileID != "" {
-		setFields["file_id"] = rec.FileID
-	}
-
-	filter := bson.M{"track_key": rec.TrackKey}
-	update := bson.M{
-		"$setOnInsert": bson.M{
-			"track_key":  rec.TrackKey,
-			"created_at": rec.CreatedAt,
-		},
-	}
-	if len(setFields) > 0 {
-		update["$set"] = setFields
-	}
-	_, err := db.cachedTracksDB.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
-	return err
+	idx.byKey[cp.TrackKey] = cp
+	idx.rebuildSecondaryLocked()
+	return idx.saveLocked()
 }

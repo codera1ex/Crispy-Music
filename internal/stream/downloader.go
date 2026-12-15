@@ -58,7 +58,7 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		if DlBot != nil {
 			dlBot = DlBot
 		}
-		path, err = downloadViaWrapper(cached, dlBot)
+		path, err = upstreamDownloader(cached, dlBot)
 		freshUpstream = err == nil && path != "" && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
 	}
 
@@ -95,6 +95,19 @@ func ValidPlaybackURL(platform, raw string) bool {
 	}
 	pattern, ok := apiPatterns[platform]
 	return ok && pattern.MatchString(raw)
+}
+
+var upstreamDownloader = downloadViaWrapper
+
+// SetUpstreamDownloaderForTest swaps the upstream extractor/downloader for unit tests.
+func SetUpstreamDownloaderForTest(fn func(*utils.PlayerCache, *td.Client) (string, error)) func() {
+	prev := upstreamDownloader
+	if fn == nil {
+		upstreamDownloader = downloadViaWrapper
+	} else {
+		upstreamDownloader = fn
+	}
+	return func() { upstreamDownloader = prev }
 }
 
 func downloadViaWrapper(cached *utils.PlayerCache, dlBot *td.Client) (string, error) {

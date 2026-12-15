@@ -13,6 +13,7 @@ import (
 
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/stream"
 
 	"github.com/AshokShau/gotdbot"
 )
@@ -72,7 +73,7 @@ func TestParseChannelAudioMessage(t *testing.T) {
 		},
 	}
 
-	rec := parseChannelAudioMessage(msg, -100999111)
+	rec := stream.ParseChannelAudioMessage(msg, -100999111)
 	if rec == nil {
 		t.Fatal("expected parsed CachedTrack")
 	}
