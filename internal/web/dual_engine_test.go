@@ -909,7 +909,7 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 	botCanRestrictHook = func(_ *td.Client, _ int64) bool { return true }
 	activeRoom.mu.Lock()
 	activeRoom.vcBanRetryCount = assistantBanMaxRetries
-	activeRoom.vcBanCooldownUntil = time.Time{}
+	activeRoom.vcBanCooldownUntil = time.Now().Add(-time.Second)
 	activeRoom.mu.Unlock()
 	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
 	if unbanCalls != 1 {
