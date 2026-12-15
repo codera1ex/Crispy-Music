@@ -64,8 +64,12 @@ var (
 	groupStatusNotifierMu sync.RWMutex
 	groupStatusNotifier   GroupStatusNotifier
 
-	EmptyVCGrace = assistant.NewGraceManager(config.VCGracePeriod, handleEmptyVCGraceExpired)
+	EmptyVCGrace *assistant.GraceManager
 )
+
+func init() {
+	EmptyVCGrace = assistant.NewGraceManager(config.VCGracePeriod, handleEmptyVCGraceExpired)
+}
 
 const activeWebListenerHeartbeatWindow = 45 * time.Second
 
