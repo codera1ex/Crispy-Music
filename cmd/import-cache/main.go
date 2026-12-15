@@ -211,8 +211,12 @@ func scanChannelHistory(ctx context.Context, client *gotdbot.Client, db *store.D
 	}
 	var fromMsgID int64
 	for scanned < maxMessages {
+		prevFromMsgID := fromMsgID
 		batch := min(100, maxMessages-scanned)
-		res, histErr := client.GetChatHistory(channelID, fromMsgID, 0, int32(batch), nil)
+		res, histErr := client.GetChatHistory(channelID, int32(batch), &gotdbot.GetChatHistoryOpts{
+			FromMessageId: fromMsgID,
+			Offset:        0,
+		})
 		if histErr != nil {
 			return scanned, indexed, histErr
 		}
@@ -227,6 +231,9 @@ func scanChannelHistory(ctx context.Context, client *gotdbot.Client, db *store.D
 					indexed++
 				}
 			}
+		}
+		if fromMsgID == 0 || fromMsgID == prevFromMsgID {
+			break
 		}
 	}
 	return scanned, indexed, nil
