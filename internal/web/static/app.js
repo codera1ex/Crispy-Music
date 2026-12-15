@@ -584,8 +584,8 @@ function renderPermissions() {
 function renderRoom() {
     const room = state.room;
     if (!room) return;
-    const vcLocked = room.activeEngine === 'vc_assistant';
-    document.body.dataset.engine = room.activeEngine || 'none';
+    const vcLocked = room.activeEngine === 'vc_assistant' && room.vcSession?.active !== false && !room.vcSession?.muted;
+    document.body.dataset.engine = vcLocked ? 'vc_assistant' : (room.activeEngine === 'vc_assistant' ? 'none' : (room.activeEngine || 'none'));
     if (dom['vc-engine-banner']) {
         dom['vc-engine-banner'].hidden = !vcLocked;
         if (vcLocked) {

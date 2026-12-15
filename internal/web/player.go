@@ -507,9 +507,10 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	vcState := vcRoom.GetState()
 
 	effEngine, sessionDoc := activeEngineForChat(chatID)
+	reportedEngine := effEngine
 	var vcSession *VCSessionInfo
 	if effEngine == session.EngineVCAssistant {
-		if !vcStreamActive && status == "playing" {
+		if (!vcStreamActive || vcMuted) && status == "playing" {
 			status = "stopped"
 			pos = 0
 		}
@@ -520,11 +521,14 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 			}
 			activeRoom.mu.Unlock()
 		}
-		if trackData != nil {
+		if vcMuted {
+			// When VC assistant is muted, do not lock Mini App audio or strip trackData.AudioURL.
+			reportedEngine = session.EngineNone
+		} else if trackData != nil {
 			trackData.AudioURL = ""
 		}
 		vcSession = &VCSessionInfo{
-			Active:  true,
+			Active:  !vcMuted,
 			Engine:  string(session.EngineVCAssistant),
 			Muted:   vcMuted,
 			JoinURL: JoinVoiceChatURL(chatID),
@@ -559,7 +563,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 		ChatCooldown: chatCooldown,
 		ChatSettings: chatSettings,
 		VC:           vcState,
-		ActiveEngine: string(effEngine),
+		ActiveEngine: string(reportedEngine),
 		VCSession:    vcSession,
 	}
 }

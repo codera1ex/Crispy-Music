@@ -301,13 +301,20 @@ func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc)
 	return eff, doc
 }
 
-// IsMiniAppMusicBlocked reports whether vc_assistant owns the group lease so Mini App music must stay locked.
+// IsMiniAppMusicBlocked reports whether vc_assistant owns the group lease and is actively unmuted so Mini App music must stay locked.
 func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 	if chatID >= 0 {
 		return false, nil
 	}
 	eff, doc := activeEngineForChat(chatID)
 	if eff == session.EngineVCAssistant {
+		activeRoom := Manager.getOrCreate(nil, chatID)
+		activeRoom.mu.Lock()
+		muted := activeRoom.vcMuted
+		activeRoom.mu.Unlock()
+		if muted {
+			return false, doc
+		}
 		return true, doc
 	}
 	return false, doc
@@ -471,6 +478,8 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 	activeRoom.mu.Lock()
 	existingEngine := activeRoom.activeEngine
 	existingHandle := activeRoom.leaseHandle
+	existingMuted := activeRoom.vcMuted
+	existingAssistant := activeRoom.assistantID
 	activeRoom.mu.Unlock()
 
 	if existingEngine == session.EngineWebApp && existingHandle != nil {
@@ -485,6 +494,34 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 		Engine: session.EngineWebApp,
 		Track:  snapshotFromTrack(song, requesterID),
 	})
+	if err != nil && existingEngine == session.EngineVCAssistant && existingMuted {
+		// VC assistant is muted: release the muted VC lease so Mini App playback can take over.
+		pool := assistant.DefaultPool()
+		if drv := pool.Driver(); drv != nil && existingAssistant != "" {
+			_ = drv.Stop(ctx, existingAssistant, chatID)
+			_ = drv.Leave(ctx, existingAssistant, chatID)
+		}
+		if existingAssistant != "" {
+			pool.MarkInactive(existingAssistant, chatID)
+		}
+		if existingHandle != nil {
+			_ = session.Default().Release(ctx, existingHandle)
+		}
+		activeRoom.mu.Lock()
+		activeRoom.stopLeaseHeartbeatLocked()
+		activeRoom.activeEngine = session.EngineNone
+		activeRoom.leaseHandle = nil
+		activeRoom.assistantID = ""
+		activeRoom.vcMuted = false
+		activeRoom.vcStreamActive = false
+		activeRoom.mu.Unlock()
+
+		handle, _, err = session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
+			ChatID: chatID,
+			Engine: session.EngineWebApp,
+			Track:  snapshotFromTrack(song, requesterID),
+		})
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -932,6 +969,7 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 		ChatID           int64  `json:"chatId"`
 		AssistantID      string `json:"assistantId,omitempty"`
 		ParticipantCount int    `json:"participantCount,omitempty"`
+		AssistantMuted   *bool  `json:"assistantMuted,omitempty"`
 		TrackID          string `json:"trackId,omitempty"`
 		Code             string `json:"code,omitempty"`
 		Error            string `json:"error,omitempty"`
@@ -948,6 +986,16 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 	switch evt.Type {
 	case "participants":
 		log.Debug("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "event", evt.Type, "count", evt.ParticipantCount)
+		if evt.AssistantMuted != nil {
+			activeRoom := Manager.getOrCreate(bot, evt.ChatID)
+			activeRoom.mu.Lock()
+			prevMuted := activeRoom.vcMuted
+			activeRoom.vcMuted = *evt.AssistantMuted
+			activeRoom.mu.Unlock()
+			if prevMuted != *evt.AssistantMuted {
+				HubInstance.BroadcastRoomState(bot, evt.ChatID)
+			}
+		}
 		HandleVCParticipantUpdate(evt.ChatID, evt.ParticipantCount)
 	case "track_end":
 		eff, _ := activeEngineForChat(evt.ChatID)

@@ -672,3 +672,67 @@ func TestPlayVCAlreadyJoinedSkipsFreshInvite(t *testing.T) {
 		t.Fatalf("expected 0 fresh invite calls when already joined, got %d", creatorCalls)
 	}
 }
+
+func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-1002664307340)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, err := mgr.TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineVCAssistant,
+		Track:  session.TrackSnapshot{TrackID: "trk-muted", Title: "Muted VC Song"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-muted", Title: "Muted VC Song"}); err != nil {
+		t.Fatal(err)
+	}
+	pool.MarkActive("vc-1", chatID)
+
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
+		TrackID:  "trk-muted",
+		Name:     "Muted VC Song",
+		FilePath: "/tmp/muted.m4a",
+		Duration: 180,
+	})
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.assistantID = "vc-1"
+	activeRoom.vcMuted = true
+	activeRoom.vcStreamActive = true
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+
+	if blocked, _ := IsMiniAppMusicBlocked(chatID); blocked {
+		t.Fatal("expected IsMiniAppMusicBlocked to be false when VC assistant is muted")
+	}
+
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.ActiveEngine == string(session.EngineVCAssistant) {
+		t.Fatalf("expected ActiveEngine not to lock Mini App while VC assistant is muted, got %q", state.ActiveEngine)
+	}
+	if state.VCSession == nil || state.VCSession.Active || !state.VCSession.Muted {
+		t.Fatalf("expected VCSession Active=false Muted=true, got %+v", state.VCSession)
+	}
+	if state.Track == nil || state.Track.AudioURL == "" {
+		t.Fatalf("expected Track.AudioURL preserved for Mini App playback while VC muted, got %+v", state.Track)
+	}
+
+	webHandle, needCommit, err := AcquireWebAppLeaseForPlayback(ctx, chatID, &utils.PlayerCache{
+		TrackID: "trk-web-1",
+		Name:    "Mini App Takeover",
+	}, 42)
+	if err != nil || webHandle == nil || !needCommit {
+		t.Fatalf("expected AcquireWebAppLeaseForPlayback to take over from muted VC assistant, got handle=%+v needCommit=%v err=%v", webHandle, needCommit, err)
+	}
+}

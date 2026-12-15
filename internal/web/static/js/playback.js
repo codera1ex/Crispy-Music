@@ -201,7 +201,8 @@ export function createPlayback(audio) {
 
     function synchronize() {
         if (disposed) return;
-        if (state.room?.activeEngine === 'vc_assistant') {
+        const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted;
+        if (vcLocked) {
             activeTrackKey = '';
             if (source) load('');
             audio.pause();

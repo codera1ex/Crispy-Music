@@ -177,8 +177,14 @@ class WebhookEmitter:
             logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
             return False
 
-    async def emit_participants(self, chat_id: int, assistant_id: str, count: int) -> bool:
-        return await self.emit("participants", chat_id, assistantId=assistant_id, participantCount=max(0, count))
+    async def emit_participants(self, chat_id: int, assistant_id: str, count: int, assistant_muted: bool | None = None) -> bool:
+        return await self.emit(
+            "participants",
+            chat_id,
+            assistantId=assistant_id,
+            participantCount=max(0, count),
+            assistantMuted=assistant_muted,
+        )
 
     async def emit_track_end(self, chat_id: int, assistant_id: str, track_id: str) -> bool:
         return await self.emit("track_end", chat_id, assistantId=assistant_id, trackId=track_id)
@@ -253,8 +259,8 @@ class BridgeWorker:
 
         if "Participant" in cls_name or "GroupCall" in cls_name:
             try:
-                count = await self._count_human_participants(entry, chat_id)
-                await self.webhook.emit_participants(chat_id, entry.id, count)
+                count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
+                await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted)
             except Exception as exc:
                 logger.debug("Unable to refresh participant count chat_id=%s: %s", chat_id, exc)
 
@@ -264,18 +270,24 @@ class BridgeWorker:
             raise BridgeError("ASSISTANT_NOT_FOUND", f"assistant '{assistant_id}' is not configured", status_code=404)
         return entry
 
-    async def _count_human_participants(self, entry: AssistantEntry, chat_id: int) -> int:
+    async def _inspect_vc_participants(self, entry: AssistantEntry, chat_id: int) -> tuple[int, bool | None]:
         if entry.calls is None or not hasattr(entry.calls, "get_participants"):
-            return 0
+            return 0, None
         participants = await _call_maybe_async(entry.calls.get_participants, chat_id)
         if not participants:
-            return 0
+            return 0, None
         count = 0
+        assistant_muted: bool | None = None
         for p in participants:
             pid = int(getattr(p, "user_id", 0) or getattr(p, "peer_id", 0) or 0)
             if entry.user_id and pid == entry.user_id:
+                assistant_muted = bool(getattr(p, "muted", False) or getattr(p, "muted_by_admin", False))
                 continue
             count += 1
+        return count, assistant_muted
+
+    async def _count_human_participants(self, entry: AssistantEntry, chat_id: int) -> int:
+        count, _ = await self._inspect_vc_participants(entry, chat_id)
         return count
 
     async def _resolve_and_get_chat(self, entry: AssistantEntry, chat_id: int) -> None:
@@ -451,8 +463,8 @@ class BridgeWorker:
 
         async def _emit_participants_bg() -> None:
             try:
-                count = await self._count_human_participants(entry, chat_id)
-                await self.webhook.emit_participants(chat_id, entry.id, count)
+                count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
+                await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted)
             except Exception:
                 pass
 
