@@ -112,7 +112,8 @@ func ClassifyError(err error) ClassifiedError {
 	if errors.As(err, &bridgeErr) && bridgeErr != nil {
 		upperCode := strings.ToUpper(strings.TrimSpace(bridgeErr.Code))
 		msg := bridgeErr.Message + " " + bridgeErr.Code
-		if retry := extractRetryAfter(msg, bridgeErr.RetryAfterSec); retry > 0 || bridgeErr.StatusCode == 429 || bridgeErr.StatusCode >= 500 {
+		retry := extractRetryAfter(msg, bridgeErr.RetryAfterSec)
+		if retry > 0 || bridgeErr.StatusCode == 429 || bridgeErr.StatusCode >= 500 {
 			return ClassifiedError{
 				Kind:       ErrKindTransient,
 				Code:       coalesceCode(upperCode, "TRANSIENT_BRIDGE"),
