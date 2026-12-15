@@ -524,7 +524,40 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	if existing := idx.byKey[cp.TrackKey]; existing != nil {
+	existing := idx.byKey[cp.TrackKey]
+	if existing == nil {
+		var fallback *CachedTrack
+		for _, altKey := range AlternateTrackKeys(cp.TrackKey, cp.Title, cp.Artist) {
+			if cand := idx.byKey[altKey]; cand != nil {
+				if isActiveCachedTrack(cand) {
+					existing = cand
+					break
+				}
+				if fallback == nil {
+					fallback = cand
+				}
+			}
+		}
+		if existing == nil && cp.MetaKey != "" {
+			if cand := pickPreferredTrack(idx.byMeta[cp.MetaKey]); isActiveCachedTrack(cand) {
+				existing = idx.byKey[cand.TrackKey]
+			} else if fallback == nil && cand != nil {
+				fallback = idx.byKey[cand.TrackKey]
+			}
+		}
+		if existing == nil && cp.FileHash != "" {
+			if cand := pickPreferredTrack(idx.byHash[cp.FileHash]); isActiveCachedTrack(cand) {
+				existing = idx.byKey[cand.TrackKey]
+			} else if fallback == nil && cand != nil {
+				fallback = idx.byKey[cand.TrackKey]
+			}
+		}
+		if existing == nil {
+			existing = fallback
+		}
+	}
+
+	if existing != nil {
 		if cp.MetaKey == "" {
 			cp.MetaKey = existing.MetaKey
 		}
@@ -554,6 +587,33 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 		}
 		if cp.Title != "" {
 			cp.MetaKey = MetaTrackKey(cp.Title, cp.Artist)
+		}
+		// Enrich the original record in place if it was stored under an alternate key.
+		if existing.TrackKey != cp.TrackKey {
+			if existing.FileHash == "" {
+				existing.FileHash = cp.FileHash
+			}
+			if existing.Title == "" {
+				existing.Title = cp.Title
+			}
+			if existing.Artist == "" {
+				existing.Artist = cp.Artist
+			}
+			if existing.DurationSec == 0 {
+				existing.DurationSec = cp.DurationSec
+			}
+			if existing.ChannelID == 0 {
+				existing.ChannelID = cp.ChannelID
+			}
+			if existing.MessageID == 0 {
+				existing.MessageID = cp.MessageID
+			}
+			if existing.FileID == "" {
+				existing.FileID = cp.FileID
+			}
+			if existing.Title != "" {
+				existing.MetaKey = MetaTrackKey(existing.Title, existing.Artist)
+			}
 		}
 	}
 
