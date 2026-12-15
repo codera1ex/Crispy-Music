@@ -17,9 +17,15 @@ import (
 
 // GetLanguage retrieves the language code for a chat.
 func (db *Database) GetLanguage(chatID int64) (string, error) {
+	if db == nil {
+		return "en", nil
+	}
 	key := toKey(chatID)
 	if cached, ok := db.langCache.Get(key); ok {
 		return cached, nil
+	}
+	if db.langDB == nil {
+		return "en", nil
 	}
 
 	ctx, cancel := db.ctx()

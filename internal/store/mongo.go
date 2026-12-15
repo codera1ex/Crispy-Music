@@ -46,7 +46,10 @@ var Instance *Database
 // SetTestDatabase sets a test instance for testing.
 func SetTestDatabase(c *room.Cache[*Chats]) func() {
 	prev := Instance
-	Instance = &Database{chatCache: c}
+	Instance = &Database{
+		chatCache: c,
+		langCache: room.NewCache[string](20 * time.Minute),
+	}
 	return func() { Instance = prev }
 }
 

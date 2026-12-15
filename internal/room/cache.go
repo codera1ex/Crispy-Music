@@ -37,6 +37,10 @@ func NewCache[T any](ttl time.Duration) *Cache[T] {
 
 // Get returns the value for key and true if it exists and has not expired.
 func (c *Cache[T]) Get(key string) (T, bool) {
+	if c == nil {
+		var zero T
+		return zero, false
+	}
 	c.mu.RLock()
 	item, ok := c.data[key]
 	c.mu.RUnlock()
@@ -68,6 +72,9 @@ func (c *Cache[T]) Set(key string, value T) {
 
 // SetWithTTL stores value under key with a custom TTL.
 func (c *Cache[T]) SetWithTTL(key string, value T, ttl time.Duration) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	c.data[key] = Item[T]{
 		Value:      value,
