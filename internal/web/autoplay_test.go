@@ -33,6 +33,7 @@ func setupAutoplayTestHooks(t *testing.T, recs []utils.GetUrlTrack, audioFile st
 	prevRec := recommendationsFetcher
 	prevSearch := searchFallbackFetcher
 	prevDL := trackDownloader
+	prevVCDL := vcTrackDownloader
 
 	recommendationsFetcher = func(_ context.Context, _ int64, _ string, _ int) ([]utils.GetUrlTrack, error) {
 		return recs, nil
@@ -44,11 +45,13 @@ func setupAutoplayTestHooks(t *testing.T, recs []utils.GetUrlTrack, audioFile st
 		dlCalls.Add(1)
 		return audioFile, nil
 	}
+	vcTrackDownloader = trackDownloader
 
 	t.Cleanup(func() {
 		recommendationsFetcher = prevRec
 		searchFallbackFetcher = prevSearch
 		trackDownloader = prevDL
+		vcTrackDownloader = prevVCDL
 	})
 	return &dlCalls
 }
