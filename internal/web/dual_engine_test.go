@@ -1,0 +1,411 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/codera1ex/crispy-music/internal/assistant"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/session"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
+
+	td "github.com/AshokShau/gotdbot"
+)
+
+type mockVCDriver struct {
+	mu          sync.Mutex
+	playCalls   []assistant.PlayRequest
+	pauseCalls  int
+	resumeCalls int
+	seekCalls   []float64
+	stopCalls   int
+	leaveCalls  int
+	playErr     error
+}
+
+func (m *mockVCDriver) Play(_ context.Context, req assistant.PlayRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.playErr != nil {
+		return m.playErr
+	}
+	m.playCalls = append(m.playCalls, req)
+	return nil
+}
+
+func (m *mockVCDriver) Pause(context.Context, string, int64) error {
+	m.mu.Lock()
+	m.pauseCalls++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) Resume(context.Context, string, int64) error {
+	m.mu.Lock()
+	m.resumeCalls++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) Seek(_ context.Context, _ string, _ int64, pos float64) error {
+	m.mu.Lock()
+	m.seekCalls = append(m.seekCalls, pos)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) Stop(context.Context, string, int64) error {
+	m.mu.Lock()
+	m.stopCalls++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) Leave(context.Context, string, int64) error {
+	m.mu.Lock()
+	m.leaveCalls++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) CheckGroupAccess(context.Context, *assistant.Account, int64) error {
+	return nil
+}
+
+func (m *mockVCDriver) ParticipantCount(context.Context, string, int64) (int, error) {
+	return 1, nil
+}
+
+func setupDualTestEnv(t *testing.T, drv assistant.Driver) (*session.Manager, *assistant.Pool) {
+	t.Helper()
+	cleanupDB := store.SetTestDatabase(room.NewCache[*store.Chats](10 * time.Minute))
+	t.Cleanup(cleanupDB)
+
+	mgr := session.NewManager(session.NewMemoryBackend(), session.Config{BootID: "test-boot"})
+	cleanupSess := session.SetDefault(mgr)
+	t.Cleanup(cleanupSess)
+
+	pool := assistant.NewPool(assistant.PoolOptions{
+		Sessions: []config.AssistantSessionConfig{
+			{ID: "vc-1", SessionString: "session-1"},
+			{ID: "vc-2", SessionString: "session-2"},
+		},
+		RestrictionTTL: 2 * time.Hour,
+		Driver:         drv,
+	})
+	cleanupPool := assistant.SetDefaultPool(pool)
+	t.Cleanup(cleanupPool)
+
+	return mgr, pool
+}
+
+func TestMiniAppMusicBlockedWhileVCAssistantActiveAndPrivateTalkAllowed(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, _ := setupDualTestEnv(t, drv)
+	chatID := int64(-1001234567890)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, err := mgr.TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineVCAssistant,
+		Track: session.TrackSnapshot{
+			TrackID:     "trk-vc-1",
+			Title:       "Midnight City",
+			URL:         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+			RequestedBy: "Alice",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{
+		TrackID:     "trk-vc-1",
+		Title:       "Midnight City",
+		URL:         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		RequestedBy: "Alice",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
+		TrackID:  "trk-vc-1",
+		Name:     "Midnight City",
+		User:     "Alice",
+		FilePath: "/tmp/dummy.mp3",
+		Duration: 240,
+	})
+
+	// 1) RoomStateData exposes activeEngine == "vc_assistant", VCSession metadata, JoinURL, and strips AudioURL.
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.ActiveEngine != string(session.EngineVCAssistant) {
+		t.Fatalf("expected activeEngine vc_assistant, got %q", state.ActiveEngine)
+	}
+	if state.VCSession == nil || !state.VCSession.Active || state.VCSession.TrackTitle != "Midnight City" || state.VCSession.RequestedBy != "Alice" || state.VCSession.JoinURL == "" {
+		t.Fatalf("unexpected vcSession metadata: %+v", state.VCSession)
+	}
+	if state.Track != nil && state.Track.AudioURL != "" {
+		t.Fatalf("expected AudioURL stripped while vc_assistant owns room, got %q", state.Track.AudioURL)
+	}
+
+	// 2) WebSocket client music controls are rejected with "vc_assistant_active", while Private Talk (vc_join) stays allowed.
+	client := voiceTestClient(chatID, 9001, true)
+	client.sessionActive = true
+	client.AllowsWriteToPM = true
+	client.CanControl = true
+	client.CanPlay = true
+
+	handleClientMessage(nil, client, ClientMessage{
+		Type:      "pause",
+		RequestID: "req-pause",
+	})
+	var ev struct {
+		Event string `json:"event"`
+		Code  string `json:"code"`
+	}
+	raw := <-client.outbox
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Event != "error" || ev.Code != "vc_assistant_active" {
+		t.Fatalf("expected vc_assistant_active error for WS pause, got %+v", ev)
+	}
+	// Drain ack.
+	<-client.outbox
+
+	// Private Talk join must succeed without vc_assistant_active error.
+	handleClientMessage(nil, client, ClientMessage{
+		Type:      "vc_join",
+		RequestID: "req-vc",
+	})
+	vcRoom := VCManagerInstance.GetOrCreateRoom(chatID)
+	if len(vcRoom.GetState().Participants) != 1 {
+		t.Fatalf("expected Private Talk vc_join to succeed while vc_assistant music active")
+	}
+
+	// 3) HTTP /stream rejects Mini App audio fetch with 409 Conflict when vc_assistant owns lease.
+	HubInstance.mu.Lock()
+	client.streamToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	HubInstance.streamSessions[client.streamToken] = client
+	HubInstance.mu.Unlock()
+	t.Cleanup(func() {
+		HubInstance.mu.Lock()
+		delete(HubInstance.streamSessions, client.streamToken)
+		HubInstance.mu.Unlock()
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/stream?chat_id=-1001234567890&track_id=trk-vc-1&session="+client.streamToken, nil)
+	rec := httptest.NewRecorder()
+	streamHandler(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict from /stream during vc_assistant playback, got %d", rec.Code)
+	}
+}
+
+func TestActiveWebAppTakeoverVsCooldownProtectedNotice(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, _ := setupDualTestEnv(t, drv)
+	chatID := int64(-100222333444)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+		RegisterGroupStatusNotifier(nil)
+	})
+
+	prevCooldown := config.VCNoticeCooldown
+	config.VCNoticeCooldown = 60 * time.Second
+	t.Cleanup(func() { config.VCNoticeCooldown = prevCooldown })
+
+	ctx := context.Background()
+	h, _, err := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Commit(ctx, h, "", session.TrackSnapshot{TrackID: "w1", Title: "Web Track"}); err != nil {
+		t.Fatal(err)
+	}
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineWebApp
+	activeRoom.leaseHandle = h
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+
+	var noticeCount int
+	RegisterGroupStatusNotifier(func(_ *td.Client, _ int64, _ string, _ *td.ReplyMarkupInlineKeyboard) error {
+		noticeCount++
+		return nil
+	})
+
+	// 1) Active Mini App listener present -> keep Mini App running & send deduplicated Open Web App notice.
+	listener := voiceTestClient(chatID, 505, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
+		t.Fatal("failed to register active listener")
+	}
+	listener.touchHeartbeat()
+
+	proceed, err := PrepareGroupCommandPlay(nil, nil, chatID, "Group Song")
+	if err != nil || proceed {
+		t.Fatalf("expected PrepareGroupCommandPlay to keep active WebApp (proceed=%v err=%v)", proceed, err)
+	}
+	if noticeCount != 1 {
+		t.Fatalf("expected 1 notice sent, got %d", noticeCount)
+	}
+
+	// Second /play within cooldown must NOT spam another notice.
+	proceed, err = PrepareGroupCommandPlay(nil, nil, chatID, "Group Song 2")
+	if err != nil || proceed {
+		t.Fatalf("expected PrepareGroupCommandPlay to keep active WebApp on repeat call")
+	}
+	if noticeCount != 1 {
+		t.Fatalf("expected cooldown deduplication to keep noticeCount=1, got %d", noticeCount)
+	}
+
+	// 2) Listener leaves (0 active listeners) -> cleanly stops idle WebApp and allows VC Assistant takeover.
+	HubInstance.Unregister(nil, listener)
+	proceed, err = PrepareGroupCommandPlay(nil, nil, chatID, "Takeover Track")
+	if err != nil || !proceed {
+		t.Fatalf("expected takeover to proceed when 0 active WebApp listeners exist (proceed=%v err=%v)", proceed, err)
+	}
+	_, eff, _ := mgr.Current(ctx, chatID)
+	if eff != session.EngineNone {
+		t.Fatalf("expected idle webapp session stopped for fresh VC acquisition, got %s", eff)
+	}
+}
+
+func TestCommandRoutingBetweenVCAssistantAndWebApp(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-100444555666)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	pool.MarkActive("vc-1", chatID)
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.assistantID = "vc-1"
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk1", Name: "Song", Duration: 180})
+
+	if _, err := Manager.Pause(nil, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Manager.Resume(nil, chatID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Manager.SeekRoom(nil, chatID, 42); err != nil {
+		t.Fatal(err)
+	}
+	Manager.Stop(nil, chatID)
+
+	drv.mu.Lock()
+	defer drv.mu.Unlock()
+	if drv.pauseCalls != 1 || drv.resumeCalls != 1 || len(drv.seekCalls) != 1 || drv.seekCalls[0] != 42 || drv.stopCalls != 1 || drv.leaveCalls != 1 {
+		t.Fatalf("unexpected driver routing calls: pause=%d resume=%d seek=%v stop=%d leave=%d",
+			drv.pauseCalls, drv.resumeCalls, drv.seekCalls, drv.stopCalls, drv.leaveCalls)
+	}
+	if _, eff, _ := mgr.Current(ctx, chatID); eff != session.EngineNone {
+		t.Fatalf("expected session released after Stop, got %s", eff)
+	}
+}
+
+func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-100999111222)
+	t.Cleanup(func() {
+		EmptyVCGrace.Cancel(chatID)
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+		RegisterGroupStatusNotifier(nil)
+	})
+
+	prevToken := config.VCBridgeToken
+	config.VCBridgeToken = "secret-bridge-token"
+	t.Cleanup(func() { config.VCBridgeToken = prevToken })
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	pool.MarkActive("vc-1", chatID)
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.assistantID = "vc-1"
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+	room.ChatCache.SetAutoplay(chatID, true)
+
+	var notices []string
+	RegisterGroupStatusNotifier(func(_ *td.Client, _ int64, htmlText string, _ *td.ReplyMarkupInlineKeyboard) error {
+		notices = append(notices, htmlText)
+		return nil
+	})
+
+	// Unauthorized webhook must fail.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(`{"type":"participants","chatId":-100999111222,"participantCount":0}`))
+	unauthRec := httptest.NewRecorder()
+	vcEventsHandler(nil, unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated webhook, got %d", unauthRec.Code)
+	}
+
+	// Authorized webhook with 0 participants starts 35s grace timer.
+	body := `{"type":"participants","chatId":-100999111222,"participantCount":0}`
+	req := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(body))
+	req.Header.Set("Authorization", "Bearer secret-bridge-token")
+	rec := httptest.NewRecorder()
+	vcEventsHandler(nil, rec, req)
+	if rec.Code != http.StatusOK || !EmptyVCGrace.IsPending(chatID) {
+		t.Fatalf("expected webhook to arm grace timer (code=%d pending=%v)", rec.Code, EmptyVCGrace.IsPending(chatID))
+	}
+
+	// Listener rejoins -> cancels grace timer.
+	rejoinReq := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(`{"type":"participants","chatId":-100999111222,"participantCount":1}`))
+	rejoinReq.Header.Set("Authorization", "Bearer secret-bridge-token")
+	rejoinRec := httptest.NewRecorder()
+	vcEventsHandler(nil, rejoinRec, rejoinReq)
+	if EmptyVCGrace.IsPending(chatID) {
+		t.Fatalf("expected rejoin webhook to cancel grace timer")
+	}
+
+	// Simulate grace expiration cleanup.
+	handleEmptyVCGraceExpired(chatID)
+	if room.ChatCache.GetAutoplay(chatID) {
+		t.Fatalf("expected autoplay disabled on empty VC grace expiry")
+	}
+	if _, eff, _ := mgr.Current(ctx, chatID); eff != session.EngineNone {
+		t.Fatalf("expected session released on empty VC grace expiry, got %s", eff)
+	}
+	if len(notices) != 1 {
+		t.Fatalf("expected 1 empty VC status notice posted, got %d", len(notices))
+	}
+}

@@ -9732,3 +9732,37 @@ input[type="range"]:active:enabled::-webkit-slider-thumb {
     background: rgba(255, 255, 255, 0.06);
     margin: 2px 0;
 }
+
+.vc-engine-banner:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+    border-radius: var(--radius);
+    background: var(--glass);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-surface);
+    backdrop-filter: blur(16px);
+}
+
+.vc-engine-banner-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.vc-engine-banner-copy h2 {
+    font-size: 1.02rem;
+    font-weight: 700;
+    margin: 2px 0 0;
+}
+
+.vc-engine-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}

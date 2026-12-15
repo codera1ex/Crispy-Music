@@ -80,6 +80,10 @@ func streamHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if blocked, _ := IsMiniAppMusicBlocked(chatID); blocked {
+		http.Error(w, "voice chat assistant is active", http.StatusConflict)
+		return
+	}
 
 	ctx := r.Context()
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -209,6 +213,7 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	http.HandleFunc("/api/music-artist", musicArtistHandler)
 	http.HandleFunc("/api/lyrics", lyricsHandler)
 	http.HandleFunc("/api/share", func(w http.ResponseWriter, r *http.Request) { prepareShareHandler(bot, w, r) })
+	http.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
 
 	log.Info("[WebApp] Web App routes registered successfully")
 	go http.ListenAndServe("0.0.0.0:"+config.Port, nil)

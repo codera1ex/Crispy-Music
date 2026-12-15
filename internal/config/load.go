@@ -61,6 +61,7 @@ var (
 
 func LoadEnv() error {
 	loadDevelopers()
+	loadAssistantSessions()
 
 	if OwnerId != 0 && !slices.Contains(DEVS, OwnerId) {
 		DEVS = append(DEVS, OwnerId)

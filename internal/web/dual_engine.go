@@ -1,0 +1,676 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package web
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/codera1ex/crispy-music/internal/assistant"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/session"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
+
+	td "github.com/AshokShau/gotdbot"
+)
+
+// VCSessionInfo exposes active VC Assistant metadata to the Mini App UI while music is locked.
+type VCSessionInfo struct {
+	Active      bool   `json:"active"`
+	Engine      string `json:"engine"`
+	TrackTitle  string `json:"trackTitle,omitempty"`
+	TrackURL    string `json:"trackUrl,omitempty"`
+	RequestedBy string `json:"requestedBy,omitempty"`
+	AssistantID string `json:"assistantId,omitempty"`
+	JoinURL     string `json:"joinUrl,omitempty"`
+}
+
+// GroupPlayOutcome reports the outcome of a `/play` dispatch in a group chat.
+type GroupPlayOutcome string
+
+const (
+	OutcomeStartedVCAssistant GroupPlayOutcome = "started_vc_assistant"
+	OutcomeFallbackWebApp     GroupPlayOutcome = "fallback_webapp"
+	OutcomeWebAppKeptActive   GroupPlayOutcome = "webapp_kept_active"
+	OutcomeTakeoverVC         GroupPlayOutcome = "takeover_vc_assistant"
+)
+
+// GroupPlayResult describes what happened when starting playback in a group.
+type GroupPlayResult struct {
+	Outcome     GroupPlayOutcome
+	AssistantID string
+	NoticeSent  bool
+}
+
+// GroupStatusNotifier posts concise status notices (e.g. Open Web App or Empty VC leave) to a group.
+type GroupStatusNotifier func(bot *td.Client, chatID int64, htmlText string, markup *td.ReplyMarkupInlineKeyboard) error
+
+var (
+	groupStatusNotifierMu sync.RWMutex
+	groupStatusNotifier   GroupStatusNotifier
+
+	EmptyVCGrace = assistant.NewGraceManager(config.VCGracePeriod, handleEmptyVCGraceExpired)
+)
+
+const activeWebListenerHeartbeatWindow = 45 * time.Second
+
+// WebNoticeCooldown controls deduplication of "Open Web App" notices when Mini App has active listeners.
+var webNoticeTracker = struct {
+	mu       sync.Mutex
+	lastSent map[int64]time.Time
+}{
+	lastSent: make(map[int64]time.Time),
+}
+
+// RegisterGroupStatusNotifier registers an optional Telegram notice sender for dual-engine notifications.
+func RegisterGroupStatusNotifier(fn GroupStatusNotifier) {
+	groupStatusNotifierMu.Lock()
+	groupStatusNotifier = fn
+	groupStatusNotifierMu.Unlock()
+}
+
+func removeTrackFromQueueByID(chatID int64, trackID string) {
+	if trackID == "" {
+		return
+	}
+	q := room.ChatCache.GetQueue(chatID)
+	for i := len(q) - 1; i >= 0; i-- {
+		if q[i] != nil && q[i].TrackID == trackID {
+			room.ChatCache.RemoveTrack(chatID, i)
+			return
+		}
+	}
+}
+
+func snapshotFromTrack(song *utils.PlayerCache, requesterID int64) session.TrackSnapshot {
+	if song == nil {
+		return session.TrackSnapshot{}
+	}
+	return session.TrackSnapshot{
+		TrackID:       song.TrackID,
+		Title:         song.Name,
+		URL:           song.URL,
+		Duration:      song.Duration,
+		RequestedBy:   song.User,
+		RequestedByID: requesterID,
+		Thumbnail:     song.Thumbnail,
+		Platform:      song.Platform,
+	}
+}
+
+// NotifyNewTrackRequested cancels any pending 35s empty-VC grace timer immediately.
+func NotifyNewTrackRequested(chatID int64) {
+	EmptyVCGrace.OnNewTrackRequested(chatID)
+}
+
+// PrepareGroupCommandPlay checks whether a group `/play` command should proceed with VC Assistant
+// or defer to an active Mini App session with live listeners. If WebApp is active with zero listeners,
+// it cleanly stops the idle Mini App session so VC Assistant can take over.
+func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, requestedTitle string) (bool, error) {
+	if chatID >= 0 {
+		return true, nil
+	}
+	EmptyVCGrace.OnNewTrackRequested(chatID)
+
+	eff, doc := activeEngineForChat(chatID)
+	if eff != session.EngineWebApp {
+		return true, nil
+	}
+
+	if HubInstance.HasActiveMusicListeners(chatID, activeWebListenerHeartbeatWindow) {
+		if updater != nil && updater.Id != 0 && bot != nil {
+			_ = updater.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+		}
+		var preview *utils.PlayerCache
+		if strings.TrimSpace(requestedTitle) != "" {
+			preview = &utils.PlayerCache{Name: requestedTitle}
+		}
+		sendMiniAppActiveNotice(bot, chatID, preview)
+		return false, nil
+	}
+
+	// No active listeners in Mini App -> stop idle WebApp session and clear stale queue for takeover.
+	Manager.StopWebAppForTakeover(bot, chatID)
+	room.ChatCache.ClearChat(chatID)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_, _, _ = session.Default().TakeoverFromWebApp(ctx, chatID, doc, session.TrackSnapshot{Title: requestedTitle})
+	cancel()
+	// Release immediately so StartGroupVCPlayback acquires fresh two-phase starting lock if queue fails.
+	relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = session.Default().ForceStop(relCtx, chatID)
+	cancelRel()
+	return true, nil
+}
+
+// JoinVoiceChatURL builds a Telegram deep link into a supergroup's Voice Chat.
+func JoinVoiceChatURL(chatID int64) string {
+	if chatID >= -1000000000000 {
+		return ""
+	}
+	internalID := -chatID - 1000000000000
+	if internalID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://t.me/c/%d?voicechat", internalID)
+}
+
+func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	doc, eff, err := session.Default().Current(ctx, chatID)
+	if err != nil {
+		activeRoom := Manager.getOrCreate(nil, chatID)
+		activeRoom.mu.Lock()
+		localEngine := activeRoom.activeEngine
+		activeRoom.mu.Unlock()
+		if localEngine == "" {
+			return session.EngineNone, nil
+		}
+		return localEngine, nil
+	}
+	return eff, doc
+}
+
+// IsMiniAppMusicBlocked reports whether vc_assistant owns the group lease so Mini App music must stay locked.
+func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
+	if chatID >= 0 {
+		return false, nil
+	}
+	eff, doc := activeEngineForChat(chatID)
+	if eff == session.EngineVCAssistant {
+		return true, doc
+	}
+	return false, doc
+}
+
+func buildOpenWebAppKeyboard(bot *td.Client, chatID int64) *td.ReplyMarkupInlineKeyboard {
+	if bot == nil || bot.Me() == nil || bot.Me().Usernames == nil {
+		return nil
+	}
+	username := strings.TrimSpace(bot.Me().Usernames.EditableUsername)
+	if username == "" {
+		return nil
+	}
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "ᴏᴘᴇɴ ᴡᴇʙ ᴀᴘᴘ",
+					Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s/web?startapp=%d", username, chatID)},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+}
+
+func shouldSendWebAppActiveNotice(chatID int64, now time.Time) bool {
+	cooldown := config.VCNoticeCooldown
+	if cooldown <= 0 {
+		cooldown = 60 * time.Second
+	}
+	webNoticeTracker.mu.Lock()
+	defer webNoticeTracker.mu.Unlock()
+	if prev, ok := webNoticeTracker.lastSent[chatID]; ok && now.Sub(prev) < cooldown {
+		return false
+	}
+	webNoticeTracker.lastSent[chatID] = now
+	return true
+}
+
+func clearWebAppActiveNoticeCooldown(chatID int64) {
+	webNoticeTracker.mu.Lock()
+	delete(webNoticeTracker.lastSent, chatID)
+	webNoticeTracker.mu.Unlock()
+}
+
+func sendGroupNotice(bot *td.Client, chatID int64, htmlText string, markup *td.ReplyMarkupInlineKeyboard) {
+	groupStatusNotifierMu.RLock()
+	notifier := groupStatusNotifier
+	groupStatusNotifierMu.RUnlock()
+	if notifier != nil {
+		_ = notifier(bot, chatID, htmlText, markup)
+		return
+	}
+	if bot == nil || chatID == 0 {
+		return
+	}
+	_, _ = bot.SendMessage(chatID, htmlText, &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+}
+
+func sendMiniAppActiveNotice(bot *td.Client, chatID int64, song *utils.PlayerCache) bool {
+	if !shouldSendWebAppActiveNotice(chatID, time.Now()) {
+		return false
+	}
+	title := "Mini App session"
+	if song != nil && strings.TrimSpace(song.Name) != "" {
+		title = html.EscapeString(song.Name)
+	}
+	text := fmt.Sprintf(
+		"🌐 <b>ᴍɪɴɪ ᴀᴘᴘ ᴍᴜsɪᴄ ᴀᴄᴛɪᴠᴇ</b>\n\n"+
+			"<blockquote>Listeners are currently streaming in the Web Player.\n"+
+			"✦ <b>ʀᴇǫᴜᴇsᴛ :-</b> %s\n\n"+
+			"Open the Web App to queue or listen along without interrupting active listeners.</blockquote>",
+		title,
+	)
+	sendGroupNotice(bot, chatID, text, buildOpenWebAppKeyboard(bot, chatID))
+	return true
+}
+
+func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.LeaseHandle, assistantID string) {
+	r.stopLeaseHeartbeatLocked()
+	if handle == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.heartbeatCancel = cancel
+	chatID := r.RoomID
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				track := room.ChatCache.GetPlayingTrack(chatID)
+				var snap *session.TrackSnapshot
+				if track != nil {
+					s := snapshotFromTrack(track, 0)
+					snap = &s
+				}
+				renewCtx, cancelRenew := context.WithTimeout(context.Background(), 3*time.Second)
+				_, err := session.Default().RenewHeartbeat(renewCtx, handle, assistantID, snap)
+				cancelRenew()
+				if err != nil {
+					if errors.Is(err, session.ErrLeaseLost) {
+						return
+					}
+				}
+			}
+		}
+	}()
+	_ = bot
+}
+
+func (r *RoomState) stopLeaseHeartbeatLocked() {
+	if r.heartbeatCancel != nil {
+		r.heartbeatCancel()
+		r.heartbeatCancel = nil
+	}
+}
+
+// StopWebAppForTakeover cleanly shuts down an idle Mini App playback session before VC Assistant takeover.
+func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64) {
+	activeRoom := m.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.cancelGraceTimerLocked()
+	activeRoom.cancelTrackEndTimerLocked()
+	activeRoom.stopLeaseHeartbeatLocked()
+	if activeRoom.autoplayCancel != nil {
+		activeRoom.autoplayCancel()
+		activeRoom.autoplayCancel = nil
+	}
+	activeRoom.Status = "stopped"
+	activeRoom.Position = 0
+	activeRoom.ServerTime = time.Now().UnixMilli()
+	activeRoom.currentTrackID = ""
+	activeRoom.leaseHandle = nil
+	activeRoom.activeEngine = session.EngineNone
+	activeRoom.assistantID = ""
+	disk.SetPlaying(chatID, "")
+	activeRoom.isTransitioning = false
+	activeRoom.transitionID++
+	activeRoom.nextTracks = nil
+	activeRoom.autoplaySeed = nil
+	activeRoom.mu.Unlock()
+
+	clearWebAppActiveNoticeCooldown(chatID)
+	HubInstance.BroadcastRoomState(bot, chatID)
+}
+
+// AcquireWebAppLeaseForPlayback attempts to acquire or reuse a WebApp starting/active lease.
+// It fails with session.ErrVCAssistantActive if vc_assistant currently owns the room.
+func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *utils.PlayerCache, requesterID int64) (*session.LeaseHandle, bool, error) {
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	existingEngine := activeRoom.activeEngine
+	existingHandle := activeRoom.leaseHandle
+	activeRoom.mu.Unlock()
+
+	if existingEngine == session.EngineWebApp && existingHandle != nil {
+		snap := snapshotFromTrack(song, requesterID)
+		if _, err := session.Default().RenewHeartbeat(ctx, existingHandle, "", &snap); err == nil {
+			return existingHandle, false, nil
+		}
+	}
+
+	handle, _, err := session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineWebApp,
+		Track:  snapshotFromTrack(song, requesterID),
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return handle, true, nil
+}
+
+// StartGroupVCPlayback executes dual-mode group `/play` start/takeover with commit-only-after-start.
+// In groups (`chatID < 0`), VC Assistant is the default engine unless active Mini App listeners exist.
+func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache, requesterID int64, force bool) (*GroupPlayResult, error) {
+	if song == nil {
+		return nil, errors.New("nil track")
+	}
+	if chatID >= 0 {
+		// Private chats always run on WebApp mode.
+		if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
+			return nil, err
+		}
+		return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
+	}
+
+	EmptyVCGrace.OnNewTrackRequested(chatID)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	snap := snapshotFromTrack(song, requesterID)
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	localEngine := activeRoom.activeEngine
+	localHandle := activeRoom.leaseHandle
+	localAssistant := activeRoom.assistantID
+	activeRoom.mu.Unlock()
+
+	var handle *session.LeaseHandle
+	var outcome = OutcomeStartedVCAssistant
+	needCommit := true
+
+	if localEngine == session.EngineVCAssistant && localHandle != nil {
+		// Already holding vc_assistant lease -> keep lease and switch/start track cleanly.
+		if _, err := session.Default().RenewHeartbeat(ctx, localHandle, localAssistant, &snap); err == nil {
+			handle = localHandle
+			needCommit = false
+		}
+	}
+
+	if handle == nil {
+		var acquireErr error
+		handle, _, acquireErr = session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
+			ChatID:                chatID,
+			Engine:                session.EngineVCAssistant,
+			Track:                 snap,
+			PreemptStartingWebApp: true,
+		})
+		if acquireErr != nil {
+			var conflict *session.ConflictError
+			if errors.As(acquireErr, &conflict) && errors.Is(acquireErr, session.ErrWebAppActive) {
+				if HubInstance.HasActiveMusicListeners(chatID, activeWebListenerHeartbeatWindow) {
+					// Active Mini App listeners exist -> keep Mini App running & send deduplicated Open Web App notice.
+					if force {
+						room.ChatCache.RemoveTrack(chatID, 0)
+					} else {
+						removeTrackFromQueueByID(chatID, song.TrackID)
+					}
+					if reply != nil && reply.Id != 0 && bot != nil {
+						_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+					}
+					sent := sendMiniAppActiveNotice(bot, chatID, song)
+					return &GroupPlayResult{
+						Outcome:    OutcomeWebAppKeptActive,
+						NoticeSent: sent,
+					}, nil
+				}
+
+				// No active Mini App listeners -> cleanly close WebApp music session & take over with VC Assistant.
+				Manager.StopWebAppForTakeover(bot, chatID)
+				takeoverHandle, _, takeoverErr := session.Default().TakeoverFromWebApp(ctx, chatID, conflict.Current, snap)
+				if takeoverErr != nil {
+					return nil, takeoverErr
+				}
+				handle = takeoverHandle
+				outcome = OutcomeTakeoverVC
+			} else if errors.Is(acquireErr, session.ErrVCAssistantActive) {
+				// Another concurrent /play already started vc_assistant; check if we hold active lease or retry acquire.
+				return nil, acquireErr
+			} else {
+				return nil, acquireErr
+			}
+		}
+	}
+
+	// Ensure uncommitted starting lock is ALWAYS released on failure (commit-only-after-start).
+	committed := false
+	defer func() {
+		if !committed && needCommit && handle != nil {
+			relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = session.Default().Release(relCtx, handle)
+			cancelRel()
+		}
+	}()
+
+	value := *song
+	songCopy := &value
+
+	if songCopy.FilePath == "" {
+		dlPath, err := stream.DlCachedTrack(songCopy, bot, nil)
+		songCopy.FilePath = dlPath
+		if err != nil || songCopy.FilePath == "" {
+			return nil, fmt.Errorf("track download failed: %w", err)
+		}
+	}
+
+	releaseDisk := disk.Hold(songCopy.FilePath)
+	defer releaseDisk()
+
+	if songCopy.Duration == 0 {
+		songCopy.Duration = utils.GetMediaDuration(songCopy.FilePath)
+	}
+	if !room.ChatCache.UpdatePlayingMedia(chatID, songCopy.TrackID, songCopy.FilePath, songCopy.Duration) {
+		return nil, errors.New("track was removed from queue before start")
+	}
+
+	pool := assistant.DefaultPool()
+	if !pool.HasAssistants() || pool.Driver() == nil {
+		if config.VCAllowWebAppFallback {
+			if needCommit && handle != nil {
+				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = session.Default().Release(relCtx, handle)
+				cancelRel()
+				handle = nil
+			}
+			if err := PlayTrackWithMessage(bot, reply, chatID, songCopy); err != nil {
+				return nil, err
+			}
+			return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
+		}
+		if !pool.HasAssistants() {
+			return nil, assistant.ErrNoAssistantsConfigured
+		}
+		return nil, assistant.ErrBridgeNotConfigured
+	}
+
+	acc, playErr := pool.PlayWithFailover(ctx, assistant.PlayRequest{
+		ChatID:   chatID,
+		TrackID:  songCopy.TrackID,
+		Title:    songCopy.Name,
+		FilePath: songCopy.FilePath,
+		Duration: songCopy.Duration,
+	}, nil)
+	if playErr != nil {
+		return nil, playErr
+	}
+
+	if needCommit {
+		if _, commitErr := session.Default().Commit(ctx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
+			_ = pool.Driver().Stop(ctx, acc.ID, chatID)
+			_ = pool.Driver().Leave(ctx, acc.ID, chatID)
+			pool.MarkInactive(acc.ID, chatID)
+			return nil, commitErr
+		}
+	} else {
+		_, _ = session.Default().RenewHeartbeat(ctx, handle, acc.ID, &snap)
+	}
+	committed = true
+
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = handle
+	activeRoom.assistantID = acc.ID
+	activeRoom.startLeaseHeartbeatLocked(bot, handle, acc.ID)
+	activeRoom.mu.Unlock()
+
+	Manager.playTrack(bot, chatID, songCopy)
+	clearWebAppActiveNoticeCooldown(chatID)
+
+	nowPlayingNotifierMu.RLock()
+	notifier := nowPlayingNotifier
+	nowPlayingNotifierMu.RUnlock()
+	if notifier != nil && bot != nil {
+		_ = notifier(bot, reply, chatID, songCopy)
+	}
+
+	return &GroupPlayResult{
+		Outcome:     outcome,
+		AssistantID: acc.ID,
+	}, nil
+}
+
+func vcControlActive(chatID int64) (assistantID string, drv assistant.Driver, ok bool) {
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	engine := activeRoom.activeEngine
+	aid := activeRoom.assistantID
+	activeRoom.mu.Unlock()
+
+	if engine != session.EngineVCAssistant {
+		return "", nil, false
+	}
+	pool := assistant.DefaultPool()
+	if aid == "" {
+		aid = pool.ActiveAssistantForChat(chatID)
+	}
+	return aid, pool.Driver(), pool.Driver() != nil && aid != ""
+}
+
+func handleEmptyVCGraceExpired(chatID int64) {
+	room.ChatCache.SetAutoplay(chatID, false)
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	bot := activeRoom.BotClient
+	engine := activeRoom.activeEngine
+	aid := activeRoom.assistantID
+	activeRoom.mu.Unlock()
+
+	if engine != session.EngineVCAssistant {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool := assistant.DefaultPool()
+	if aid == "" {
+		aid = pool.ActiveAssistantForChat(chatID)
+	}
+	if drv := pool.Driver(); drv != nil && aid != "" {
+		_ = drv.Stop(ctx, aid, chatID)
+		_ = drv.Leave(ctx, aid, chatID)
+	}
+	pool.MarkInactive(aid, chatID)
+
+	Manager.Stop(bot, chatID)
+
+	notice := fmt.Sprintf(
+		"🔇 <b>ᴠᴏɪᴄᴇ ᴄʜᴀᴛ ᴇᴍᴘᴛʏ</b>\n\n"+
+			"<blockquote>No listeners stayed in Voice Chat for <code>%ds</code>.\n"+
+			"Autoplay stopped and the assistant left the call.</blockquote>",
+		int(EmptyVCGrace.Duration().Seconds()),
+	)
+	sendGroupNotice(bot, chatID, notice, nil)
+}
+
+// HandleVCParticipantUpdate routes participant count updates into the 35s empty-VC grace timer.
+func HandleVCParticipantUpdate(chatID int64, participantCount int) {
+	eff, _ := activeEngineForChat(chatID)
+	vcActive := eff == session.EngineVCAssistant
+	EmptyVCGrace.OnParticipantCount(chatID, participantCount, vcActive)
+}
+
+func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	expectedToken := strings.TrimSpace(config.VCBridgeToken)
+	if expectedToken != "" {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		gotToken := strings.TrimPrefix(auth, "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(gotToken), []byte(expectedToken)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	var evt struct {
+		Type             string `json:"type"`
+		ChatID           int64  `json:"chatId"`
+		AssistantID      string `json:"assistantId,omitempty"`
+		ParticipantCount int    `json:"participantCount,omitempty"`
+		TrackID          string `json:"trackId,omitempty"`
+		Code             string `json:"code,omitempty"`
+		Error            string `json:"error,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&evt); err != nil {
+		http.Error(w, "invalid payload", http.StatusBadRequest)
+		return
+	}
+	if evt.ChatID == 0 {
+		http.Error(w, "chatId required", http.StatusBadRequest)
+		return
+	}
+
+	switch evt.Type {
+	case "participants":
+		HandleVCParticipantUpdate(evt.ChatID, evt.ParticipantCount)
+	case "track_end":
+		go func() {
+			_ = playNextForTrack(bot, evt.ChatID, evt.TrackID)
+		}()
+	case "error":
+		if evt.AssistantID != "" && evt.Error != "" {
+			assistant.DefaultPool().RecordError(evt.AssistantID, evt.ChatID, &assistant.BridgeError{
+				Code:    evt.Code,
+				Message: evt.Error,
+			})
+		}
+	default:
+		http.Error(w, "unknown event type", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}

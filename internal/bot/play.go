@@ -7,6 +7,8 @@
 package bot
 
 import (
+	"errors"
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -211,6 +213,10 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	}
 	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
+	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, saveCache.Name); !proceed || prepErr != nil {
+		return prepErr
+	}
+
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
 		return err
 	}
@@ -230,7 +236,7 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 
 	saveCache.FilePath = filePath
 
-	return web.PlayTrackWithMessage(c, updater, chatId, &saveCache)
+	return startResolvedPlayback(c, m, updater, chatId, &saveCache, force)
 }
 
 func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
@@ -281,6 +287,10 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	}
 	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
+	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, saveCache.Name); !proceed || prepErr != nil {
+		return prepErr
+	}
+
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
 		return err
 	}
@@ -297,7 +307,45 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		saveCache.FilePath = dlResult
 	}
 
-	return web.PlayTrackWithMessage(c, updater, chatId, &saveCache)
+	return startResolvedPlayback(c, m, updater, chatId, &saveCache, force)
+}
+
+func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool) error {
+	if chatId >= 0 {
+		return web.PlayTrackWithMessage(c, updater, chatId, saveCache)
+	}
+	var senderID int64
+	if m != nil {
+		senderID = m.SenderID()
+	}
+	res, err := web.StartGroupVCPlayback(c, updater, chatId, saveCache, senderID, force)
+	if err != nil {
+		room.ChatCache.RemoveCurrentSong(chatId)
+		msgText := formatVCStartError(err)
+		if updater != nil && updater.Id != 0 {
+			_, _ = updater.EditText(c, msgText, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
+		} else {
+			_, _ = c.SendMessage(chatId, msgText, &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
+		}
+		return err
+	}
+	_ = res
+	return nil
+}
+
+func formatVCStartError(err error) string {
+	switch {
+	case errors.Is(err, assistant.ErrAllAssistantsRestricted):
+		return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<blockquote>All Voice Chat assistants are currently restricted in this group.\nUnban the assistant and let an admin run <code>/reload</code> to recheck.</blockquote>"
+	case errors.Is(err, assistant.ErrNoAssistantsConfigured), errors.Is(err, assistant.ErrBridgeNotConfigured):
+		return "⚠ <b>ᴠᴄ ᴀssɪsᴛᴀɴᴛ ᴜɴᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n<blockquote>Voice Chat assistant bridge or sessions are not configured yet.</blockquote>"
+	default:
+		ce := assistant.ClassifyError(err)
+		if ce.Kind == assistant.ErrKindTransient {
+			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Voice Chat connection timed out or hit a rate limit. Please try <code>/play</code> again shortly.</blockquote>"
+		}
+		return "⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ sᴛᴀʀᴛ ᴠᴏɪᴄᴇ ᴄʜᴀᴛ</b>\n\n<blockquote>Could not start Voice Chat playback right now. Try again shortly.</blockquote>"
+	}
 }
 
 func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, tracks []utils.GetUrlTrack, chatId int64, force bool) error {
@@ -327,6 +375,10 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		return err
 	}
 
+	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, tracksToAdd[0].Name); !proceed || prepErr != nil {
+		return prepErr
+	}
+
 	var startLen int
 
 	if force {
@@ -350,7 +402,7 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 
 	if startLen == 0 {
 		firstTrack := tracksToAdd[0]
-		return web.PlayTrackWithMessage(c, updater, chatId, firstTrack)
+		return startResolvedPlayback(c, m, updater, chatId, firstTrack, force)
 	}
 
 	var totalDuration int32

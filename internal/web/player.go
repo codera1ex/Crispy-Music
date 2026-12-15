@@ -7,7 +7,9 @@
 package web
 
 import (
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/utils"
@@ -57,6 +59,8 @@ type RoomStateData struct {
 	ChatCooldown int              `json:"chatCooldown"`
 	ChatSettings *store.ChatSettings `json:"chatSettings,omitempty"`
 	VC           VCRoomState      `json:"vc"`
+	ActiveEngine string           `json:"activeEngine"`
+	VCSession    *VCSessionInfo   `json:"vcSession,omitempty"`
 }
 
 type EventMessage struct {
@@ -79,6 +83,10 @@ type RoomState struct {
 	nextTracks      []*utils.PlayerCache
 	autoplaySeed    *utils.PlayerCache
 	autoplayCancel  context.CancelFunc
+	leaseHandle     *session.LeaseHandle
+	activeEngine    session.EngineType
+	assistantID     string
+	heartbeatCancel context.CancelFunc
 }
 
 type RoomPlayerManager struct {
@@ -205,7 +213,7 @@ func (m *RoomPlayerManager) CheckListenersCount(bot *td.Client, chatID int64) {
 	activeRoom.mu.Lock()
 	defer activeRoom.mu.Unlock()
 
-	if activeRoom.Status == "stopped" {
+	if activeRoom.Status == "stopped" || activeRoom.activeEngine == session.EngineVCAssistant {
 		return
 	}
 
@@ -252,6 +260,16 @@ func (m *RoomPlayerManager) Pause(c *td.Client, chatID int64) (float64, error) {
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.mu.Unlock()
 
+	if aid, drv, ok := vcControlActive(chatID); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := drv.Pause(ctx, aid, chatID)
+		cancel()
+		if err != nil {
+			assistant.DefaultPool().RecordError(aid, chatID, err)
+			return pos, err
+		}
+	}
+
 	HubInstance.BroadcastRoomState(c, chatID)
 	return pos, nil
 }
@@ -268,6 +286,16 @@ func (m *RoomPlayerManager) Resume(c *td.Client, chatID int64) (float64, error) 
 		activeRoom.scheduleTrackEndTimerLocked(track.Duration, pos)
 	}
 	activeRoom.mu.Unlock()
+
+	if aid, drv, ok := vcControlActive(chatID); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := drv.Resume(ctx, aid, chatID)
+		cancel()
+		if err != nil {
+			assistant.DefaultPool().RecordError(aid, chatID, err)
+			return pos, err
+		}
+	}
 
 	HubInstance.BroadcastRoomState(c, chatID)
 	return pos, nil
@@ -292,6 +320,16 @@ func (m *RoomPlayerManager) SeekRoom(c *td.Client, chatID int64, seconds float64
 	}
 	activeRoom.mu.Unlock()
 
+	if aid, drv, ok := vcControlActive(chatID); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := drv.Seek(ctx, aid, chatID, pos)
+		cancel()
+		if err != nil {
+			assistant.DefaultPool().RecordError(aid, chatID, err)
+			return pos, err
+		}
+	}
+
 	HubInstance.BroadcastRoomState(c, chatID)
 	return pos, nil
 }
@@ -301,6 +339,9 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.mu.Lock()
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
+	activeRoom.stopLeaseHeartbeatLocked()
+	prevEngine := activeRoom.activeEngine
+	prevAssistant := activeRoom.assistantID
 	if activeRoom.autoplayCancel != nil {
 		activeRoom.autoplayCancel()
 		activeRoom.autoplayCancel = nil
@@ -309,6 +350,9 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.Position = 0
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.currentTrackID = ""
+	activeRoom.leaseHandle = nil
+	activeRoom.activeEngine = session.EngineNone
+	activeRoom.assistantID = ""
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
@@ -316,6 +360,27 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.autoplaySeed = nil
 	room.ChatCache.ClearChat(chatID)
 	activeRoom.mu.Unlock()
+
+	EmptyVCGrace.Cancel(chatID)
+	clearWebAppActiveNoticeCooldown(chatID)
+
+	if prevEngine == session.EngineVCAssistant {
+		pool := assistant.DefaultPool()
+		if prevAssistant == "" {
+			prevAssistant = pool.ActiveAssistantForChat(chatID)
+		}
+		if drv := pool.Driver(); drv != nil && prevAssistant != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			_ = drv.Stop(ctx, prevAssistant, chatID)
+			_ = drv.Leave(ctx, prevAssistant, chatID)
+			cancel()
+		}
+		pool.MarkInactive(prevAssistant, chatID)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = session.Default().ForceStop(ctx, chatID)
+	cancel()
 
 	HubInstance.BroadcastRoomState(c, chatID)
 }
@@ -425,6 +490,30 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	vcRoom := VCManagerInstance.GetOrCreateRoom(chatID)
 	vcState := vcRoom.GetState()
 
+	effEngine, sessionDoc := activeEngineForChat(chatID)
+	var vcSession *VCSessionInfo
+	if effEngine == session.EngineVCAssistant {
+		if trackData != nil {
+			trackData.AudioURL = ""
+		}
+		vcSession = &VCSessionInfo{
+			Active:  true,
+			Engine:  string(session.EngineVCAssistant),
+			JoinURL: JoinVoiceChatURL(chatID),
+		}
+		if sessionDoc != nil {
+			vcSession.TrackTitle = sessionDoc.Track.Title
+			vcSession.TrackURL = sessionDoc.Track.URL
+			vcSession.RequestedBy = sessionDoc.Track.RequestedBy
+			vcSession.AssistantID = sessionDoc.AssistantID
+		}
+		if vcSession.TrackTitle == "" && playingTrack != nil {
+			vcSession.TrackTitle = playingTrack.Name
+			vcSession.TrackURL = playingTrack.URL
+			vcSession.RequestedBy = playingTrack.User
+		}
+	}
+
 	return RoomStateData{
 		RoomID: chatID,
 		Track:  trackData,
@@ -442,5 +531,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 		ChatCooldown: chatCooldown,
 		ChatSettings: chatSettings,
 		VC:           vcState,
+		ActiveEngine: string(effEngine),
+		VCSession:    vcSession,
 	}
 }

@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f6f3fa">
     <title>Melody Music — ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪</title>
-    <link rel="stylesheet" href="/static/style.css?v=199">
+    <link rel="stylesheet" href="/static/style.css?v=200">
     <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
-    <script type="module" src="/static/app.js?v=181"></script>
+    <script type="module" src="/static/app.js?v=182"></script>
 </head>
 <body class="session-blocked" data-view="home" data-playback="idle">
 <div id="melody-splash" class="melody-splash" role="status" aria-live="polite" aria-label="Loading ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪">
@@ -151,6 +151,21 @@
             </div>
             <div class="home-room-heading"><span>Your room</span><button id="home-listeners" class="home-room-presence"
                 data-action="open-listeners" aria-label="See who is listening">Room ready</button></div>
+            <section id="vc-engine-banner" class="vc-engine-banner" aria-live="polite" hidden>
+                <div class="vc-engine-banner-copy">
+                    <span class="status-chip">Voice Chat Active · VC Assistant</span>
+                    <h2 id="vc-engine-track">Voice Chat stream active</h2>
+                    <p id="vc-engine-requester" class="muted">Playing in Telegram Voice Chat</p>
+                </div>
+                <div class="vc-engine-banner-actions">
+                    <button id="vc-engine-join-btn" type="button" class="button primary" data-action="join-telegram-vc">
+                        <span>Join Voice Chat</span>
+                    </button>
+                    <button type="button" class="button quiet" data-action="open-voice">
+                        <span>Private Talk</span>
+                    </button>
+                </div>
+            </section>
             <article class="now-feature is-empty"><span class="idle-symbol" aria-hidden="true"><svg class="icon"><use
                                 href="/static/assets/icons.svg?v=90#music"/></svg></span>
                 <button class="feature-artwork" data-action="expand-player" aria-label="Open now playing"><img

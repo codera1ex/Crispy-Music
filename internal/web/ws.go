@@ -9,6 +9,7 @@ package web
 import (
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
@@ -51,6 +52,7 @@ type Client struct {
 	sessionActive   bool
 	sessionEnded    bool
 	streamToken     string
+	lastHeartbeat   time.Time
 	cancelCleanup   func(int64)
 }
 
@@ -161,6 +163,24 @@ func (c *Client) SetUser(userID int64, initData *tgwebapp.WebAppInitData, allows
 	c.InitData = initData
 	c.TelegramContext = telegramContext(initData)
 	c.AllowsWriteToPM = allowsWrite
+	c.lastHeartbeat = time.Now()
+}
+
+func (c *Client) touchHeartbeat() {
+	c.mu.Lock()
+	c.lastHeartbeat = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *Client) isHeartbeatFresh(maxAge time.Duration, now time.Time) bool {
+	c.mu.RLock()
+	active := c.sessionActive && !c.sessionEnded
+	hb := c.lastHeartbeat
+	c.mu.RUnlock()
+	if !active || hb.IsZero() {
+		return false
+	}
+	return now.Sub(hb) <= maxAge
 }
 
 func (c *Client) GetTelegramContext() TelegramWebAppContext {
@@ -364,6 +384,26 @@ func (h *Hub) GetListeners(roomID int64) []ListenerInfo {
 	}
 
 	return listeners
+}
+
+// HasActiveMusicListeners reports whether at least one connected Mini App client in roomID
+// has sent a fresh heartbeat within maxAge.
+func (h *Hub) HasActiveMusicListeners(roomID int64, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		maxAge = 45 * time.Second
+	}
+	now := time.Now()
+	h.mu.RLock()
+	clients := make([]*Client, len(h.clients[roomID]))
+	copy(clients, h.clients[roomID])
+	h.mu.RUnlock()
+
+	for _, client := range clients {
+		if client != nil && client.isHeartbeatFresh(maxAge, now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Hub) BroadcastRoomState(c *td.Client, roomID int64) {
@@ -599,6 +639,13 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 				return
 			}
 		}
+		if isMusicControlWSCommand(msg.Type) {
+			if blocked, _ := IsMiniAppMusicBlocked(client.RoomID); blocked {
+				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
+				HubInstance.BroadcastRoomState(bot, client.RoomID)
+				return
+			}
+		}
 	}
 	if err := validateClientMessage(msg); err != nil {
 		sendError(client, err.Error())
@@ -719,6 +766,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		client.sendUserInfo()
 
 	case "ping":
+		client.touchHeartbeat()
 		pong := map[string]any{
 			"event": "pong",
 			"data": map[string]any{
@@ -974,6 +1022,22 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		} else {
 			sendError(client, "Invalid track or query provided.")
 			return
+		}
+
+		if msg.Force || !room.ChatCache.IsActive(client.RoomID) {
+			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
+			h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, saveCache, userID)
+			cancelAcq()
+			if acqErr != nil {
+				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
+				HubInstance.BroadcastRoomState(bot, client.RoomID)
+				return
+			}
+			if needCommit && h != nil && !msg.Force && room.ChatCache.IsActive(client.RoomID) {
+				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = session.Default().Release(relCtx, h)
+				cancelRel()
+			}
 		}
 
 		if msg.Force {
@@ -1516,6 +1580,16 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendError(client, "No playable tracks from this playlist could be added.")
 			return
 		}
+		if msg.Type == "play_playlist" || !room.ChatCache.IsActive(client.RoomID) {
+			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, selected[0], userID)
+			cancelAcq()
+			if acqErr != nil {
+				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
+				HubInstance.BroadcastRoomState(bot, client.RoomID)
+				return
+			}
+		}
 		if msg.Type == "play_playlist" {
 			SetPlaybackSequence(bot, client.RoomID, selected[1:], true)
 			qLen := room.ChatCache.AddSongToFront(client.RoomID, selected[0])
@@ -1714,5 +1788,16 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			"data":  map[string]any{"id": msgID, "sender": "", "userId": userID},
 		})
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
+	}
 }
+
+func isMusicControlWSCommand(msgType string) bool {
+	switch msgType {
+	case "play", "enqueue", "play_collection", "play_playlist", "enqueue_playlist",
+		"pause", "resume", "seek", "skip", "play_up_next", "track_end", "stop",
+		"loop", "autoplay", "remove", "clear_queue", "shuffle_queue":
+		return true
+	default:
+		return false
+	}
 }

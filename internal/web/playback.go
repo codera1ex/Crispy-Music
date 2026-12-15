@@ -7,9 +7,11 @@
 package web
 
 import (
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
@@ -427,6 +429,9 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		}
 		return nil
 	}
+	currentEngine := activeRoom.activeEngine
+	currentLease := activeRoom.leaseHandle
+	currentAssistant := activeRoom.assistantID
 	activeRoom.currentTrackID = song.TrackID
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.Status = "loading"
@@ -434,6 +439,33 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.isTransitioning = false
 	activeRoom.mu.Unlock()
+
+	var webHandle *session.LeaseHandle
+	var webNeedCommit bool
+	leaseCommitted := false
+	defer func() {
+		if !leaseCommitted && webNeedCommit && webHandle != nil {
+			relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = session.Default().Release(relCtx, webHandle)
+			cancelRel()
+		}
+	}()
+
+	if currentEngine != session.EngineVCAssistant {
+		acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
+		h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, chatID, song, 0)
+		cancelAcq()
+		if acqErr != nil {
+			if reply != nil && reply.Id != 0 && bot != nil {
+				_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+			}
+			HubInstance.BroadcastRoomState(bot, chatID)
+			return acqErr
+		}
+		webHandle = h
+		webNeedCommit = needCommit
+	}
+
 	HubInstance.BroadcastRoomState(bot, chatID)
 
 	if song.FilePath == "" {
@@ -466,6 +498,63 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 	if song.Platform == utils.Telegram && song.Thumbnail != "" {
 		room.ChatCache.UpdatePlayingArtwork(chatID, song.TrackID, song.Thumbnail)
+	}
+
+	if currentEngine == session.EngineVCAssistant {
+		pool := assistant.DefaultPool()
+		vcCtx, cancelVC := context.WithTimeout(context.Background(), 20*time.Second)
+		acc, vcErr := pool.PlayWithFailover(vcCtx, assistant.PlayRequest{
+			ChatID:   chatID,
+			TrackID:  song.TrackID,
+			Title:    song.Name,
+			FilePath: song.FilePath,
+			Duration: song.Duration,
+		}, nil)
+		cancelVC()
+		if vcErr != nil {
+			if reply != nil && reply.Id != 0 {
+				_, _ = reply.EditText(bot, "⚠ <b>Voice Chat Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
+			}
+			activeRoom.mu.Lock()
+			activeRoom.isTransitioning = false
+			activeRoom.mu.Unlock()
+			return playNextForTrack(bot, chatID, song.TrackID)
+		}
+		if currentLease != nil {
+			snap := snapshotFromTrack(song, 0)
+			renewCtx, cancelRenew := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _ = session.Default().RenewHeartbeat(renewCtx, currentLease, acc.ID, &snap)
+			cancelRenew()
+		}
+		if acc.ID != currentAssistant {
+			activeRoom.mu.Lock()
+			activeRoom.assistantID = acc.ID
+			activeRoom.mu.Unlock()
+		}
+	} else {
+		commitCtx, cancelCommit := context.WithTimeout(context.Background(), 3*time.Second)
+		if webNeedCommit {
+			_, commitErr := session.Default().Commit(commitCtx, webHandle, "", snapshotFromTrack(song, 0))
+			cancelCommit()
+			if commitErr != nil {
+				if reply != nil && reply.Id != 0 && bot != nil {
+					_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+				}
+				HubInstance.BroadcastRoomState(bot, chatID)
+				return commitErr
+			}
+		} else {
+			snap := snapshotFromTrack(song, 0)
+			_, _ = session.Default().RenewHeartbeat(commitCtx, webHandle, "", &snap)
+			cancelCommit()
+		}
+		leaseCommitted = true
+		activeRoom.mu.Lock()
+		activeRoom.activeEngine = session.EngineWebApp
+		activeRoom.leaseHandle = webHandle
+		activeRoom.assistantID = ""
+		activeRoom.startLeaseHeartbeatLocked(bot, webHandle, "")
+		activeRoom.mu.Unlock()
 	}
 
 	title := html.EscapeString(song.Name)

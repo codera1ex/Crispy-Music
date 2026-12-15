@@ -103,6 +103,7 @@ export function createPlayback(audio) {
     }
 
     function readyToPlay() {
+        if (state.room?.activeEngine === 'vc_assistant') return false;
         return !isMuted() && state.connection === 'connected' && state.permissions.userId && state.joinedListening && state.room?.playback.status === 'playing' && state.room?.track?.ready !== false && source && mediaAvailable && !disposed;
     }
 
@@ -200,6 +201,13 @@ export function createPlayback(audio) {
 
     function synchronize() {
         if (disposed) return;
+        if (state.room?.activeEngine === 'vc_assistant') {
+            activeTrackKey = '';
+            if (source) load('');
+            audio.pause();
+            status('Playing in Voice Chat');
+            return;
+        }
         const track = state.room?.track;
         const baseUrl = track && track.ready !== false ? safeURL(track.audioUrl) : '';
         const trackKey = track ? `${track.id ?? ''}|${track.url ?? ''}|${baseUrl}` : '';

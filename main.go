@@ -7,14 +7,17 @@
 package main
 
 import (
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/bot"
 	"github.com/codera1ex/crispy-music/internal/cleanup"
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/web"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,6 +42,25 @@ func main() {
 	if err := store.InitDatabase(); err != nil {
 		panic("failed to connect database: " + err.Error())
 	}
+
+	if _, recovered, err := session.InitMongo(context.Background(), store.Instance.DB, session.Config{
+		StartingTTL: config.VCStartingLockTTL,
+		LeaseTTL:    config.VCLockLeaseTTL,
+	}); err != nil {
+		panic("failed to initialize session manager: " + err.Error())
+	} else if recovered > 0 {
+		slog.Info("[Session] Recovered stale playback locks from previous boot", "count", recovered)
+	}
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			recheckCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_ = assistant.DefaultPool().AutoRecheckExpired(recheckCtx)
+			cancel()
+		}
+	}()
 
 	tdDir := "td"
 	_ = os.Remove(tdDir)

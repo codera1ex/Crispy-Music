@@ -1,0 +1,161 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package assistant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+var ErrBridgeNotConfigured = errors.New("vc assistant bridge URL is not configured")
+
+// PlayRequest describes a track to stream into a group's Telegram Voice Chat via an assistant.
+type PlayRequest struct {
+	ChatID        int64   `json:"chatId"`
+	AssistantID   string  `json:"assistantId"`
+	SessionString string  `json:"sessionString"`
+	TrackID       string  `json:"trackId"`
+	Title         string  `json:"title"`
+	FilePath      string  `json:"filePath"`
+	StreamURL     string  `json:"streamUrl,omitempty"`
+	Duration      int32   `json:"duration"`
+	PositionSec   float64 `json:"positionSec,omitempty"`
+	InviteLink    string  `json:"inviteLink,omitempty"`
+}
+
+// Driver abstracts the low-level Telegram Voice Chat assistant streamer (e.g. an external ntgcalls/py-tgcalls bridge).
+type Driver interface {
+	Play(ctx context.Context, req PlayRequest) error
+	Pause(ctx context.Context, assistantID string, chatID int64) error
+	Resume(ctx context.Context, assistantID string, chatID int64) error
+	Seek(ctx context.Context, assistantID string, chatID int64, positionSec float64) error
+	Stop(ctx context.Context, assistantID string, chatID int64) error
+	Leave(ctx context.Context, assistantID string, chatID int64) error
+	CheckGroupAccess(ctx context.Context, account *Account, chatID int64) error
+	ParticipantCount(ctx context.Context, assistantID string, chatID int64) (int, error)
+}
+
+// BridgeDriver dispatches assistant VC operations over HTTP JSON to a configured external VC worker service.
+type BridgeDriver struct {
+	baseURL    string
+	token      string
+	httpClient *http.Client
+}
+
+// NewBridgeDriver creates an HTTP VC bridge driver targeting baseURL.
+func NewBridgeDriver(baseURL, token string) *BridgeDriver {
+	return &BridgeDriver{
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		token:   strings.TrimSpace(token),
+		httpClient: &http.Client{
+			Timeout: 20 * time.Second,
+		},
+	}
+}
+
+func (d *BridgeDriver) Configured() bool {
+	return d != nil && d.baseURL != ""
+}
+
+func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out any) error {
+	if !d.Configured() {
+		return ErrBridgeNotConfigured
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if d.token != "" {
+		req.Header.Set("Authorization", "Bearer "+d.token)
+	}
+
+	resp, err := d.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return readErr
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var be BridgeError
+		if len(respBytes) > 0 && json.Unmarshal(respBytes, &be) == nil && (be.Message != "" || be.Code != "") {
+			be.StatusCode = resp.StatusCode
+			return &be
+		}
+		return &BridgeError{
+			StatusCode: resp.StatusCode,
+			Code:       fmt.Sprintf("HTTP_%d", resp.StatusCode),
+			Message:    strings.TrimSpace(string(respBytes)),
+		}
+	}
+
+	if out != nil && len(respBytes) > 0 {
+		return json.Unmarshal(respBytes, out)
+	}
+	return nil
+}
+
+func (d *BridgeDriver) Play(ctx context.Context, req PlayRequest) error {
+	return d.postJSON(ctx, "/vc/play", req, nil)
+}
+
+func (d *BridgeDriver) Pause(ctx context.Context, assistantID string, chatID int64) error {
+	return d.postJSON(ctx, "/vc/pause", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+}
+
+func (d *BridgeDriver) Resume(ctx context.Context, assistantID string, chatID int64) error {
+	return d.postJSON(ctx, "/vc/resume", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+}
+
+func (d *BridgeDriver) Seek(ctx context.Context, assistantID string, chatID int64, positionSec float64) error {
+	return d.postJSON(ctx, "/vc/seek", map[string]any{"assistantId": assistantID, "chatId": chatID, "positionSec": positionSec}, nil)
+}
+
+func (d *BridgeDriver) Stop(ctx context.Context, assistantID string, chatID int64) error {
+	return d.postJSON(ctx, "/vc/stop", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+}
+
+func (d *BridgeDriver) Leave(ctx context.Context, assistantID string, chatID int64) error {
+	return d.postJSON(ctx, "/vc/leave", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+}
+
+func (d *BridgeDriver) CheckGroupAccess(ctx context.Context, account *Account, chatID int64) error {
+	if account == nil {
+		return errors.New("nil assistant account")
+	}
+	return d.postJSON(ctx, "/vc/check", map[string]any{
+		"assistantId":   account.ID,
+		"sessionString": account.SessionString,
+		"chatId":        chatID,
+	}, nil)
+}
+
+func (d *BridgeDriver) ParticipantCount(ctx context.Context, assistantID string, chatID int64) (int, error) {
+	var resp struct {
+		Count int `json:"count"`
+	}
+	err := d.postJSON(ctx, "/vc/participants", map[string]any{"assistantId": assistantID, "chatId": chatID}, &resp)
+	return resp.Count, err
+}

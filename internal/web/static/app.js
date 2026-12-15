@@ -38,7 +38,7 @@ import {createTrackRenderer} from './js/tracks.js';
 import {createAppearance} from './js/appearance.js';
 import {createActionDialog} from './js/dialog.js';
 
-const ids = ['app', 'page-title', 'workspace', 'queue-mount', 'queue-rail', 'connection-dot', 'connection-label', 'connection-banner', 'connection-detail', 'listener-count', 'header-avatar', 'home-artwork', 'home-track-status', 'home-track-title', 'home-track-artist', 'home-requester', 'home-recommendations', 'home-recommendation-tracks', 'home-main-action', 'home-play-action', 'home-play-icon', 'home-play-label', 'home-queue-action', 'home-queue-count', 'mix-summary', 'recent-count', 'mix-button', 'mix-results', 'recent-tracks', 'library-recent-tracks', 'search-form', 'search-input', 'search-clear', 'search-summary', 'search-results', 'library-message', 'library-playlists', 'sidebar-playlists', 'playlist-detail', 'playlist-detail-title', 'playlist-detail-meta', 'playlist-tracks', 'account-name', 'account-username', 'account-id', 'account-message-state', 'account-message-allow', 'account-connection', 'profile-avatar', 'profile-name', 'profile-handle', 'profile-role', 'partner-password-status', 'partner-public-desc', 'partner-note', 'write-access-notice', 'settings-title', 'fullscreen-button', 'fullscreen-hint', 'repeat-select', 'autoplay-toggle', 'sleep-select', 'sleep-status', 'profile-room-id', 'profile-connection', 'room-admin-settings', 'chat-enabled-toggle', 'chat-cooldown', 'chat-cooldown-labels', 'chat-cooldown-value', 'group-chat-settings', 'chat-play-mode', 'chat-admin-mode', 'chat-cmd-delete', 'chat-autoplay', 'chat-auto-delete', 'chat-auto-delete-minutes', 'chat-language', 'chat-settings-status', 'chat-language-row', 'room-listeners', 'queue-empty', 'queue-now-group', 'queue-next-group', 'queue-count', 'queue-current', 'queue-tracks', 'player', 'player-artwork', 'player-title', 'player-artist', 'player-status', 'player-save-button', 'play-button', 'play-icon', 'player-view-button', 'player-seek', 'player-elapsed', 'player-remaining', 'player-volume', 'player-lyrics-shortcut', 'player-message-shortcut', 'volume-button', 'volume-icon', 'listen-banner', 'listen-banner-label', 'listeners-panel', 'listeners-summary', 'listener-participants', 'chat-self-avatar', 'chat-panel', 'chat-unread', 'header-chat-button', 'player-chat-unread', 'chat-state', 'chat-messages', 'chat-form', 'chat-input', 'chat-send', 'chat-composer-state', 'voice-panel', 'voice-header-label', 'voice-connection', 'voice-admin-controls', 'voice-settings-button', 'voice-settings', 'voice-noise-toggle', 'voice-join-policy', 'voice-settings-note', 'voice-participants', 'voice-join', 'voice-mic', 'voice-mic-icon', 'voice-mic-label', 'voice-speaker', 'voice-leave', 'voice-mini', 'voice-mini-mic', 'voice-mini-mic-icon', 'action-dialog', 'dialog-form', 'dialog-title', 'dialog-description', 'dialog-input-label', 'dialog-input', 'dialog-select-label', 'dialog-select', 'dialog-submit', 'session-notice', 'session-title', 'session-description', 'toast', 'music-audio', 'voice-audios'];
+const ids = ['app', 'page-title', 'workspace', 'queue-mount', 'queue-rail', 'connection-dot', 'connection-label', 'connection-banner', 'connection-detail', 'listener-count', 'header-avatar', 'vc-engine-banner', 'vc-engine-track', 'vc-engine-requester', 'vc-engine-join-btn', 'home-artwork', 'home-track-status', 'home-track-title', 'home-track-artist', 'home-requester', 'home-recommendations', 'home-recommendation-tracks', 'home-main-action', 'home-play-action', 'home-play-icon', 'home-play-label', 'home-queue-action', 'home-queue-count', 'mix-summary', 'recent-count', 'mix-button', 'mix-results', 'recent-tracks', 'library-recent-tracks', 'search-form', 'search-input', 'search-clear', 'search-summary', 'search-results', 'library-message', 'library-playlists', 'sidebar-playlists', 'playlist-detail', 'playlist-detail-title', 'playlist-detail-meta', 'playlist-tracks', 'account-name', 'account-username', 'account-id', 'account-message-state', 'account-message-allow', 'account-connection', 'profile-avatar', 'profile-name', 'profile-handle', 'profile-role', 'partner-password-status', 'partner-public-desc', 'partner-note', 'write-access-notice', 'settings-title', 'fullscreen-button', 'fullscreen-hint', 'repeat-select', 'autoplay-toggle', 'sleep-select', 'sleep-status', 'profile-room-id', 'profile-connection', 'room-admin-settings', 'chat-enabled-toggle', 'chat-cooldown', 'chat-cooldown-labels', 'chat-cooldown-value', 'group-chat-settings', 'chat-play-mode', 'chat-admin-mode', 'chat-cmd-delete', 'chat-autoplay', 'chat-auto-delete', 'chat-auto-delete-minutes', 'chat-language', 'chat-settings-status', 'chat-language-row', 'room-listeners', 'queue-empty', 'queue-now-group', 'queue-next-group', 'queue-count', 'queue-current', 'queue-tracks', 'player', 'player-artwork', 'player-title', 'player-artist', 'player-status', 'player-save-button', 'play-button', 'play-icon', 'player-view-button', 'player-seek', 'player-elapsed', 'player-remaining', 'player-volume', 'player-lyrics-shortcut', 'player-message-shortcut', 'volume-button', 'volume-icon', 'listen-banner', 'listen-banner-label', 'listeners-panel', 'listeners-summary', 'listener-participants', 'chat-self-avatar', 'chat-panel', 'chat-unread', 'header-chat-button', 'player-chat-unread', 'chat-state', 'chat-messages', 'chat-form', 'chat-input', 'chat-send', 'chat-composer-state', 'voice-panel', 'voice-header-label', 'voice-connection', 'voice-admin-controls', 'voice-settings-button', 'voice-settings', 'voice-noise-toggle', 'voice-join-policy', 'voice-settings-note', 'voice-participants', 'voice-join', 'voice-mic', 'voice-mic-icon', 'voice-mic-label', 'voice-speaker', 'voice-leave', 'voice-mini', 'voice-mini-mic', 'voice-mini-mic-icon', 'action-dialog', 'dialog-form', 'dialog-title', 'dialog-description', 'dialog-input-label', 'dialog-input', 'dialog-select-label', 'dialog-select', 'dialog-submit', 'session-notice', 'session-title', 'session-description', 'toast', 'music-audio', 'voice-audios'];
 const dom = Object.fromEntries([...ids, 'home-listeners', 'home-open-action', 'home-recent', 'home-recent-tracks', 'home-library', 'home-library-playlists', 'home-discovery-shelves', 'home-trending', 'home-trending-tracks', ...['charts', 'languages', 'artists', 'albums', 'playlists', 'mixes'].flatMap(type => [`home-${type}`, `home-${type}-items`]), 'music-discovery-status', 'music-collection-title', 'music-collection-meta', 'music-collection-cover', 'music-collection-play', 'music-collection-tracks', 'artists-count', 'artists-list', 'artist-title', 'artist-cover', 'artist-subscribers', 'artist-description', 'artist-play', 'artist-songs-section', 'artist-songs', 'artist-albums-section', 'artist-albums', 'artist-singles-section', 'artist-singles', 'artist-status'].map(id => [id, document.getElementById(id)]));
 for (const [id, element] of Object.entries(dom)) if (!element) throw new Error(`Missing application element: ${id}`);
 const appearance = createAppearance({
@@ -584,6 +584,20 @@ function renderPermissions() {
 function renderRoom() {
     const room = state.room;
     if (!room) return;
+    const vcLocked = room.activeEngine === 'vc_assistant';
+    document.body.dataset.engine = room.activeEngine || 'none';
+    if (dom['vc-engine-banner']) {
+        dom['vc-engine-banner'].hidden = !vcLocked;
+        if (vcLocked) {
+            const vcTitle = room.vcSession?.trackTitle || room.track?.title || 'Voice Chat stream active';
+            const vcRequester = room.vcSession?.requestedBy || room.track?.user || 'Listener';
+            text('vc-engine-track', vcTitle);
+            text('vc-engine-requester', `Requested by ${vcRequester} · Engine: VC Assistant`);
+            if (dom['vc-engine-join-btn']) {
+                dom['vc-engine-join-btn'].disabled = false;
+            }
+        }
+    }
     const track = room.track;
     if (!track && state.expandedPlayer) collapsePlayer();
     document.body.dataset.playback = track ? 'active' : 'idle';
@@ -615,8 +629,8 @@ function renderRoom() {
     const main = dom['home-main-action'];
     main.hidden = Boolean(track);
     dom['home-open-action'].hidden = !track;
-    dom['home-play-action'].hidden = !track || !canControl();
-    dom['home-play-action'].disabled = !track || track.ready === false || !canControl();
+    dom['home-play-action'].hidden = !track || !canControl() || vcLocked;
+    dom['home-play-action'].disabled = !track || track.ready === false || !canControl() || vcLocked;
     dom['home-queue-action'].hidden = !track;
     const upcomingCount = room.queue?.length || 0;
     text('home-queue-count', upcomingCount);
@@ -697,7 +711,8 @@ function renderProgress(position) {
 }
 
 function renderListening() {
-    dom['listen-banner'].hidden = !hasSession || state.connection !== 'connected' || !state.permissions.userId || state.joinedListening || state.stopped || !dom['session-notice'].hidden;
+    const vcLocked = state.room?.activeEngine === 'vc_assistant';
+    dom['listen-banner'].hidden = vcLocked || !hasSession || state.connection !== 'connected' || !state.permissions.userId || state.joinedListening || state.stopped || !dom['session-notice'].hidden;
     dom['listen-banner'].querySelector('strong').textContent = state.audioBlocked ? 'Audio needs a tap to resume' : 'Your music is waiting';
     text('listen-banner-label', state.audioBlocked ? 'Resume audio' : 'Listen now');
 }
@@ -1878,7 +1893,7 @@ function renderVoiceLocal() {
 }
 
 const pendingActions = new Map();
-const localActions = new Set(['select-playlist', 'workspace-back', 'toggle-passcode', 'expand-player', 'collapse-player', 'open-lyrics', 'open-listeners', 'close-listeners', 'open-chat', 'close-chat', 'open-voice', 'voice-settings', 'clear-search', 'sleep-focus', 'mute-music', 'max-volume', 'cancel-dialog', 'open-settings', 'create-playlist', 'rename-playlist', 'save-track', 'save-current', 'share-track', 'share-current', 'repeat-track', 'shuffle-queue', 'clear-queue', 'stop-room', 'clear-history', 'remove-history', 'find-music', 'write-access', 'toggle-autoplay', 'track-menu', 'player-menu', 'open-music-collection', 'open-music-artist', 'retry-music-discovery', 'scroll-shelf']);
+const localActions = new Set(['select-playlist', 'workspace-back', 'toggle-passcode', 'expand-player', 'collapse-player', 'open-lyrics', 'open-listeners', 'close-listeners', 'open-chat', 'close-chat', 'open-voice', 'join-telegram-vc', 'voice-settings', 'clear-search', 'sleep-focus', 'mute-music', 'max-volume', 'cancel-dialog', 'open-settings', 'create-playlist', 'rename-playlist', 'save-track', 'save-current', 'share-track', 'share-current', 'repeat-track', 'shuffle-queue', 'clear-queue', 'stop-room', 'clear-history', 'remove-history', 'find-music', 'write-access', 'toggle-autoplay', 'track-menu', 'player-menu', 'open-music-collection', 'open-music-artist', 'retry-music-discovery', 'scroll-shelf']);
 let sharing = false;
 
 async function shareTrack(track) {
@@ -2026,6 +2041,15 @@ const actions = {
     'close-chat': closeChat,
     'open-voice': openVoice,
     'close-voice': closeVoice,
+    'join-telegram-vc': () => {
+        const url = state.room?.vcSession?.joinUrl;
+        if (url) {
+            if (platform.isTelegramWebApp) telegram.openTelegramLink(url);
+            else window.open(url, '_blank', 'noopener,noreferrer');
+            return;
+        }
+        notify('Open the group Voice Chat in Telegram to listen.', 'info');
+    },
     'join-listening': () => playback.join({unmute: true}),
     'play-pause': triggerPlayPause,
     'retry-audio': () => playback.retry(),

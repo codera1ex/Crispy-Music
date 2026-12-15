@@ -7,11 +7,13 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"strings"
 	"time"
 
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
 
 	"github.com/AshokShau/gotdbot"
@@ -94,15 +96,25 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	callerMention := formatUserMention(m.SenderID(), firstName(c, m))
 
-	c.Logger.Info("Reloaded administrator cache", "chat_id", chatID, "count", len(admins))
+	recheckCtx, cancelRecheck := context.WithTimeout(context.Background(), 10*time.Second)
+	recheckReport := assistant.DefaultPool().RecheckGroup(recheckCtx, chatID)
+	cancelRecheck()
+
+	assistantLine := ""
+	if recheckReport.Checked > 0 || assistant.DefaultPool().HasAssistants() {
+		assistantLine = fmt.Sprintf("\n✦ <b>ᴀssɪsᴛᴀɴᴛs :-</b> <code>%d available · %d cleared · %d restricted</code>", recheckReport.Available, recheckReport.Cleared, recheckReport.StillRestricted)
+	}
+
+	c.Logger.Info("Reloaded administrator cache", "chat_id", chatID, "count", len(admins), "assistants_cleared", recheckReport.Cleared)
 	successText := fmt.Sprintf(
 		"✓ <b>ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ ʀᴇꜰʀᴇsʜᴇᴅ</b>\n\n"+
 			"<blockquote>✦ <b>ɢʀᴏᴜᴘ :-</b> %s\n"+
 			"✦ <b>ᴀᴅᴍɪɴs sʏɴᴄᴇᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴛʀɪɢɢᴇʀᴇᴅ ʙʏ :-</b> %s</blockquote>",
+			"✦ <b>ᴛʀɪɢɢᴇʀᴇᴅ ʙʏ :-</b> %s%s</blockquote>",
 		groupName,
 		len(admins),
 		callerMention,
+		assistantLine,
 	)
 
 	_, _ = reply.EditText(c, successText, &gotdbot.EditMessageTextOpts{
