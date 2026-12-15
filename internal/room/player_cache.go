@@ -508,6 +508,26 @@ func (c *ChatCacher) UpdatePlayingMedia(chatID int64, trackID, filePath string, 
 	return true
 }
 
+// UpdateQueuedMedia caches a pre-resolved file path and duration on any queued track matching trackID.
+func (c *ChatCacher) UpdateQueuedMedia(chatID int64, trackID, filePath string, duration int32) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.chatCache[chatID]
+	if !ok || trackID == "" || filePath == "" {
+		return false
+	}
+	for _, item := range data.Queue {
+		if item != nil && item.TrackID == trackID {
+			item.FilePath = filePath
+			if duration > 0 {
+				item.Duration = duration
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (c *ChatCacher) UpdatePlayingArtwork(chatID int64, trackID, thumbnail string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

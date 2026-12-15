@@ -31,6 +31,7 @@ type mockVCDriver struct {
 	playCalls   []assistant.PlayRequest
 	pauseCalls  int
 	resumeCalls int
+	unmuteCalls int
 	seekCalls   []float64
 	stopCalls   int
 	leaveCalls  int
@@ -57,6 +58,13 @@ func (m *mockVCDriver) Pause(context.Context, string, int64) error {
 func (m *mockVCDriver) Resume(context.Context, string, int64) error {
 	m.mu.Lock()
 	m.resumeCalls++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockVCDriver) Unmute(context.Context, string, int64) error {
+	m.mu.Lock()
+	m.unmuteCalls++
 	m.mu.Unlock()
 	return nil
 }
@@ -489,5 +497,69 @@ func TestForcePlayConflictPreservesActiveWebAppTrack(t *testing.T) {
 	playing := room.ChatCache.GetPlayingTrack(chatID)
 	if playing == nil || playing.TrackID != "web-playing" {
 		t.Fatalf("expected active WebApp track web-playing to be preserved, got %+v", playing)
+	}
+}
+
+func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-100333555777)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	pool.MarkActive("vc-1", chatID)
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.assistantID = "vc-1"
+	activeRoom.Status = "paused"
+	activeRoom.vcMuted = true
+	activeRoom.mu.Unlock()
+
+	// Private Talk-only connection must NOT trigger VC assistant auto-unmute.
+	ptClient := voiceTestClient(chatID, 1001, false)
+	ptClient.SetPrivateTalkOnly(true)
+	if _, accepted := HubInstance.claimSession(ptClient, false); !accepted {
+		t.Fatal("failed to register private talk client")
+	}
+	ptClient.touchHeartbeat()
+	t.Cleanup(func() { HubInstance.Unregister(nil, ptClient) })
+
+	if unmuted := EnsureVCUnmutedForActiveListeners(nil, chatID); unmuted {
+		t.Fatal("expected Private Talk-only client NOT to trigger VC assistant unmute")
+	}
+
+	// Regular Mini App listener connects -> must auto-unmute VC assistant and clear vcMuted.
+	listener := voiceTestClient(chatID, 1002, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
+		t.Fatal("failed to register Mini App listener")
+	}
+	listener.touchHeartbeat()
+	t.Cleanup(func() { HubInstance.Unregister(nil, listener) })
+
+	if unmuted := EnsureVCUnmutedForActiveListeners(nil, chatID); !unmuted {
+		t.Fatal("expected active Mini App listener to trigger VC assistant auto-unmute")
+	}
+
+	drv.mu.Lock()
+	calls := drv.unmuteCalls
+	drv.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected 1 Unmute call, got %d", calls)
+	}
+
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.VCSession == nil || state.VCSession.Muted {
+		t.Fatalf("expected VCSession.Muted to be false after auto-unmute, got %+v", state.VCSession)
+	}
+	if state.Playback.Status != "playing" {
+		t.Fatalf("expected playback status playing after auto-unmute, got %q", state.Playback.Status)
 	}
 }

@@ -52,6 +52,7 @@ type Client struct {
 	sessionActive   bool
 	sessionEnded    bool
 	streamToken     string
+	privateTalkOnly bool
 	lastHeartbeat   time.Time
 	cancelCleanup   func(int64)
 }
@@ -172,12 +173,19 @@ func (c *Client) touchHeartbeat() {
 	c.mu.Unlock()
 }
 
+func (c *Client) SetPrivateTalkOnly(only bool) {
+	c.mu.Lock()
+	c.privateTalkOnly = only
+	c.mu.Unlock()
+}
+
 func (c *Client) isHeartbeatFresh(maxAge time.Duration, now time.Time) bool {
 	c.mu.RLock()
 	active := c.sessionActive && !c.sessionEnded
+	privateOnly := c.privateTalkOnly
 	hb := c.lastHeartbeat
 	c.mu.RUnlock()
-	if !active || hb.IsZero() {
+	if !active || privateOnly || hb.IsZero() {
 		return false
 	}
 	return now.Sub(hb) <= maxAge
@@ -475,6 +483,7 @@ type ClientMessage struct {
 	RoomID            string       `json:"roomId"`
 	InitData          string       `json:"initData"`
 	TakeOver          bool         `json:"takeOver,omitempty"`
+	PrivateTalkOnly   bool         `json:"privateTalkOnly,omitempty"`
 	Password          string       `json:"password,omitempty"`
 	PositionSeconds   float64      `json:"positionSeconds"`
 	ClientTime        int64        `json:"clientTime"`
@@ -656,6 +665,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		if !initializeTelegramSession(client, msg, telegramRoomAccess{chatInstance: store.Instance.GetTelegramChatInstance, invites: partnerInvites}) {
 			return
 		}
+		client.SetPrivateTalkOnly(msg.PrivateTalkOnly)
 
 		userID, _, _, _, allowsWriteToPM, _ := client.GetInfo()
 
@@ -692,6 +702,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 
 		HubInstance.BroadcastRoomState(bot, client.RoomID)
 		VCManagerInstance.BroadcastVCState(bot, client.RoomID)
+		EnsureVCUnmutedForActiveListeners(bot, client.RoomID)
 		go sendBotProfile(bot, client)
 
 	case "create_partner_invite", "set_partner_password", "set_partner_public_access":
@@ -767,6 +778,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 
 	case "ping":
 		client.touchHeartbeat()
+		EnsureVCUnmutedForActiveListeners(bot, client.RoomID)
 		pong := map[string]any{
 			"event": "pong",
 			"data": map[string]any{

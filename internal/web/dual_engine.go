@@ -33,11 +33,12 @@ import (
 type VCSessionInfo struct {
 	Active      bool   `json:"active"`
 	Engine      string `json:"engine"`
+	Muted       bool   `json:"muted,omitempty"`
 	TrackTitle  string `json:"trackTitle,omitempty"`
 	TrackURL    string `json:"trackUrl,omitempty"`
 	RequestedBy string `json:"requestedBy,omitempty"`
 	AssistantID string `json:"assistantId,omitempty"`
-	JoinURL     string `json:"joinUrl,omitempty"`
+	JoinURL     string `json:"joinUrl,omitempty"` // Telegram voice chat deep link if available
 }
 
 // GroupPlayOutcome reports the outcome of a `/play` dispatch in a group chat.
@@ -566,23 +567,109 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.activeEngine = session.EngineVCAssistant
 	activeRoom.leaseHandle = handle
 	activeRoom.assistantID = acc.ID
+	activeRoom.vcMuted = false
 	activeRoom.startLeaseHeartbeatLocked(bot, handle, acc.ID)
 	activeRoom.mu.Unlock()
 
 	Manager.playTrack(bot, chatID, songCopy)
 	clearWebAppActiveNoticeCooldown(chatID)
+	prewarmNextQueuedTrack(bot, chatID)
 
 	nowPlayingNotifierMu.RLock()
 	notifier := nowPlayingNotifier
 	nowPlayingNotifierMu.RUnlock()
 	if notifier != nil && bot != nil {
-		_ = notifier(bot, reply, chatID, songCopy)
+		go func() {
+			if err := notifier(bot, reply, chatID, songCopy); err != nil {
+				bot.Logger.Error("Failed to send custom playback message", "chatID", chatID, "error", err)
+			}
+		}()
 	}
 
 	return &GroupPlayResult{
 		Outcome:     outcome,
 		AssistantID: acc.ID,
 	}, nil
+}
+
+// SetVCMuted updates the tracked mute flag for a chat's VC assistant.
+func SetVCMuted(chatID int64, muted bool) {
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.vcMuted = muted
+	activeRoom.mu.Unlock()
+}
+
+// EnsureVCUnmutedForActiveListeners unmutes the VC assistant automatically if vc_assistant
+// is active and muted while the Mini App has >0 active music listeners (excluding Private Talk-only).
+func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
+	if chatID >= 0 {
+		return false
+	}
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	engine := activeRoom.activeEngine
+	aid := activeRoom.assistantID
+	muted := activeRoom.vcMuted
+	activeRoom.mu.Unlock()
+
+	if engine != session.EngineVCAssistant || !muted {
+		return false
+	}
+	if !HubInstance.HasActiveMusicListeners(chatID, activeWebListenerHeartbeatWindow) {
+		return false
+	}
+
+	pool := assistant.DefaultPool()
+	if aid == "" {
+		aid = pool.ActiveAssistantForChat(chatID)
+	}
+	drv := pool.Driver()
+	if drv == nil || aid == "" {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	err := drv.Unmute(ctx, aid, chatID)
+	cancel()
+	if err != nil {
+		log.Warn("[VC] Auto-unmute failed", "chat_id", chatID, "assistant_id", aid, "error", err)
+		return false
+	}
+
+	activeRoom.mu.Lock()
+	activeRoom.vcMuted = false
+	if activeRoom.Status == "paused" {
+		activeRoom.Status = "playing"
+		activeRoom.ServerTime = time.Now().UnixMilli()
+	}
+	activeRoom.mu.Unlock()
+
+	log.Info("[VC] Auto-unmuted VC assistant for active Mini App listeners", "chat_id", chatID, "assistant_id", aid)
+	HubInstance.BroadcastRoomState(bot, chatID)
+	return true
+}
+
+func prewarmNextQueuedTrack(bot *td.Client, chatID int64) {
+	queue := room.ChatCache.GetQueue(chatID)
+	if len(queue) < 2 || queue[1] == nil {
+		return
+	}
+	nextTrack := *queue[1]
+	if nextTrack.TrackID == "" || nextTrack.FilePath != "" {
+		return
+	}
+	go func() {
+		dlPath, err := stream.DlCachedTrack(&nextTrack, bot, nil)
+		if err != nil || dlPath == "" {
+			return
+		}
+		dur := nextTrack.Duration
+		if dur == 0 {
+			dur = utils.GetMediaDuration(dlPath)
+		}
+		_ = room.ChatCache.UpdateQueuedMedia(chatID, nextTrack.TrackID, dlPath, dur)
+	}()
 }
 
 func vcControlActive(chatID int64) (assistantID string, drv assistant.Driver, ok bool) {

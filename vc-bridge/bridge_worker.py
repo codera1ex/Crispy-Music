@@ -139,6 +139,7 @@ class ActiveCallState:
     source: str
     duration: int
     paused: bool = False
+    muted: bool = False
 
 
 class WebhookEmitter:
@@ -181,18 +182,20 @@ class WebhookEmitter:
 
 
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
+    fast_ffmpeg = "-fflags +nobuffer -flags low_delay -analyzeduration 1000000 -probesize 32768"
+    if position_sec > 0:
+        fast_ffmpeg = f"-ss {int(position_sec)} {fast_ffmpeg}"
     try:
         from pytgcalls.types import AudioQuality, MediaStream  # type: ignore
 
-        kwargs: dict[str, Any] = {
-            "audio_parameters": AudioQuality.HIGH,
-            "video_flags": MediaStream.Flags.IGNORE,
-        }
-        if position_sec > 0:
-            kwargs["ffmpeg_parameters"] = f"-ss {int(position_sec)}"
-        return MediaStream(source, **kwargs)
+        return MediaStream(
+            source,
+            audio_parameters=AudioQuality.HIGH,
+            video_flags=MediaStream.Flags.IGNORE,
+            ffmpeg_parameters=fast_ffmpeg,
+        )
     except ImportError:
-        return {"source": source, "positionSec": position_sec}
+        return {"source": source, "positionSec": position_sec, "ffmpeg_parameters": fast_ffmpeg}
 
 
 async def _call_maybe_async(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -210,6 +213,7 @@ class BridgeWorker:
         self.webhook = webhook
         self.active_calls: dict[int, ActiveCallState] = {}
         self._hooked_assistants: set[str] = set()
+        self._verified_chats: set[tuple[str, int]] = set()
 
     def attach_handlers(self, entry: AssistantEntry) -> None:
         if entry.id in self._hooked_assistants or entry.calls is None:
@@ -272,8 +276,12 @@ class BridgeWorker:
     async def _ensure_group_joined(self, entry: AssistantEntry, chat_id: int, invite_link: str = "") -> None:
         if entry.client is None:
             return
+        cache_key = (entry.id, chat_id)
+        if cache_key in self._verified_chats:
+            return
         try:
             await self._resolve_and_get_chat(entry, chat_id)
+            self._verified_chats.add(cache_key)
             return
         except Exception as exc:
             if _is_peer_cache_miss(exc):
@@ -286,6 +294,7 @@ class BridgeWorker:
                 await self.pool.warm_peer_cache(entry, target_chat_id=chat_id, limit=200)
                 try:
                     await self._resolve_and_get_chat(entry, chat_id)
+                    self._verified_chats.add(cache_key)
                     return
                 except Exception as retry_exc:
                     exc = retry_exc
@@ -306,6 +315,7 @@ class BridgeWorker:
                         raise classified from join_exc
                 try:
                     await self._resolve_and_get_chat(entry, chat_id)
+                    self._verified_chats.add(cache_key)
                     return
                 except Exception as post_join_exc:
                     exc = post_join_exc
@@ -348,6 +358,8 @@ class BridgeWorker:
             media = _build_media_stream(source, position_sec=pos)
             await _call_maybe_async(entry.calls.play, chat_id, media)
         except BridgeError as be:
+            if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
+                self._verified_chats.discard((entry.id, chat_id))
             logger.error(
                 "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
                 chat_id,
@@ -359,6 +371,8 @@ class BridgeWorker:
             raise
         except Exception as exc:
             classified = classify_telegram_error(exc)
+            if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
+                self._verified_chats.discard((entry.id, chat_id))
             logger.error(
                 "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
                 chat_id,
@@ -399,6 +413,30 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        state = self.active_calls.get(chat_id)
+        aid = assistant_id or (state.assistant_id if state else "")
+        if not aid:
+            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
+        entry = self._resolve_entry(aid)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
+            if unmute_fn is not None:
+                await _call_maybe_async(unmute_fn, chat_id)
+            if state is not None and state.paused:
+                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
+                if resume_fn is not None:
+                    await _call_maybe_async(resume_fn, chat_id)
+                state.paused = False
+            if state is not None:
+                state.muted = False
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
     async def resume(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id)
         try:
@@ -408,6 +446,30 @@ class BridgeWorker:
             if state := self.active_calls.get(chat_id):
                 state.paused = False
             return {"ok": True}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        state = self.active_calls.get(chat_id)
+        aid = assistant_id or (state.assistant_id if state else "")
+        if not aid:
+            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
+        entry = self._resolve_entry(aid)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
+            if unmute_fn is not None:
+                await _call_maybe_async(unmute_fn, chat_id)
+            if state is not None and state.paused:
+                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
+                if resume_fn is not None:
+                    await _call_maybe_async(resume_fn, chat_id)
+                state.paused = False
+            if state is not None:
+                state.muted = False
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
+        except BridgeError:
+            raise
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -422,6 +484,30 @@ class BridgeWorker:
             await _call_maybe_async(entry.calls.play, chat_id, media)
             state.paused = False
             return {"ok": True}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        state = self.active_calls.get(chat_id)
+        aid = assistant_id or (state.assistant_id if state else "")
+        if not aid:
+            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
+        entry = self._resolve_entry(aid)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
+            if unmute_fn is not None:
+                await _call_maybe_async(unmute_fn, chat_id)
+            if state is not None and state.paused:
+                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
+                if resume_fn is not None:
+                    await _call_maybe_async(resume_fn, chat_id)
+                state.paused = False
+            if state is not None:
+                state.muted = False
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
+        except BridgeError:
+            raise
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -468,5 +554,29 @@ class BridgeWorker:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             count = await self._count_human_participants(entry, chat_id)
             return {"count": count}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        state = self.active_calls.get(chat_id)
+        aid = assistant_id or (state.assistant_id if state else "")
+        if not aid:
+            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
+        entry = self._resolve_entry(aid)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
+            if unmute_fn is not None:
+                await _call_maybe_async(unmute_fn, chat_id)
+            if state is not None and state.paused:
+                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
+                if resume_fn is not None:
+                    await _call_maybe_async(resume_fn, chat_id)
+                state.paused = False
+            if state is not None:
+                state.muted = False
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
+        except BridgeError:
+            raise
         except Exception as exc:
             raise classify_telegram_error(exc) from exc

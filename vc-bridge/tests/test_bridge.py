@@ -52,6 +52,7 @@ class FakeCalls:
         self.played: list[tuple[int, object]] = []
         self.paused: list[int] = []
         self.resumed: list[int] = []
+        self.unmuted: list[int] = []
         self.left: list[int] = []
         self.update_handler = None
         self.started = False
@@ -79,6 +80,9 @@ class FakeCalls:
 
     async def resume_stream(self, chat_id: int) -> None:
         self.resumed.append(chat_id)
+
+    async def unmute(self, chat_id: int) -> None:
+        self.unmuted.append(chat_id)
 
     async def leave_call(self, chat_id: int) -> None:
         self.left.append(chat_id)
@@ -522,5 +526,58 @@ async def test_recheck_warms_peer_cache_and_ignores_stale_stream_ended() -> None
 
         await fake_calls.update_handler(fake_calls, StreamEnded(-100666777))
         assert not any(ev["type"] == "track_end" for ev in sink)
+
+
+def test_unmute_endpoint_and_cached_peer_fast_path() -> None:
+    class CountingClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__(self_id=9001)
+            self.get_chat_calls = 0
+
+        async def get_chat(self, chat_id: int):
+            self.get_chat_calls += 1
+            return await super().get_chat(chat_id)
+
+    counting_client = CountingClient()
+    fake_calls = FakeCalls(participants=[9001, 11])
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (counting_client, fake_calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        for tid in ("trk-1", "trk-2"):
+            r = client.post(
+                "/vc/play",
+                headers={"Authorization": "Bearer tok"},
+                json={
+                    "chatId": -100111999,
+                    "assistantId": "assistant-1",
+                    "trackId": tid,
+                    "title": tid,
+                    "filePath": "/app/downloads/t.mp3",
+                    "duration": 120,
+                },
+            )
+            assert r.status_code == 200
+
+        # Verified chat_id is cached after first join/resolve; second play skips get_chat.
+        assert counting_client.get_chat_calls == 1
+
+        # Pause then unmute via /vc/unmute clears paused/muted state.
+        assert client.post("/vc/pause", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1", "chatId": -100111999}).status_code == 200
+        u_resp = client.post("/vc/unmute", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1", "chatId": -100111999})
+        assert u_resp.status_code == 200
+        assert u_resp.json()["muted"] is False
+        assert fake_calls.unmuted == [-100111999]
+        assert fake_calls.resumed == [-100111999]
 
 

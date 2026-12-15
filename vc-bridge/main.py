@@ -150,6 +150,11 @@ def create_app(
     async def resume(payload: ChatActionPayload) -> dict[str, Any]:
         return await worker.resume(payload.assistantId, payload.chatId)
 
+    @app.post("/vc/unmute", dependencies=[Depends(require_auth)])
+    @app.post("/unmute", dependencies=[Depends(require_auth)])
+    async def unmute(payload: ChatActionPayload) -> dict[str, Any]:
+        return await worker.unmute(payload.assistantId, payload.chatId)
+
     @app.post("/vc/seek", dependencies=[Depends(require_auth)])
     @app.post("/seek", dependencies=[Depends(require_auth)])
     async def seek(payload: SeekPayload) -> dict[str, Any]:

@@ -86,6 +86,7 @@ type RoomState struct {
 	leaseHandle     *session.LeaseHandle
 	activeEngine    session.EngineType
 	assistantID     string
+	vcMuted         bool
 	heartbeatCancel context.CancelFunc
 }
 
@@ -268,6 +269,9 @@ func (m *RoomPlayerManager) Pause(c *td.Client, chatID int64) (float64, error) {
 			assistant.DefaultPool().RecordError(aid, chatID, err)
 			return pos, err
 		}
+		activeRoom.mu.Lock()
+		activeRoom.vcMuted = true
+		activeRoom.mu.Unlock()
 	}
 
 	HubInstance.BroadcastRoomState(c, chatID)
@@ -295,6 +299,9 @@ func (m *RoomPlayerManager) Resume(c *td.Client, chatID int64) (float64, error) 
 			assistant.DefaultPool().RecordError(aid, chatID, err)
 			return pos, err
 		}
+		activeRoom.mu.Lock()
+		activeRoom.vcMuted = false
+		activeRoom.mu.Unlock()
 	}
 
 	HubInstance.BroadcastRoomState(c, chatID)
@@ -353,6 +360,7 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.leaseHandle = nil
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""
+	activeRoom.vcMuted = false
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
@@ -420,6 +428,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	status := activeRoom.Status
 	pos := activeRoom.Position
 	sTime := activeRoom.ServerTime
+	vcMuted := activeRoom.vcMuted
 	autoplaySeed := activeRoom.autoplaySeed
 	preparedTracks := append([]*utils.PlayerCache(nil), activeRoom.nextTracks...)
 	autoplayState := room.ChatCache.GetAutoplay(chatID)
@@ -499,6 +508,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 		vcSession = &VCSessionInfo{
 			Active:  true,
 			Engine:  string(session.EngineVCAssistant),
+			Muted:   vcMuted,
 			JoinURL: JoinVoiceChatURL(chatID),
 		}
 		if sessionDoc != nil {

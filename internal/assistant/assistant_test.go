@@ -38,6 +38,7 @@ func (f *fakeDriver) Play(_ context.Context, req PlayRequest) error {
 
 func (f *fakeDriver) Pause(context.Context, string, int64) error          { return nil }
 func (f *fakeDriver) Resume(context.Context, string, int64) error         { return nil }
+func (f *fakeDriver) Unmute(context.Context, string, int64) error         { return nil }
 func (f *fakeDriver) Seek(context.Context, string, int64, float64) error  { return nil }
 func (f *fakeDriver) Stop(context.Context, string, int64) error           { return nil }
 func (f *fakeDriver) ParticipantCount(context.Context, string, int64) (int, error) {

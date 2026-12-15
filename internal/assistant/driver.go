@@ -39,6 +39,7 @@ type Driver interface {
 	Play(ctx context.Context, req PlayRequest) error
 	Pause(ctx context.Context, assistantID string, chatID int64) error
 	Resume(ctx context.Context, assistantID string, chatID int64) error
+	Unmute(ctx context.Context, assistantID string, chatID int64) error
 	Seek(ctx context.Context, assistantID string, chatID int64, positionSec float64) error
 	Stop(ctx context.Context, assistantID string, chatID int64) error
 	Leave(ctx context.Context, assistantID string, chatID int64) error
@@ -127,6 +128,10 @@ func (d *BridgeDriver) Pause(ctx context.Context, assistantID string, chatID int
 
 func (d *BridgeDriver) Resume(ctx context.Context, assistantID string, chatID int64) error {
 	return d.postJSON(ctx, "/vc/resume", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+}
+
+func (d *BridgeDriver) Unmute(ctx context.Context, assistantID string, chatID int64) error {
+	return d.postJSON(ctx, "/vc/unmute", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
 }
 
 func (d *BridgeDriver) Seek(ctx context.Context, assistantID string, chatID int64, positionSec float64) error {

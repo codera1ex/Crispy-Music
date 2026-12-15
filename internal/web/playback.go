@@ -578,6 +578,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	)
 
 	Manager.playTrack(bot, chatID, song)
+	prewarmNextQueuedTrack(bot, chatID)
 
 	nowPlayingNotifierMu.RLock()
 	notifier := nowPlayingNotifier
