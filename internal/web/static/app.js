@@ -653,6 +653,7 @@ function renderRoom() {
     }));
     dom['repeat-select'].value = loop;
     dom['autoplay-toggle'].checked = room.autoplay;
+    syncQuickControlCards(room, vcLocked);
     renderChatSettings();
     if (changed('listeners', room.listeners)) {
         for (const id of ['room-listeners', 'listener-participants']) dom[id].replaceChildren(...(room.listeners?.length ? room.listeners.map(user => {
@@ -686,6 +687,19 @@ function renderQueue() {
     dom['queue-count'].hidden = !queue.length;
     text('queue-count', queue.length);
     document.querySelector('[data-action="clear-queue"]').hidden = !queue.length;
+    const destPill = document.getElementById('queue-destination-pill');
+    if (destPill) {
+        const vcActive = room?.activeEngine === 'vc_assistant' && room?.vcSession?.active !== false && !room?.vcSession?.muted && !room?.vcSession?.banned && !room?.vcSession?.handoverPending;
+        destPill.textContent = !room?.track ? 'Idle' : vcActive ? 'Voice Chat' : 'Mini App';
+    }
+    const summaryBar = document.getElementById('queue-summary-bar');
+    if (summaryBar) {
+        const remainingSec = queue.reduce((sum, item) => sum + (Number(item?.duration) || 0), 0);
+        summaryBar.hidden = !queue.length;
+        if (queue.length) {
+            summaryBar.textContent = `${queue.length} ${queue.length === 1 ? 'track' : 'tracks'} · ${formatTime(remainingSec)} remaining`;
+        }
+    }
     if (!room) {
         dom['queue-current'].replaceChildren(loadingState('Loading queue', 1));
         return;
@@ -711,7 +725,7 @@ function renderProgress(position) {
 }
 
 function renderListening() {
-    const vcLocked = state.room?.activeEngine === 'vc_assistant';
+    const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted && !state.room?.vcSession?.banned && !state.room?.vcSession?.handoverPending;
     dom['listen-banner'].hidden = vcLocked || !hasSession || state.connection !== 'connected' || !state.permissions.userId || state.joinedListening || state.stopped || !dom['session-notice'].hidden;
     dom['listen-banner'].querySelector('strong').textContent = state.audioBlocked ? 'Audio needs a tap to resume' : 'Your music is waiting';
     text('listen-banner-label', state.audioBlocked ? 'Resume audio' : 'Listen now');
@@ -1141,6 +1155,7 @@ async function search() {
         const {results} = await searchAPI(query, searchAbort.signal);
         if (generation !== searchGeneration) return;
         state.search = {query, results, status: 'ready', error: ''};
+        if (results.length) saveRecentSearch(query);
     } catch (error) {
         if (generation !== searchGeneration) return;
         state.search = {
@@ -1155,12 +1170,167 @@ async function search() {
     }
 }
 
+let activeSearchFilter = 'all';
+
+function loadLocalJSON(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function saveLocalJSON(key, value) {
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+}
+
+function getRecentSearches() {
+    const list = loadLocalJSON('crispy-recent-searches', []);
+    return Array.isArray(list) ? list.filter(x => typeof x === 'string' && x.trim()) : [];
+}
+
+function saveRecentSearch(query) {
+    const clean = String(query || '').trim();
+    if (!clean) return;
+    const next = [clean, ...getRecentSearches().filter(q => q.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+    saveLocalJSON('crispy-recent-searches', next);
+    renderRecentSearchBar();
+}
+
+function renderRecentSearchBar() {
+    const bar = document.getElementById('search-recent-bar');
+    const mount = document.getElementById('search-recent-chips');
+    if (!bar || !mount) return;
+    const recent = getRecentSearches();
+    bar.hidden = !recent.length;
+    if (!recent.length) {
+        mount.replaceChildren();
+        return;
+    }
+    mount.replaceChildren(...recent.map(q => element('button', {
+        type: 'button',
+        class: 'filter-chip recent-query-chip',
+        'data-action': 'run-recent-search',
+        'data-query': q,
+        text: q
+    })));
+}
+
+function syncQuickControlCards(room, vcLocked) {
+    const quickAuto = document.getElementById('quick-autoplay-toggle');
+    if (quickAuto) {
+        quickAuto.checked = Boolean(room?.autoplay);
+        quickAuto.disabled = !canManageSettings() || !room?.track;
+    }
+    const loopCount = Number(room?.loop || 0);
+    const repeatLabel = document.getElementById('quick-repeat-label');
+    if (repeatLabel) repeatLabel.textContent = loopCount > 0 ? `${loopCount}x` : 'Off';
+    const playbackPill = document.getElementById('card-playback-pill');
+    if (playbackPill) {
+        playbackPill.textContent = room?.autoplay ? 'Autoplay On' : loopCount > 0 ? `Repeat ${loopCount}x` : 'Standard';
+    }
+    const destPill = document.getElementById('conn-dest-pill');
+    if (destPill) {
+        destPill.textContent = vcLocked ? 'Voice Chat' : room?.track ? 'Mini App' : 'Idle';
+    }
+    const syncPill = document.getElementById('conn-sync-pill');
+    if (syncPill) {
+        syncPill.textContent = state.connection === 'connected' ? 'Auto-Sync · Live' : 'Reconnecting…';
+    }
+}
+
+function initQuickPreferenceControls() {
+    const audioPrefs = loadLocalJSON('crispy-audio-prefs', {quality: 'standard', profile: 'balanced'});
+    const notifPrefs = loadLocalJSON('crispy-notif-prefs', {banAlerts: true, playbackAlerts: true});
+    const qSel = document.getElementById('audio-quality-select');
+    const pSel = document.getElementById('audio-profile-select');
+    const audioPill = document.getElementById('card-audio-pill');
+    const updateAudioPill = () => {
+        if (!audioPill) return;
+        audioPill.textContent = qSel?.value === 'low-data' ? 'Low-Data' : pSel?.value === 'bass' ? 'Bass Boost' : pSel?.value === 'vocal' ? 'Vocal' : 'Standard';
+    };
+    if (qSel) {
+        qSel.value = audioPrefs.quality || 'standard';
+        qSel.addEventListener('change', () => {
+            saveLocalJSON('crispy-audio-prefs', {quality: qSel.value, profile: pSel?.value || 'balanced'});
+            updateAudioPill();
+            notify(`Audio quality set to ${qSel.options[qSel.selectedIndex]?.text || qSel.value}`, 'success');
+        });
+    }
+    if (pSel) {
+        pSel.value = audioPrefs.profile || 'balanced';
+        pSel.addEventListener('change', () => {
+            saveLocalJSON('crispy-audio-prefs', {quality: qSel?.value || 'standard', profile: pSel.value});
+            updateAudioPill();
+            notify(`Sound profile set to ${pSel.options[pSel.selectedIndex]?.text || pSel.value}`, 'success');
+        });
+    }
+    updateAudioPill();
+
+    const banToggle = document.getElementById('notif-ban-alerts');
+    const playToggle = document.getElementById('notif-playback-alerts');
+    const notifPill = document.getElementById('card-notif-pill');
+    const updateNotifPill = () => {
+        const banOn = banToggle ? banToggle.checked : true;
+        const playOn = playToggle ? playToggle.checked : true;
+        if (notifPill) notifPill.textContent = banOn || playOn ? 'Active' : 'Muted';
+    };
+    if (banToggle) {
+        banToggle.checked = notifPrefs.banAlerts !== false;
+        banToggle.addEventListener('change', () => {
+            saveLocalJSON('crispy-notif-prefs', {banAlerts: banToggle.checked, playbackAlerts: playToggle?.checked !== false});
+            updateNotifPill();
+        });
+    }
+    if (playToggle) {
+        playToggle.checked = notifPrefs.playbackAlerts !== false;
+        playToggle.addEventListener('change', () => {
+            saveLocalJSON('crispy-notif-prefs', {banAlerts: banToggle?.checked !== false, playbackAlerts: playToggle.checked});
+            updateNotifPill();
+        });
+    }
+    updateNotifPill();
+
+    const quickAuto = document.getElementById('quick-autoplay-toggle');
+    if (quickAuto) {
+        quickAuto.addEventListener('change', () => {
+            if (!canManageSettings() || !state.room?.track) {
+                quickAuto.checked = Boolean(state.room?.autoplay);
+                return;
+            }
+            send('autoplay', {enabled: quickAuto.checked});
+        });
+    }
+}
+
 function renderSearch() {
     dom['search-clear'].hidden = !dom['search-input'].value;
+    renderRecentSearchBar();
+    for (const chip of document.querySelectorAll('#search-filters [data-action="search-filter"]')) {
+        const active = chip.dataset.filter === activeSearchFilter;
+        chip.classList.toggle('is-active', active);
+        chip.setAttribute('aria-selected', String(active));
+    }
     const search = state.search;
     search.results = search.results.filter(allowedDuration);
     dom['search-results'].setAttribute('aria-busy', String(search.status === 'loading'));
-    const recent = state.history.filter(allowedDuration).slice(0, 5);
+    const recent = state.history.filter(allowedDuration).slice(0, 8);
+    if (activeSearchFilter === 'recent') {
+        text('search-summary', recent.length ? `${recent.length} recent tracks` : 'No recent tracks yet');
+        if (recent.length) renderTracks('search-results', recent, {history: true});
+        else dom['search-results'].replaceChildren(empty('No recent plays', 'Tracks you play will show up here.', 'clock'));
+        return;
+    }
+    if (activeSearchFilter === 'picks') {
+        const picks = (state.mix?.results || []).filter(allowedDuration).slice(0, 10);
+        text('search-summary', picks.length ? `${picks.length} quick picks` : 'Quick picks');
+        if (picks.length) renderTracks('search-results', picks);
+        else dom['search-results'].replaceChildren(empty('No quick picks yet', 'Play a song to generate personalized picks.', 'music'));
+        return;
+    }
     text('search-summary', search.status === 'loading' ? 'Searching…' : search.status === 'ready' ? `${search.results.length} results` : search.status === 'idle' && recent.length ? 'Recently played' : '');
     if (search.status === 'ready' && search.results.length) {
         renderTracks('search-results', search.results);
@@ -2103,6 +2273,29 @@ const actions = {
     'shuffle-queue': () => {
         if (canControl() && (state.room?.queue?.length || 0) > 1) send('shuffle_queue');
     },
+    'search-filter': button => {
+        activeSearchFilter = button.dataset.filter || 'all';
+        renderSearch();
+    },
+    'run-recent-search': button => {
+        const q = String(button.dataset.query || '').trim();
+        if (!q) return;
+        activeSearchFilter = 'all';
+        dom['search-input'].value = q;
+        search();
+    },
+    'clear-recent-searches': () => {
+        saveLocalJSON('crispy-recent-searches', []);
+        renderRecentSearchBar();
+    },
+    'force-sync': () => {
+        if (state.connection === 'connected') {
+            send('sync');
+            notify('Synced with room state', 'success');
+        } else {
+            notify('Reconnecting to room…', 'warning');
+        }
+    },
     'remove-history': button => {
         const track = trackRegistry.get(button.dataset.track);
         if (track) {
@@ -2598,6 +2791,9 @@ const initialHistory = state.history;
 const initialNoiseSuppression = state.voice.noiseSuppression;
 const initialTheme = preferences.get('theme');
 const initialVolume = playback.getVolume();
+initQuickPreferenceControls();
+renderRecentSearchBar();
+
 if (!hasSession) {
     session.show('telegram_required');
     text('connection-label', 'Telegram required');

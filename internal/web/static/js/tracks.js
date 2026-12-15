@@ -2,6 +2,18 @@ import {allowedDuration, canControl, canPlay, formatTime, safeURL, state} from '
 import {actionButton, element, icon} from './ui.js';
 import {fallbackArtwork, setTrackArtwork} from './artwork.js';
 
+function formatPlatformLabel(platform) {
+    const p = String(platform || '').trim().toLowerCase();
+    if (!p) return 'Audio';
+    if (p === 'youtube') return 'YouTube';
+    if (p === 'spotify') return 'Spotify';
+    if (p === 'telegram') return 'Telegram';
+    if (p === 'apple') return 'Apple';
+    if (p === 'jiosaavn') return 'JioSaavn';
+    if (p === 'soundcloud') return 'SoundCloud';
+    return p.charAt(0).toUpperCase() + p.slice(1);
+}
+
 export function createTrackRenderer(dom) {
     const trackRegistry = new Map();
     const renderKeys = new Map();
@@ -16,15 +28,41 @@ export function createTrackRenderer(dom) {
         setTrackArtwork(image, safeURL(track.thumbnail, fallbackArtwork));
         const artist = track.artist || (track.user ? `Added by ${track.user}` : '');
         const meta = element('p', {text: artist || track.platform || 'Music'});
+        const metaNodes = [meta];
+        if (scope === 'search-results') {
+            metaNodes.push(element('span', {class: 'track-source-pill', text: formatPlatformLabel(track.platform)}));
+        }
+        metaNodes.push(element('span', {
+            class: 'track-duration',
+            text: formatTime(track.duration)
+        }));
         const copy = element('div', {class: 'track-copy'}, [element('strong', {
             text: track.title || 'Untitled track',
             title: track.title
-        }), element('div', {class: 'track-meta'}, [meta, element('span', {
-            class: 'track-duration',
-            text: formatTime(track.duration)
-        })])]);
+        }), element('div', {class: 'track-meta'}, metaNodes)]);
         const actions = element('div', {class: 'track-actions'});
         const canQueue = !current && !upNext && canPlay() && allowedDuration(track);
+        if (scope === 'search-results' && !current && allowedDuration(track)) {
+            if (canControl()) {
+                actions.append(actionButton('play-track', `Play ${track.title || 'track'} now`, 'play', {'data-track': key}));
+            }
+            if (canQueue) {
+                actions.append(actionButton('queue-track', `Add ${track.title || 'track'} to queue`, 'plus', {'data-track': key}));
+            }
+        }
+        if (upNext && canControl()) {
+            if (index > 0) {
+                actions.append(actionButton('play-up-next', `Move ${track.title || 'track'} up`, 'arrow', {
+                    'data-track': key,
+                    'data-index': index,
+                    class: 'icon-button queue-move-up'
+                }));
+            }
+            actions.append(actionButton('remove-track', `Remove ${track.title || 'track'}`, 'close', {
+                'data-track': key,
+                'data-index': index + 1
+            }));
+        }
         if (canQueue || state.permissions.userId || history || playlist || (upNext && canControl())) {
             actions.append(actionButton('track-menu', `More options for ${track.title || 'track'}`, 'more-vertical', {
                 'data-track': key,
@@ -40,6 +78,7 @@ export function createTrackRenderer(dom) {
             class: 'playing-bars',
             'aria-hidden': 'true'
         }, [element('span'), element('span'), element('span')]) : icon(current || sameTrack ? 'expand' : 'play')]) : element('span', {class: 'track-art-shell'}, [image]);
+        const mainNodes = upNext ? [element('span', {class: 'queue-pos-badge', text: String(index + 1)}), cover, copy] : [cover, copy];
         const main = element(playable ? 'button' : 'div', {
             class: 'track-main',
             type: playable ? 'button' : undefined,
@@ -47,7 +86,7 @@ export function createTrackRenderer(dom) {
             'data-track': playable && !current && !sameTrack ? key : undefined,
             'data-index': upNext ? index : scope === 'music-collection-tracks' && playable && !sameTrack ? index : undefined,
             'aria-label': playable ? current || sameTrack ? `Open now playing: ${track.title || 'track'}` : `Play ${track.title || 'track'}${artist ? ` by ${artist}` : ''} now` : undefined
-        }, [cover, copy]);
+        }, mainNodes);
         return element('div', {class: `track-row${current ? ' current' : upNext ? ' queued' : ' actionable'}${playing ? ' is-playing' : ''}`}, [main, actions]);
     }
 

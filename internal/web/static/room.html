@@ -395,6 +395,16 @@ Discover a soundtrack for every moment.</p>
                 </button>
             </form>
             <p id="search-summary" class="search-summary muted" role="status"></p>
+            <div id="search-filters" class="search-filter-chips" role="tablist" aria-label="Search filters">
+                <button type="button" class="filter-chip is-active" data-action="search-filter" data-filter="all" aria-selected="true">All</button>
+                <button type="button" class="filter-chip" data-action="search-filter" data-filter="recent" aria-selected="false">Recent</button>
+                <button type="button" class="filter-chip" data-action="search-filter" data-filter="picks" aria-selected="false">Quick Picks</button>
+            </div>
+            <div id="search-recent-bar" class="search-recent-bar" hidden>
+                <span class="search-recent-label">Recent</span>
+                <div id="search-recent-chips" class="search-recent-chips"></div>
+                <button type="button" class="text-button" data-action="clear-recent-searches">Clear</button>
+            </div>
             <div id="search-results" class="track-list"></div>
         </section>
         <section id="library-view" class="workspace-view" aria-labelledby="library-title" hidden>
@@ -457,6 +467,80 @@ Discover a soundtrack for every moment.</p>
                     <p id="profile-handle">Open in Telegram to connect.</p><span class="status-chip" id="profile-role">Listener</span>
                 </div>
             </div>
+            <section class="settings-section" aria-labelledby="quick-prefs-title">
+                <div class="section-heading">
+                    <h2 id="quick-prefs-title" class="telegram-group-title">Quick Controls</h2>
+                </div>
+                <div id="settings-overview-cards" class="settings-cards-grid">
+                    <article class="settings-card-panel">
+                        <header class="settings-card-head">
+                            <strong>Playback</strong>
+                            <span id="card-playback-pill" class="status-chip">Off</span>
+                        </header>
+                        <div class="settings-card-row">
+                            <label for="quick-autoplay-toggle">Autoplay</label>
+                            <input id="quick-autoplay-toggle" type="checkbox" role="switch" data-permission="settings">
+                        </div>
+                        <div class="settings-card-row">
+                            <span>Repeat</span>
+                            <button type="button" class="text-button" data-action="repeat-track" data-permission="settings"><span id="quick-repeat-label">Off</span></button>
+                        </div>
+                        <div class="settings-card-row">
+                            <span>Shuffle Queue</span>
+                            <button type="button" class="text-button" data-action="shuffle-queue" data-permission="control">Shuffle</button>
+                        </div>
+                    </article>
+                    <article class="settings-card-panel">
+                        <header class="settings-card-head">
+                            <strong>Audio</strong>
+                            <span id="card-audio-pill" class="status-chip">Standard</span>
+                        </header>
+                        <div class="settings-card-row">
+                            <label for="audio-quality-select">Quality</label>
+                            <select id="audio-quality-select" class="compact-select">
+                                <option value="standard">Standard</option>
+                                <option value="low-data">Low-Data</option>
+                            </select>
+                        </div>
+                        <div class="settings-card-row">
+                            <label for="audio-profile-select">Sound Profile</label>
+                            <select id="audio-profile-select" class="compact-select">
+                                <option value="balanced">Balanced</option>
+                                <option value="bass">Bass Boost</option>
+                                <option value="vocal">Vocal Clarity</option>
+                            </select>
+                        </div>
+                    </article>
+                    <article class="settings-card-panel">
+                        <header class="settings-card-head">
+                            <strong>Connection</strong>
+                            <span id="conn-dest-pill" class="status-chip">Idle</span>
+                        </header>
+                        <div class="settings-card-row">
+                            <span>Recovery</span>
+                            <span id="conn-sync-pill" class="muted">Auto-Sync</span>
+                        </div>
+                        <div class="settings-card-row">
+                            <span>Room State</span>
+                            <button type="button" class="text-button" data-action="force-sync">Sync Now</button>
+                        </div>
+                    </article>
+                    <article class="settings-card-panel">
+                        <header class="settings-card-head">
+                            <strong>Notifications</strong>
+                            <span id="card-notif-pill" class="status-chip">On</span>
+                        </header>
+                        <div class="settings-card-row">
+                            <label for="notif-ban-alerts">Ban Alerts</label>
+                            <input id="notif-ban-alerts" type="checkbox" role="switch" checked>
+                        </div>
+                        <div class="settings-card-row">
+                            <label for="notif-playback-alerts">Playback Alerts</label>
+                            <input id="notif-playback-alerts" type="checkbox" role="switch" checked>
+                        </div>
+                    </article>
+                </div>
+            </section>
             <section class="settings-section" aria-labelledby="settings-navigation-title">
                 <nav class="settings-group" aria-labelledby="settings-navigation-title"><h2
                             id="settings-navigation-title" class="telegram-group-title">Settings</h2>
@@ -839,7 +923,7 @@ Discover a soundtrack for every moment.</p>
         <div class="section-heading queue-heading"><h2 class="group-heading">Queue</h2></div>
         <section id="queue-now-group" class="queue-group" aria-labelledby="queue-now-title"><h3 id="queue-now-title"
                                                                                                 class="queue-section-title">
-                Now playing<span class="eq-bars queue-eq" aria-hidden="true"><span></span><span></span><span></span><span></span></span></h3>
+                Now playing<span id="queue-destination-pill" class="status-chip">Idle</span><span class="eq-bars queue-eq" aria-hidden="true"><span></span><span></span><span></span><span></span></span></h3>
             <div id="queue-current"></div>
         </section>
         <section id="queue-next-group" class="queue-group" aria-labelledby="queue-next-title">
@@ -847,6 +931,7 @@ Discover a soundtrack for every moment.</p>
                             id="queue-count" class="badge">0</span></h3>
                 <button class="text-button" data-action="clear-queue" data-permission="control">Clear</button>
             </div>
+            <p id="queue-summary-bar" class="queue-summary-bar muted" hidden></p>
             <div id="queue-tracks" class="track-list"></div>
             <button class="queue-search" data-nav="search"><span class="queue-add-symbol" aria-hidden="true"><svg
                             class="icon"><use href="/static/assets/icons.svg?v=90#plus"/></svg></span><span><strong>Add music</strong><small>Find the next song</small></span>
