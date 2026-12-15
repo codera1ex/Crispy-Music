@@ -222,7 +222,7 @@ func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 	if chatID >= 0 {
 		return false, nil
 	}
-	eff, _ := activeEngineForChat(chatID)
+	eff, doc := activeEngineForChat(chatID)
 	if eff == session.EngineVCAssistant {
 		return true, doc
 	}
