@@ -311,3 +311,107 @@ func TestDlCachedTrackCacheFirstSkipsUpstreamAndSyncsSharedChannel(t *testing.T)
 		t.Fatalf("expected 1 upstream call on cache miss, got %d", upstreamCalls.Load())
 	}
 }
+
+func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T) {
+	indexPath := filepath.Join(t.TempDir(), "cache_index.json")
+	prevDB := store.Instance
+	defer func() { store.Instance = prevDB }()
+	if _, err := store.InitFileCacheIndex(indexPath); err != nil {
+		t.Fatalf("InitFileCacheIndex failed: %v", err)
+	}
+
+	prevChan := config.CacheChannelID
+	config.CacheChannelID = -1005686199439
+	defer func() { config.CacheChannelID = prevChan }()
+
+	ctx := context.Background()
+	_ = store.Instance.UpsertCachedTrack(ctx, &store.CachedTrack{
+		TrackKey:  "id:vid12345",
+		Title:     "Tu Bhi Royega - Bhavin, S",
+		Artist:    "",
+		ChannelID: config.CacheChannelID,
+		MessageID: 501,
+		FileID:    "file-501",
+	})
+
+	cachedFile := filepath.Join(t.TempDir(), "tu_bhi_royega.m4a")
+	if err := os.WriteFile(cachedFile, []byte("cached-audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeTransfer := &fakeChannelTransfer{
+		dlPath:      cachedFile,
+		uploadMsgID: 999,
+		uploadFile:  "dup-file",
+	}
+	restoreTransfer := SetChannelTransferForTest(fakeTransfer)
+	defer restoreTransfer()
+
+	var upstreamCalls atomic.Int32
+	restoreUpstream := SetUpstreamDownloaderForTest(func(_ *utils.PlayerCache, _ *td.Client) (string, error) {
+		upstreamCalls.Add(1)
+		return "", errors.New("should not invoke yt-dlp")
+	})
+	defer restoreUpstream()
+
+	restoreProbe := SetAudioCompatibleCheckerForTest(func(string) (bool, error) {
+		return true, nil
+	})
+	defer restoreProbe()
+
+	// 1) Playing with "yt:vid12345" hits "id:vid12345" and skips yt-dlp.
+	p1, err := DlCachedTrack(&utils.PlayerCache{
+		TrackID:  "yt:vid12345",
+		Name:     "Tu Bhi Royega",
+		Channel:  "Bhavin, Shaan",
+		Duration: 215,
+		Platform: utils.YouTube,
+		URL:      "https://www.youtube.com/watch?v=vid12345",
+	}, &td.Client{}, nil)
+	if err != nil || p1 != cachedFile || upstreamCalls.Load() != 0 {
+		t.Fatalf("expected yt: prefix hit without yt-dlp, got path=%q err=%v upstream=%d", p1, err, upstreamCalls.Load())
+	}
+
+	// 2) Playing with a different TrackID hits via title_fallback ("Tu Bhi Royega - Bhavin, S")
+	// and enriches artist/duration on the existing record.
+	p2, err := DlCachedTrack(&utils.PlayerCache{
+		TrackID:  "new-yt-id-999",
+		Name:     "Tu Bhi Royega",
+		Channel:  "Bhavin, Shaan",
+		Duration: 215,
+		Platform: utils.YouTube,
+		URL:      "https://www.youtube.com/watch?v=new_id_999",
+	}, &td.Client{}, nil)
+	if err != nil || p2 != cachedFile || upstreamCalls.Load() != 0 {
+		t.Fatalf("expected title_fallback hit without yt-dlp, got path=%q err=%v upstream=%d", p2, err, upstreamCalls.Load())
+	}
+
+	enriched, _ := store.Instance.GetCachedTrack(ctx, "id:vid12345")
+	if enriched == nil || enriched.Artist != "Bhavin, Shaan" || enriched.DurationSec != 215 {
+		t.Fatalf("expected metadata enriched on id:vid12345, got %+v", enriched)
+	}
+
+	// 3) Pre-upload deduplication gate must block duplicate upload for the same song.
+	uploader := newChannelUploader(fakeTransfer, time.Millisecond)
+	uploader.sleepFn = func(time.Duration) {}
+	newTrack := &utils.PlayerCache{
+		TrackID:  "new-yt-id-999",
+		Name:     "Tu Bhi Royega",
+		Channel:  "Bhavin, Shaan",
+		Duration: 215,
+	}
+	if ok := uploader.Enqueue(&td.Client{}, newTrack, cachedFile); !ok {
+		t.Fatal("expected enqueue accepted")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		alias, _ := store.Instance.GetCachedTrack(ctx, "id:new-yt-id-999")
+		if alias != nil && alias.MessageID == 501 {
+			if fakeTransfer.uploadCalls.Load() != 0 {
+				t.Fatalf("expected 0 duplicate uploads, got %d", fakeTransfer.uploadCalls.Load())
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for pre-upload deduplication alias record")
+}

@@ -53,40 +53,87 @@ type ChannelTransfer interface {
 
 type tdChannelTransfer struct{}
 
+func tryFetchFromClient(c *td.Client, rec *store.CachedTrack) (string, string, error) {
+	if c == nil || rec == nil {
+		return "", "", fmt.Errorf("nil client or record")
+	}
+	// Warm up TDLib chat state so GetMessage does not fail with "Chat not found" on fresh restarts.
+	_, _ = c.GetChat(rec.ChannelID)
+
+	var msgErr error
+	if rec.MessageID > 0 {
+		msg, err := c.GetMessage(rec.ChannelID, rec.MessageID)
+		if err == nil && msg != nil {
+			p, dlErr := downloadTelegramMessage(msg, c)
+			if dlErr == nil && p != "" {
+				if info, statErr := os.Stat(p); statErr == nil && info.Size() > 0 {
+					return p, "message_id", nil
+				}
+				dlErr = fmt.Errorf("downloaded file empty or missing: %s", p)
+			}
+			msgErr = dlErr
+		} else if err != nil {
+			msgErr = err
+		} else {
+			msgErr = fmt.Errorf("GetMessage returned nil")
+		}
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "message_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", msgErr)
+	}
+
+	if rec.FileID != "" {
+		p, dlErr := downloadTelegramFile(&utils.PlayerCache{TrackID: rec.FileID}, c)
+		if dlErr == nil && p != "" {
+			if info, statErr := os.Stat(p); statErr == nil && info.Size() > 0 {
+				return p, "file_id", nil
+			}
+			dlErr = fmt.Errorf("downloaded file_id empty or missing: %s", p)
+		}
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "file_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
+		if msgErr != nil {
+			return "", "file_id", fmt.Errorf("message_id (%v) and file_id (%v) failed", msgErr, dlErr)
+		}
+		return "", "file_id", dlErr
+	}
+
+	if msgErr != nil {
+		return "", "message_id", msgErr
+	}
+	return "", "message_id", fmt.Errorf("cache channel message %d/%d unavailable", rec.ChannelID, rec.MessageID)
+}
+
 func (tdChannelTransfer) DownloadFromChannel(ctx context.Context, bot *td.Client, rec *store.CachedTrack) (string, error) {
 	if bot == nil || rec == nil || rec.ChannelID == 0 {
 		return "", fmt.Errorf("cache channel client or record unavailable")
 	}
 	type result struct {
-		path string
-		err  error
+		path   string
+		method string
+		err    error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		if rec.MessageID > 0 {
-			if msg, err := bot.GetMessage(rec.ChannelID, rec.MessageID); err == nil && msg != nil {
-				if p, dlErr := downloadTelegramMessage(msg, bot); dlErr == nil && p != "" {
-					ch <- result{path: p}
-					return
-				}
-			}
+		p, method, err := tryFetchFromClient(bot, rec)
+		if err == nil && p != "" {
+			ch <- result{path: p, method: method}
+			return
 		}
-		if rec.FileID != "" {
-			if p, dlErr := downloadTelegramFile(&utils.PlayerCache{TrackID: rec.FileID}, bot); dlErr == nil && p != "" {
-				ch <- result{path: p}
-				return
-			} else if dlErr != nil {
-				ch <- result{err: dlErr}
+		if DlBot != nil && DlBot != bot {
+			if dp, dmethod, derr := tryFetchFromClient(DlBot, rec); derr == nil && dp != "" {
+				ch <- result{path: dp, method: dmethod}
 				return
 			}
 		}
-		ch <- result{err: fmt.Errorf("cache channel message %d/%d unavailable", rec.ChannelID, rec.MessageID)}
+		ch <- result{method: method, err: err}
 	}()
 
 	select {
 	case <-ctx.Done():
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "timeout", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", ctx.Err())
 		return "", ctx.Err()
 	case res := <-ch:
+		if res.err == nil && res.path != "" {
+			slog.Info("[CacheChannelFetch]", "status", "hit", "method", res.method, "channel_id", rec.ChannelID, "message_id", rec.MessageID)
+		}
 		return res.path, res.err
 	}
 }
@@ -317,9 +364,19 @@ func (u *ChannelUploader) run() {
 func (u *ChannelUploader) processJob(job uploadJob) {
 	if store.Instance != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		existing, _ := store.Instance.FindCachedTrack(ctx, job.cached.TrackID, job.cached.Name, job.cached.Channel)
+		existing, matchedBy, _ := store.Instance.FindCachedTrackMatch(ctx, job.cached.TrackID, job.cached.Name, job.cached.Channel)
 		cancel()
 		if existing != nil && existing.ChannelID != 0 && (existing.MessageID > 0 || existing.FileID != "") {
+			slog.Info("[CacheUpload]", "action", "skipped_duplicate", "matched_by", matchedBy, "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", existing.ChannelID, "message_id", existing.MessageID)
+			if existing.Artist == "" && job.cached.Channel != "" || (existing.DurationSec == 0 && job.cached.Duration > 0) {
+				enrichCtx, cancelEnrich := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.Instance.UpsertCachedTrack(enrichCtx, &store.CachedTrack{
+					TrackKey:    existing.TrackKey,
+					Artist:      job.cached.Channel,
+					DurationSec: job.cached.Duration,
+				})
+				cancelEnrich()
+			}
 			if existing.TrackKey != job.trackKey {
 				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = store.Instance.UpsertCachedTrack(aliasCtx, &store.CachedTrack{
@@ -349,11 +406,13 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existingByHash, _ := store.Instance.GetCachedTrackByHash(ctx, fileHash)
 		cancel()
-		if existingByHash != nil && existingByHash.MessageID > 0 {
+		if existingByHash != nil && existingByHash.ChannelID != 0 && (existingByHash.MessageID > 0 || existingByHash.FileID != "") {
+			slog.Info("[CacheUpload]", "action", "skipped_duplicate", "matched_by", "file_hash", "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", existingByHash.ChannelID, "message_id", existingByHash.MessageID)
 			if existingByHash.TrackKey != job.trackKey {
 				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = store.Instance.UpsertCachedTrack(aliasCtx, &store.CachedTrack{
 					TrackKey:    job.trackKey,
+					MetaKey:     job.metaKey,
 					FileHash:    fileHash,
 					Title:       job.cached.Name,
 					Artist:      job.cached.Channel,
@@ -406,6 +465,8 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 		cancel()
 		if upsertErr != nil {
 			slog.Warn("[CacheChannel] Failed upserting cached_tracks", "track_key", job.trackKey, "error", upsertErr)
+		} else {
+			slog.Info("[CacheUpload]", "action", "uploaded", "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", config.CacheChannelID, "message_id", msgID)
 		}
 	}
 }
@@ -460,23 +521,34 @@ func LookupLocalHotCache(cached *utils.PlayerCache) string {
 	return ""
 }
 
-// TryDownloadFromCacheChannel checks MongoDB cached_tracks and downloads from CACHE_CHANNEL_ID if available.
+// TryDownloadFromCacheChannel checks the VPS file cache index and downloads from CACHE_CHANNEL_ID if available.
 func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache, bot *td.Client) (string, bool) {
 	if cached == nil || bot == nil || config.CacheChannelID == 0 || store.Instance == nil {
 		return "", false
 	}
-	rec, err := store.Instance.FindCachedTrack(ctx, cached.TrackID, cached.Name, cached.Channel)
+	reqKey := store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel)
+	metaKey := store.MetaTrackKey(cached.Name, cached.Channel)
+	rec, matchedBy, err := store.Instance.FindCachedTrackMatch(ctx, cached.TrackID, cached.Name, cached.Channel)
 	if err != nil || rec == nil || rec.ChannelID == 0 || (rec.MessageID == 0 && rec.FileID == "") {
+		slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", "miss", "channel_id", config.CacheChannelID, "message_id", 0)
 		return "", false
 	}
+	slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", matchedBy, "channel_id", rec.ChannelID, "message_id", rec.MessageID)
 
 	dlCtx, cancel := context.WithTimeout(ctx, channelDownloadTimeout)
 	defer cancel()
 
 	path, dlErr := currentChannelTransfer().DownloadFromChannel(dlCtx, bot, rec)
 	if dlErr != nil || path == "" {
-		slog.Warn("[CacheChannel] Download failed; falling back to upstream", "track_key", rec.TrackKey, "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "channel_transfer", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
 		return "", false
+	}
+	if rec.Artist == "" && cached.Channel != "" || (rec.DurationSec == 0 && cached.Duration > 0) {
+		_ = store.Instance.UpsertCachedTrack(ctx, &store.CachedTrack{
+			TrackKey:    rec.TrackKey,
+			Artist:      cached.Channel,
+			DurationSec: cached.Duration,
+		})
 	}
 	return path, true
 }

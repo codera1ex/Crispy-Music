@@ -105,3 +105,65 @@ func TestFileCacheIndexPersistenceAndActivePreference(t *testing.T) {
 		t.Fatalf("expected active channel-backed record preferred on reload, got %+v err=%v", got, err)
 	}
 }
+
+func TestImportedVariantsPrefixAndTitleFallbackMerge(t *testing.T) {
+	cleanup := SetTestDatabase(room.NewCache[*Chats](5 * time.Minute))
+	defer cleanup()
+	ctx := context.Background()
+
+	// 1) Imported entry with "id:<vid>" must match "yt:<vid>" and raw "<vid>".
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:  "id:abc123vid",
+		Title:     "Kesariya",
+		Artist:    "Arijit Singh",
+		ChannelID: -1005686199439,
+		MessageID: 101,
+		FileID:    "file-101",
+	})
+	for _, queryID := range []string{"yt:abc123vid", "abc123vid", "id:abc123vid"} {
+		got, reason, err := Instance.FindCachedTrackMatch(ctx, queryID, "Kesariya", "Arijit Singh")
+		if err != nil || got == nil || got.MessageID != 101 || reason != "track_key" {
+			t.Fatalf("expected track_key hit for %q, got rec=%+v reason=%q err=%v", queryID, got, reason, err)
+		}
+	}
+
+	// 2) Imported violetmusic.db entries with artist=="" and "Title - Artist" / truncated "("
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:  "yt:tu_bhi_royega_1",
+		Title:     "Tu Bhi Royega - Bhavin, S",
+		Artist:    "",
+		ChannelID: -1005686199439,
+		MessageID: 202,
+		FileID:    "file-202",
+	})
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:  "yt:hua_hain_1",
+		Title:     "Hua Hain Aaj Pehli Baar (",
+		Artist:    "",
+		ChannelID: -1005686199439,
+		MessageID: 203,
+		FileID:    "file-203",
+	})
+
+	gotSplit, reason, err := Instance.FindCachedTrackMatch(ctx, "different-id", "Tu Bhi Royega", "Bhavin, Shaan")
+	if err != nil || gotSplit == nil || gotSplit.MessageID != 202 || reason != "title_fallback" {
+		t.Fatalf("expected title_fallback hit for split title, got rec=%+v reason=%q err=%v", gotSplit, reason, err)
+	}
+
+	gotTrunc, reason, err := Instance.FindCachedTrackMatch(ctx, "another-id", "Hua Hain Aaj Pehli Baar", "Armaan Malik")
+	if err != nil || gotTrunc == nil || gotTrunc.MessageID != 203 || reason != "title_fallback" {
+		t.Fatalf("expected title_fallback hit for truncated title, got rec=%+v reason=%q err=%v", gotTrunc, reason, err)
+	}
+
+	// 3) UpsertCachedTrack merges artist/duration/hash into existing record without clobbering channel/message.
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:    "id:hua_hain_1",
+		Artist:      "Armaan Malik",
+		DurationSec: 309,
+		FileHash:    "hash203",
+	})
+	merged, _ := Instance.GetCachedTrack(ctx, "id:hua_hain_1")
+	if merged == nil || merged.MessageID != 203 || merged.Artist != "Armaan Malik" || merged.DurationSec != 309 || merged.FileHash != "hash203" {
+		t.Fatalf("expected merged metadata with preserved message_id=203, got %+v", merged)
+	}
+}

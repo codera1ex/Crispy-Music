@@ -8,13 +8,16 @@ package stream
 
 import (
 	"context"
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/disk"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -32,6 +35,7 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 	}()
 
 	if localHot := LookupLocalHotCache(cached); localHot != "" {
+		slog.Info("[CacheLookup]", "track_key", store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel), "meta_key", store.MetaTrackKey(cached.Name, cached.Channel), "matched_by", "local_disk", "channel_id", 0, "message_id", 0)
 		disk.Fresh(localHot)
 		return playbackPath(localHot)
 	}

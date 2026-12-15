@@ -41,19 +41,21 @@ type fileCacheDiskPayload struct {
 
 // FileCacheIndex is a thread-safe, atomic-write JSON cache index stored on the VPS filesystem.
 type FileCacheIndex struct {
-	mu     sync.RWMutex
-	path   string
-	byKey  map[string]*CachedTrack
-	byMeta map[string][]*CachedTrack
-	byHash map[string][]*CachedTrack
+	mu           sync.RWMutex
+	path         string
+	byKey        map[string]*CachedTrack
+	byMeta       map[string][]*CachedTrack
+	byHash       map[string][]*CachedTrack
+	byTitleClean map[string][]*CachedTrack
 }
 
 // NewMemoryCacheIndex creates an in-memory cache index (used by unit tests without disk persistence).
 func NewMemoryCacheIndex() *FileCacheIndex {
 	return &FileCacheIndex{
-		byKey:  make(map[string]*CachedTrack),
-		byMeta: make(map[string][]*CachedTrack),
-		byHash: make(map[string][]*CachedTrack),
+		byKey:        make(map[string]*CachedTrack),
+		byMeta:       make(map[string][]*CachedTrack),
+		byHash:       make(map[string][]*CachedTrack),
+		byTitleClean: make(map[string][]*CachedTrack),
 	}
 }
 
@@ -120,9 +122,40 @@ func normalizeCachedTrackRecord(rec *CachedTrack) *CachedTrack {
 	return &cp
 }
 
+func titleVariantsForIndex(title string) []string {
+	t := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(title))), " ")
+	if t == "" {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, 3)
+	add := func(v string) {
+		v = strings.TrimSpace(strings.TrimRight(v, "([{-–—,|.: "))
+		v = strings.Join(strings.Fields(v), " ")
+		if len(v) < 4 {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	add(t)
+	for _, sep := range []string{" - ", " — ", " – ", " | "} {
+		if idx := strings.Index(t, sep); idx > 0 {
+			add(t[:idx])
+		}
+	}
+	if idx := strings.Index(t, " ("); idx >= 4 {
+		add(t[:idx])
+	}
+	return out
+}
+
 func (idx *FileCacheIndex) rebuildSecondaryLocked() {
 	idx.byMeta = make(map[string][]*CachedTrack, len(idx.byKey))
 	idx.byHash = make(map[string][]*CachedTrack, len(idx.byKey))
+	idx.byTitleClean = make(map[string][]*CachedTrack, len(idx.byKey))
 	for _, rec := range idx.byKey {
 		if rec == nil {
 			continue
@@ -132,6 +165,9 @@ func (idx *FileCacheIndex) rebuildSecondaryLocked() {
 		}
 		if rec.FileHash != "" {
 			idx.byHash[rec.FileHash] = append(idx.byHash[rec.FileHash], rec)
+		}
+		for _, v := range titleVariantsForIndex(rec.Title) {
+			idx.byTitleClean[v] = append(idx.byTitleClean[v], rec)
 		}
 	}
 }
@@ -214,7 +250,16 @@ func MetaTrackKey(title, artist string) string {
 func NormalizeTrackKey(trackID, title, artist string) string {
 	id := strings.TrimSpace(trackID)
 	if id != "" {
-		return "id:" + strings.ToLower(id)
+		lowerID := strings.ToLower(id)
+		for _, prefix := range []string{"id:", "yt:", "tg:", "sc:"} {
+			if strings.HasPrefix(lowerID, prefix) {
+				lowerID = strings.TrimPrefix(lowerID, prefix)
+				break
+			}
+		}
+		if lowerID != "" {
+			return "id:" + lowerID
+		}
 	}
 	if strings.TrimSpace(title) == "" {
 		return ""
@@ -225,7 +270,7 @@ func NormalizeTrackKey(trackID, title, artist string) string {
 // AlternateTrackKeys returns candidate lookup keys ordered from most specific (ID) to metadata hash.
 func AlternateTrackKeys(trackID, title, artist string) []string {
 	var keys []string
-	seen := make(map[string]struct{}, 4)
+	seen := make(map[string]struct{}, 8)
 	add := func(k string) {
 		if k == "" {
 			return
@@ -238,9 +283,22 @@ func AlternateTrackKeys(trackID, title, artist string) []string {
 
 	if id := strings.TrimSpace(trackID); id != "" {
 		lowerID := strings.ToLower(id)
+		add(lowerID)
 		add("id:" + lowerID)
-		if len(lowerID) == 64 {
-			add("hash:" + lowerID)
+		bareID := lowerID
+		for _, prefix := range []string{"id:", "yt:", "tg:", "sc:"} {
+			if strings.HasPrefix(bareID, prefix) {
+				bareID = strings.TrimPrefix(bareID, prefix)
+				break
+			}
+		}
+		if bareID != "" {
+			add("id:" + bareID)
+			add("yt:" + bareID)
+			add(bareID)
+			if len(bareID) == 64 {
+				add("hash:" + bareID)
+			}
 		}
 	}
 	if strings.TrimSpace(title) != "" {
@@ -272,6 +330,15 @@ func pickPreferredTrack(list []*CachedTrack) *CachedTrack {
 		}
 	}
 	return fallback
+}
+
+func artistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
+	ra := strings.ToLower(strings.TrimSpace(recArtist))
+	qa := strings.ToLower(strings.TrimSpace(queryArtist))
+	if ra == "" || qa == "" {
+		return true
+	}
+	return ra == qa || strings.Contains(ra, qa) || strings.Contains(qa, ra)
 }
 
 // EnsureCachedTracksIndexes is retained as a no-op now that cached tracks live in the VPS file index.
@@ -330,47 +397,107 @@ func (db *Database) GetCachedTrackByMetaKey(_ context.Context, metaKey string) (
 	return nil, nil
 }
 
-// FindCachedTrack checks ID-based, metadata title|artist, and hash keys in order,
+// FindCachedTrack checks ID-based, metadata title|artist, title-only fallback, and hash keys in order,
 // preferring active channel-backed records over stub entries.
 func (db *Database) FindCachedTrack(ctx context.Context, trackID, title, artist string) (*CachedTrack, error) {
+	rec, _, err := db.FindCachedTrackMatch(ctx, trackID, title, artist)
+	return rec, err
+}
+
+// FindCachedTrackMatch returns the matched CachedTrack along with how it matched
+// ("track_key", "meta_key", "title_fallback", "file_hash", or "miss").
+func (db *Database) FindCachedTrackMatch(ctx context.Context, trackID, title, artist string) (*CachedTrack, string, error) {
 	var fallback *CachedTrack
+	var fallbackReason string
+
 	for _, key := range AlternateTrackKeys(trackID, title, artist) {
 		rec, err := db.GetCachedTrack(ctx, key)
 		if err != nil {
-			return nil, err
+			return nil, "miss", err
+		}
+		reason := "track_key"
+		if strings.HasPrefix(key, "meta:") {
+			reason = "meta_key"
 		}
 		if isActiveCachedTrack(rec) {
-			return rec, nil
+			return rec, reason, nil
 		}
 		if rec != nil && fallback == nil {
 			fallback = rec
+			fallbackReason = reason
 		}
 	}
+
 	if metaKey := MetaTrackKey(title, artist); metaKey != "" {
 		rec, err := db.GetCachedTrackByMetaKey(ctx, metaKey)
 		if err != nil {
-			return nil, err
+			return nil, "miss", err
 		}
 		if isActiveCachedTrack(rec) {
-			return rec, nil
+			return rec, "meta_key", nil
 		}
 		if rec != nil && fallback == nil {
 			fallback = rec
+			fallbackReason = "meta_key"
 		}
 	}
+
+	if strings.TrimSpace(title) != "" {
+		if titleOnlyKey := MetaTrackKey(title, ""); titleOnlyKey != "" {
+			rec, err := db.GetCachedTrackByMetaKey(ctx, titleOnlyKey)
+			if err != nil {
+				return nil, "miss", err
+			}
+			if isActiveCachedTrack(rec) && artistCompatibleForTitleFallback(rec.Artist, artist) {
+				return rec, "title_fallback", nil
+			}
+			if rec != nil && fallback == nil && artistCompatibleForTitleFallback(rec.Artist, artist) {
+				fallback = rec
+				fallbackReason = "title_fallback"
+			}
+		}
+
+		idx := db.ensureCacheIndex()
+		if idx != nil {
+			idx.mu.RLock()
+			var titleMatches []*CachedTrack
+			for _, v := range titleVariantsForIndex(title) {
+				for _, cand := range idx.byTitleClean[v] {
+					if cand != nil && artistCompatibleForTitleFallback(cand.Artist, artist) {
+						titleMatches = append(titleMatches, cand)
+					}
+				}
+			}
+			idx.mu.RUnlock()
+			if best := pickPreferredTrack(titleMatches); best != nil {
+				if isActiveCachedTrack(best) {
+					return best, "title_fallback", nil
+				}
+				if fallback == nil {
+					fallback = best
+					fallbackReason = "title_fallback"
+				}
+			}
+		}
+	}
+
 	if id := strings.TrimSpace(trackID); len(id) == 64 {
 		rec, err := db.GetCachedTrackByHash(ctx, strings.ToLower(id))
 		if err != nil {
-			return nil, err
+			return nil, "miss", err
 		}
 		if isActiveCachedTrack(rec) {
-			return rec, nil
+			return rec, "file_hash", nil
 		}
 		if rec != nil && fallback == nil {
 			fallback = rec
+			fallbackReason = "file_hash"
 		}
 	}
-	return fallback, nil
+	if fallback != nil {
+		return fallback, fallbackReason, nil
+	}
+	return nil, "miss", nil
 }
 
 // GetCachedTrackByHash retrieves a cached track entry by file_hash.
@@ -386,7 +513,7 @@ func (db *Database) GetCachedTrackByHash(_ context.Context, fileHash string) (*C
 }
 
 // UpsertCachedTrack inserts or updates a cached track record in the VPS file-backed index,
-// preserving existing message_id/file_id/channel_id if the incoming record omits them.
+// preserving existing message_id/file_id/channel_id and enriching missing metadata fields.
 func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error {
 	if db == nil || rec == nil || strings.TrimSpace(rec.TrackKey) == "" {
 		return nil
@@ -424,6 +551,9 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 		}
 		if !existing.CreatedAt.IsZero() {
 			cp.CreatedAt = existing.CreatedAt
+		}
+		if cp.Title != "" {
+			cp.MetaKey = MetaTrackKey(cp.Title, cp.Artist)
 		}
 	}
 
