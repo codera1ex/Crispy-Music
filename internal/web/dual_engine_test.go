@@ -898,9 +898,10 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
 
 	noticeMu.Lock()
-	defer noticeMu.Unlock()
-	if len(notices) != 2 || !strings.Contains(notices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(notices[1], "@crispy_assistant") {
-		t.Fatalf("unexpected ban/unban notices: %+v", notices)
+	gotNotices := append([]string(nil), notices...)
+	noticeMu.Unlock()
+	if len(gotNotices) != 2 || !strings.Contains(gotNotices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(gotNotices[1], "@crispy_assistant") {
+		t.Fatalf("unexpected ban/unban notices: %+v", gotNotices)
 	}
 
 	// Retry limit guard: once assistantBanMaxRetries is reached, even after cooldown reset,
