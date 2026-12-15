@@ -1159,13 +1159,9 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		_ = PlayNext(bot, client.RoomID)
 
 	case "track_end":
-		userID, _, canControl, _, allowsWriteToPM, _ := client.GetInfo()
+		userID, _, _, _, allowsWriteToPM, _ := client.GetInfo()
 		if userID == 0 || !allowsWriteToPM {
 			sendErrorCode(client, "Allow bot messages to control playback. Use Allow messages in the warning above.", "write_access_required")
-			return
-		}
-		if !canControl {
-			sendError(client, "Permission required to change track")
 			return
 		}
 		_ = playNextForTrack(bot, client.RoomID, msg.TrackID)

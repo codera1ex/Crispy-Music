@@ -32,6 +32,7 @@ var (
 	VCStartingLockTTL       = time.Duration(getEnvInt32("VC_STARTING_SECONDS", 25)) * time.Second
 	VCNoticeCooldown        = time.Duration(getEnvInt32("VC_NOTICE_COOLDOWN_SECONDS", 60)) * time.Second
 	VCAllowWebAppFallback   = getEnvBool("VC_ALLOW_WEBAPP_FALLBACK", false)
+	CacheChannelID          = getEnvInt64("CACHE_CHANNEL_ID", 0)
 	AssistantSessions       []AssistantSessionConfig
 )
 

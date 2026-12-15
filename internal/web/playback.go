@@ -87,6 +87,20 @@ func PlayNext(bot *td.Client, chatID int64) error {
 	return playNextForTrack(bot, chatID, "")
 }
 
+var (
+	recommendationsFetcher = roomRecommendations
+	searchFallbackFetcher  = func(seed string) ([]utils.GetUrlTrack, error) {
+		res, err := stream.NewDlWrapper(seed).Search()
+		if err != nil || res == nil {
+			return nil, err
+		}
+		return res.Results, nil
+	}
+	trackDownloader = func(track *utils.PlayerCache, bot *td.Client) (string, error) {
+		return stream.DlCachedTrack(track, bot, nil)
+	}
+)
+
 func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
@@ -97,6 +111,10 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	}
 
 	if fromTrackID != "" && activeRoom.currentTrackID != "" && activeRoom.currentTrackID != fromTrackID {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+	if fromTrackID != "" && activeRoom.lastFinishedTrackID == fromTrackID && time.Since(activeRoom.lastFinishedAt) < 15*time.Second {
 		activeRoom.mu.Unlock()
 		return nil
 	}
@@ -121,6 +139,15 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	}
 
 	finishedTrack := room.ChatCache.RemoveCurrentSong(chatID)
+	finishedID := fromTrackID
+	if finishedTrack != nil && finishedTrack.TrackID != "" {
+		finishedID = finishedTrack.TrackID
+	}
+	if finishedID != "" {
+		activeRoom.lastFinishedTrackID = finishedID
+		activeRoom.lastFinishedAt = time.Now()
+	}
+
 	if nextSong := activeRoom.nextQueuedOrPrepared(chatID); nextSong != nil {
 		activeRoom.startNextLocked(nextSong)
 		activeRoom.mu.Unlock()
@@ -130,6 +157,7 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	shouldFetch := finishedTrack != nil && room.ChatCache.GetAutoplay(chatID)
 	var fetchContext context.Context
 	if shouldFetch {
+		activeRoom.currentTrackID = ""
 		var cancel context.CancelFunc
 		fetchContext, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 		activeRoom.autoplayCancel = cancel
@@ -338,7 +366,16 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 		}
 		activeRoom.mu.Unlock()
 	}()
-	tracks, err := roomRecommendations(ctx, chatID, seed, 10)
+	tracks, err := recommendationsFetcher(ctx, chatID, seed, 10)
+	if (err != nil || len(tracks) == 0) && seed != "" {
+		slog.Warn("[Autoplay] Primary recommendations failed; trying search fallback", "chat_id", chatID, "seed", seed, "error", err)
+		if fallbackTracks, fbErr := searchFallbackFetcher(seed); fbErr == nil && len(fallbackTracks) > 0 {
+			tracks = fallbackTracks
+			err = nil
+		} else if fbErr != nil {
+			slog.Warn("[Autoplay] Search fallback also failed", "chat_id", chatID, "seed", seed, "error", fbErr)
+		}
+	}
 	activeRoom.mu.Lock()
 	if activeRoom.transitionID != transitionID || !activeRoom.isTransitioning {
 		activeRoom.mu.Unlock()
@@ -469,7 +506,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	HubInstance.BroadcastRoomState(bot, chatID)
 
 	if song.FilePath == "" {
-		dlPath, err := stream.DlCachedTrack(song, bot, nil)
+		dlPath, err := trackDownloader(song, bot)
 		song.FilePath = dlPath
 		if err != nil || song.FilePath == "" {
 			if reply != nil && reply.Id != 0 {
@@ -578,7 +615,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	)
 
 	Manager.playTrack(bot, chatID, song)
-	prewarmNextQueuedTrack(bot, chatID)
+	prewarmUpcomingOrAutoplay(bot, chatID, song)
 
 	nowPlayingNotifierMu.RLock()
 	notifier := nowPlayingNotifier

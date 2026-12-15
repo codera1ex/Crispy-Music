@@ -7,11 +7,14 @@
 package stream
 
 import (
+	"context"
+	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -28,6 +31,22 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		finished()
 	}()
 
+	if localHot := LookupLocalHotCache(cached); localHot != "" {
+		disk.Fresh(localHot)
+		return playbackPath(localHot)
+	}
+
+	if cached.Platform != utils.Telegram && config.CacheChannelID != 0 && bot != nil {
+		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), 25*time.Second)
+		channelPath, hit := TryDownloadFromCacheChannel(lookupCtx, cached, bot)
+		cancelLookup()
+		if hit && channelPath != "" {
+			disk.Fresh(channelPath)
+			return playbackPath(channelPath)
+		}
+	}
+
+	freshUpstream := false
 	if cached.Platform == utils.Telegram {
 		if message != nil {
 			path, err = downloadTelegramMessage(message, bot)
@@ -40,6 +59,7 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 			dlBot = DlBot
 		}
 		path, err = downloadViaWrapper(cached, dlBot)
+		freshUpstream = err == nil && path != "" && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
 	}
 
 	if err != nil || path == "" || strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
@@ -51,7 +71,11 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		}
 	}
 
-	return playbackPath(path)
+	finalPath, convErr := playbackPath(path)
+	if convErr == nil && freshUpstream && finalPath != "" && config.CacheChannelID != 0 && bot != nil {
+		EnqueueChannelUpload(bot, cached, finalPath)
+	}
+	return finalPath, convErr
 }
 
 // Playback URLs must belong to a supported media service, including when

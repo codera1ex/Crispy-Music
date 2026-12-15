@@ -573,7 +573,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	Manager.playTrack(bot, chatID, songCopy)
 	clearWebAppActiveNoticeCooldown(chatID)
-	prewarmNextQueuedTrack(bot, chatID)
+	prewarmUpcomingOrAutoplay(bot, chatID, songCopy)
 
 	nowPlayingNotifierMu.RLock()
 	notifier := nowPlayingNotifier
@@ -648,25 +648,94 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	return true
 }
 
-func prewarmNextQueuedTrack(bot *td.Client, chatID int64) {
+func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.PlayerCache) {
 	queue := room.ChatCache.GetQueue(chatID)
-	if len(queue) < 2 || queue[1] == nil {
+	if len(queue) >= 2 && queue[1] != nil {
+		nextTrack := *queue[1]
+		if nextTrack.TrackID != "" && nextTrack.FilePath == "" {
+			go func() {
+				dlPath, err := trackDownloader(&nextTrack, bot)
+				if err != nil || dlPath == "" {
+					return
+				}
+				dur := nextTrack.Duration
+				if dur == 0 {
+					dur = utils.GetMediaDuration(dlPath)
+				}
+				_ = room.ChatCache.UpdateQueuedMedia(chatID, nextTrack.TrackID, dlPath, dur)
+			}()
+		}
 		return
 	}
-	nextTrack := *queue[1]
-	if nextTrack.TrackID == "" || nextTrack.FilePath != "" {
+
+	if !room.ChatCache.GetAutoplay(chatID) || current == nil {
 		return
 	}
+	seed := recommendationSeed(current)
+	currentTrackID := current.TrackID
 	go func() {
-		dlPath, err := stream.DlCachedTrack(&nextTrack, bot, nil)
-		if err != nil || dlPath == "" {
-			return
+		activeRoom := Manager.getOrCreate(bot, chatID)
+		activeRoom.mu.Lock()
+		hasPrepared := len(activeRoom.nextTracks) > 0
+		var nextTrack *utils.PlayerCache
+		if hasPrepared && activeRoom.nextTracks[0] != nil {
+			cp := *activeRoom.nextTracks[0]
+			nextTrack = &cp
 		}
-		dur := nextTrack.Duration
-		if dur == 0 {
-			dur = utils.GetMediaDuration(dlPath)
+		activeRoom.mu.Unlock()
+
+		if !hasPrepared && seed != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			tracks, err := recommendationsFetcher(ctx, chatID, seed, 10)
+			cancel()
+			if err != nil && seed != "" {
+				tracks, _ = searchFallbackFetcher(seed)
+			}
+			if len(tracks) > 0 {
+				activeRoom.mu.Lock()
+				if activeRoom.currentTrackID == currentTrackID && room.ChatCache.GetAutoplay(chatID) && len(activeRoom.nextTracks) == 0 {
+					activeRoom.autoplaySeed = current
+					for _, tr := range tracks {
+						if tr.Id == "" || tr.Title == "" || tr.Duration > config.SongDurationLimit || tr.Id == currentTrackID || room.ChatCache.GetTrackIfExists(chatID, tr.Id) != nil {
+							continue
+						}
+						platform := tr.Platform
+						if platform == "" {
+							platform = utils.YouTube
+						}
+						activeRoom.nextTracks = append(activeRoom.nextTracks, &utils.PlayerCache{
+							URL: tr.Url, Name: tr.Title, User: utils.AutoPlay,
+							Thumbnail: tr.Thumbnail, TrackID: tr.Id, Duration: tr.Duration,
+							Channel: tr.Channel, Views: tr.Views, Platform: platform,
+						})
+					}
+					if len(activeRoom.nextTracks) > 0 && activeRoom.nextTracks[0] != nil {
+						cp := *activeRoom.nextTracks[0]
+						nextTrack = &cp
+					}
+				}
+				activeRoom.mu.Unlock()
+			}
 		}
-		_ = room.ChatCache.UpdateQueuedMedia(chatID, nextTrack.TrackID, dlPath, dur)
+
+		if nextTrack != nil && nextTrack.TrackID != "" && nextTrack.FilePath == "" {
+			dlPath, err := trackDownloader(nextTrack, bot)
+			if err != nil || dlPath == "" {
+				return
+			}
+			dur := nextTrack.Duration
+			if dur == 0 {
+				dur = utils.GetMediaDuration(dlPath)
+			}
+			activeRoom.mu.Lock()
+			if len(activeRoom.nextTracks) > 0 && activeRoom.nextTracks[0] != nil && activeRoom.nextTracks[0].TrackID == nextTrack.TrackID {
+				activeRoom.nextTracks[0].FilePath = dlPath
+				if dur > 0 {
+					activeRoom.nextTracks[0].Duration = dur
+				}
+			}
+			activeRoom.mu.Unlock()
+		}
 	}()
 }
 

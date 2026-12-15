@@ -77,8 +77,10 @@ type RoomState struct {
 	BotClient       *td.Client
 	graceTimer      *time.Timer
 	trackEndTimer   *time.Timer
-	currentTrackID  string
-	isTransitioning bool
+	currentTrackID      string
+	lastFinishedTrackID string
+	lastFinishedAt      time.Time
+	isTransitioning     bool
 	transitionID    uint64
 	nextTracks      []*utils.PlayerCache
 	autoplaySeed    *utils.PlayerCache
@@ -357,6 +359,8 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.Position = 0
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.currentTrackID = ""
+	activeRoom.lastFinishedTrackID = ""
+	activeRoom.lastFinishedAt = time.Time{}
 	activeRoom.leaseHandle = nil
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""

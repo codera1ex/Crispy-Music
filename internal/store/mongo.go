@@ -27,8 +27,9 @@ type Database struct {
 	userDB     *mongo.Collection
 	playlistDB *mongo.Collection
 	authDB     *mongo.Collection
-	langDB     *mongo.Collection
-	cacheDB    *mongo.Collection
+	langDB         *mongo.Collection
+	cacheDB        *mongo.Collection
+	cachedTracksDB *mongo.Collection
 
 	chatCache    *room.Cache[*Chats]
 	userCache    *room.Cache[*Users]
@@ -36,8 +37,9 @@ type Database struct {
 	langCache    *room.Cache[string]
 	loggerCache  *room.Cache[bool]
 	forceSubCache *room.Cache[*ForceSubSettings]
-	blChatsCache *room.Cache[[]int64]
-	blUsersCache *room.Cache[[]int64]
+	blChatsCache   *room.Cache[[]int64]
+	blUsersCache   *room.Cache[[]int64]
+	cachedTrackMem map[string]*CachedTrack
 }
 
 // Instance is the global singleton for the database.
@@ -47,8 +49,9 @@ var Instance *Database
 func SetTestDatabase(c *room.Cache[*Chats]) func() {
 	prev := Instance
 	Instance = &Database{
-		chatCache: c,
-		langCache: room.NewCache[string](20 * time.Minute),
+		chatCache:      c,
+		langCache:      room.NewCache[string](20 * time.Minute),
+		cachedTrackMem: make(map[string]*CachedTrack),
 	}
 	return func() { Instance = prev }
 }
@@ -77,8 +80,9 @@ func InitDatabase() error {
 		userDB:     db.Collection("users"),
 		playlistDB: db.Collection("playlists"),
 		authDB:     db.Collection("auth"),
-		langDB:     db.Collection("lang"),
-		cacheDB:    db.Collection("cache"),
+		langDB:         db.Collection("lang"),
+		cacheDB:        db.Collection("cache"),
+		cachedTracksDB: db.Collection("cached_tracks"),
 
 		chatCache:    room.NewCache[*Chats](20 * time.Minute),
 		userCache:    room.NewCache[*Users](20 * time.Minute),
@@ -87,11 +91,16 @@ func InitDatabase() error {
 		loggerCache:   room.NewCache[bool](20 * time.Minute),
 		forceSubCache: room.NewCache[*ForceSubSettings](20 * time.Minute),
 		blChatsCache:  room.NewCache[[]int64](20 * time.Minute),
-		blUsersCache: room.NewCache[[]int64](20 * time.Minute),
+		blUsersCache:  room.NewCache[[]int64](20 * time.Minute),
+		cachedTrackMem: make(map[string]*CachedTrack),
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
 		return fmt.Errorf("failed to ping database: %w", err)
+	}
+
+	if err := Instance.EnsureCachedTracksIndexes(ctx); err != nil {
+		slog.Warn("[DB] Failed to ensure cached_tracks indexes", "error", err)
 	}
 
 	slog.Info("[DB] The database connection has been successfully established.")
