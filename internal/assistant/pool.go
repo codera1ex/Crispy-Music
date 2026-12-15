@@ -213,6 +213,31 @@ func (p *Pool) AccountByID(id string) (*Account, bool) {
 	return cloneAccount(acc), true
 }
 
+// AccountByUserID returns a snapshot copy of the configured assistant matching userID.
+func (p *Pool) AccountByUserID(userID int64) (*Account, bool) {
+	if p == nil || userID <= 0 {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, acc := range p.accounts {
+		if acc != nil && acc.UserID == userID {
+			return cloneAccount(acc), true
+		}
+	}
+	return nil, false
+}
+
+// ClearRestriction removes any recorded group restriction for (assistantID, chatID).
+func (p *Pool) ClearRestriction(assistantID string, chatID int64) {
+	if p == nil || assistantID == "" || chatID == 0 {
+		return
+	}
+	p.mu.Lock()
+	delete(p.restrictions, restrictionKey{assistantID: assistantID, chatID: chatID})
+	p.mu.Unlock()
+}
+
 // Accounts returns snapshot copies of all configured assistant accounts.
 func (p *Pool) Accounts() []*Account {
 	p.mu.Lock()

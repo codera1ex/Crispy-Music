@@ -58,9 +58,10 @@ type RoomStateData struct {
 	ChatEnabled  bool             `json:"chatEnabled"`
 	ChatCooldown int              `json:"chatCooldown"`
 	ChatSettings *store.ChatSettings `json:"chatSettings,omitempty"`
-	VC           VCRoomState      `json:"vc"`
-	ActiveEngine string           `json:"activeEngine"`
-	VCSession    *VCSessionInfo   `json:"vcSession,omitempty"`
+	VC               VCRoomState      `json:"vc"`
+	ActiveEngine     string           `json:"activeEngine"`
+	VCSession        *VCSessionInfo   `json:"vcSession,omitempty"`
+	MiniAppListeners int              `json:"miniAppListeners"`
 }
 
 type EventMessage struct {
@@ -89,7 +90,11 @@ type RoomState struct {
 	activeEngine        session.EngineType
 	assistantID         string
 	vcMuted             bool
+	vcBanned            bool
 	vcStreamActive      bool
+	handoverPending     bool
+	hadMiniAppListeners bool
+	vcBanCooldownUntil  time.Time
 	heartbeatCancel     context.CancelFunc
 }
 
@@ -366,7 +371,10 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""
 	activeRoom.vcMuted = false
+	activeRoom.vcBanned = false
 	activeRoom.vcStreamActive = false
+	activeRoom.handoverPending = false
+	activeRoom.hadMiniAppListeners = false
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
@@ -435,7 +443,9 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	pos := activeRoom.Position
 	sTime := activeRoom.ServerTime
 	vcMuted := activeRoom.vcMuted
+	vcBanned := activeRoom.vcBanned
 	vcStreamActive := activeRoom.vcStreamActive
+	handoverPending := activeRoom.handoverPending
 	autoplaySeed := activeRoom.autoplaySeed
 	preparedTracks := append([]*utils.PlayerCache(nil), activeRoom.nextTracks...)
 	autoplayState := room.ChatCache.GetAutoplay(chatID)
@@ -506,32 +516,35 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	vcRoom := VCManagerInstance.GetOrCreateRoom(chatID)
 	vcState := vcRoom.GetState()
 
+	miniAppListeners := HubInstance.CountActiveMusicListeners(chatID)
 	effEngine, sessionDoc := activeEngineForChat(chatID)
 	reportedEngine := effEngine
 	var vcSession *VCSessionInfo
 	if effEngine == session.EngineVCAssistant {
-		if (!vcStreamActive || vcMuted) && status == "playing" {
+		if !vcStreamActive && !vcMuted && !vcBanned && status == "playing" {
 			status = "stopped"
 			pos = 0
 		}
-		if playingTrack == nil && !vcMuted && vcStreamActive && status == "stopped" {
+		if playingTrack == nil && !vcMuted && !vcBanned && vcStreamActive && status == "stopped" {
 			activeRoom.mu.Lock()
 			if activeRoom.Status == "playing" {
 				status = "playing"
 			}
 			activeRoom.mu.Unlock()
 		}
-		if vcMuted {
-			// When VC assistant is muted, do not lock Mini App audio or strip trackData.AudioURL.
+		if vcMuted || vcBanned {
+			// When VC assistant is muted or banned, do not lock Mini App audio or strip trackData.AudioURL.
 			reportedEngine = session.EngineNone
 		} else if trackData != nil {
 			trackData.AudioURL = ""
 		}
 		vcSession = &VCSessionInfo{
-			Active:  !vcMuted,
-			Engine:  string(session.EngineVCAssistant),
-			Muted:   vcMuted,
-			JoinURL: JoinVoiceChatURL(chatID),
+			Active:          !vcMuted && !vcBanned,
+			Engine:          string(session.EngineVCAssistant),
+			Muted:           vcMuted,
+			Banned:          vcBanned,
+			HandoverPending: handoverPending,
+			JoinURL:         JoinVoiceChatURL(chatID),
 		}
 		if sessionDoc != nil {
 			vcSession.TrackTitle = sessionDoc.Track.Title
@@ -554,16 +567,17 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 			Position:   pos,
 			ServerTime: snapshotTime,
 		},
-		Queue:        queueData,
-		Listeners:    listenersList,
-		Loop:         loopCount,
-		Autoplay:     autoplayState,
-		AutoplaySeed: autoplaySeedData,
-		ChatEnabled:  chatEnabled,
-		ChatCooldown: chatCooldown,
-		ChatSettings: chatSettings,
-		VC:           vcState,
-		ActiveEngine: string(reportedEngine),
-		VCSession:    vcSession,
+		Queue:            queueData,
+		Listeners:        listenersList,
+		Loop:             loopCount,
+		Autoplay:         autoplayState,
+		AutoplaySeed:     autoplaySeedData,
+		ChatEnabled:      chatEnabled,
+		ChatCooldown:     chatCooldown,
+		ChatSettings:     chatSettings,
+		VC:               vcState,
+		ActiveEngine:     string(reportedEngine),
+		VCSession:        vcSession,
+		MiniAppListeners: miniAppListeners,
 	}
 }

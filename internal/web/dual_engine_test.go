@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -735,5 +736,178 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 	}, 42)
 	if err != nil || webHandle == nil || !needCommit {
 		t.Fatalf("expected AcquireWebAppLeaseForPlayback to take over from muted VC assistant, got handle=%+v needCommit=%v err=%v", webHandle, needCommit, err)
+	}
+}
+
+func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-1002664307399)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineVCAssistant,
+		Track:  session.TrackSnapshot{TrackID: "trk-ho-1", Title: "Handover Song"},
+	})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-1", Title: "Handover Song"})
+	pool.MarkActive("vc-1", chatID)
+
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
+		TrackID:  "trk-ho-1",
+		Name:     "Handover Song",
+		FilePath: "/tmp/ho.m4a",
+		Duration: 180,
+	})
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.assistantID = "vc-1"
+	activeRoom.currentTrackID = "trk-ho-1"
+	activeRoom.vcStreamActive = true
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+
+	// 1) VC assistant gets muted while 0 Mini App listeners exist -> handoverPending opens.
+	HandleAssistantMutedInVC(nil, chatID)
+	activeRoom.mu.Lock()
+	if !activeRoom.vcMuted || !activeRoom.handoverPending {
+		activeRoom.mu.Unlock()
+		t.Fatalf("expected vcMuted and handoverPending to be true")
+	}
+	activeRoom.mu.Unlock()
+
+	// 2) User joins Mini App during handover window -> VC stops/leaves and Mini App continues playback.
+	listener := &Client{
+		RoomID:        chatID,
+		UserID:        8001,
+		Username:      "listener1",
+		Name:          "Listener",
+		Mode:          modeListen,
+		sessionActive: true,
+		send:          make(chan []byte, 16),
+	}
+	if !HubInstance.Register(nil, listener) {
+		t.Fatal("failed to register Mini App listener")
+	}
+	listener.touchHeartbeat()
+
+	if handedOff := EnsureVCUnmutedForActiveListeners(nil, chatID); !handedOff {
+		t.Fatal("expected EnsureVCUnmutedForActiveListeners to hand off to Mini App during handoverPending")
+	}
+	drv.mu.Lock()
+	stopCalls, leaveCalls := drv.stopCalls, drv.leaveCalls
+	drv.mu.Unlock()
+	if stopCalls != 1 || leaveCalls != 1 {
+		t.Fatalf("expected VC stop=1 leave=1 on handover, got stop=%d leave=%d", stopCalls, leaveCalls)
+	}
+	activeRoom.mu.Lock()
+	if activeRoom.activeEngine != session.EngineWebApp || activeRoom.Status != "playing" || activeRoom.handoverPending {
+		activeRoom.mu.Unlock()
+		t.Fatalf("expected EngineWebApp playing after handover, got engine=%q status=%q handover=%v", activeRoom.activeEngine, activeRoom.Status, activeRoom.handoverPending)
+	}
+	activeRoom.mu.Unlock()
+
+	// 3) Mini App listener leaves, then track finishes -> playback turns off (idle).
+	HubInstance.Unregister(nil, listener)
+	if err := playNextForTrack(nil, chatID, "trk-ho-1"); err != nil {
+		t.Fatalf("playNextForTrack failed: %v", err)
+	}
+	activeRoom.mu.Lock()
+	if activeRoom.Status != "stopped" || activeRoom.activeEngine != session.EngineNone {
+		activeRoom.mu.Unlock()
+		t.Fatalf("expected playback stopped/idle after Mini App listener left and song ended, got status=%q engine=%q", activeRoom.Status, activeRoom.activeEngine)
+	}
+	activeRoom.mu.Unlock()
+
+	// 4) HandoverPending with NO Mini App listener joining by track end -> stops cleanly.
+	h2, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineVCAssistant,
+		Track:  session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"},
+	})
+	_, _ = mgr.Commit(ctx, h2, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ho-2", Name: "No Listener Song", FilePath: "/tmp/ho2.m4a", Duration: 120})
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h2
+	activeRoom.assistantID = "vc-1"
+	activeRoom.currentTrackID = "trk-ho-2"
+	activeRoom.handoverPending = true
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+
+	if err := playNextForTrack(nil, chatID, "trk-ho-2"); err != nil {
+		t.Fatalf("playNextForTrack failed: %v", err)
+	}
+	activeRoom.mu.Lock()
+	if activeRoom.Status != "stopped" || activeRoom.handoverPending {
+		activeRoom.mu.Unlock()
+		t.Fatalf("expected stopped playback when no Mini App listener joined by track end, got status=%q handover=%v", activeRoom.Status, activeRoom.handoverPending)
+	}
+	activeRoom.mu.Unlock()
+}
+
+func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
+	drv := &mockVCDriver{}
+	setupDualTestEnv(t, drv)
+	chatID := int64(-1002664307411)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	var notices []string
+	var noticeMu sync.Mutex
+	restoreNotifier := SetGroupStatusNotifierForTest(func(_ *td.Client, _ int64, htmlText string, _ *td.ReplyMarkupInlineKeyboard) error {
+		noticeMu.Lock()
+		notices = append(notices, htmlText)
+		noticeMu.Unlock()
+		return nil
+	})
+	defer restoreNotifier()
+
+	prevCanRestrict := botCanRestrictHook
+	prevUnban := botUnbanMemberHook
+	defer func() {
+		botCanRestrictHook = prevCanRestrict
+		botUnbanMemberHook = prevUnban
+	}()
+
+	// Case 1: Bot has can_restrict_members -> auto-unbans assistant and sends unban notice.
+	unbanCalls := 0
+	botCanRestrictHook = func(_ *td.Client, _ int64) bool { return true }
+	botUnbanMemberHook = func(_ *td.Client, _ int64, _ int64) error {
+		unbanCalls++
+		return nil
+	}
+	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
+	if unbanCalls != 1 {
+		t.Fatalf("expected 1 auto-unban call, got %d", unbanCalls)
+	}
+
+	// Repeated ban within cooldown must be suppressed (no spam/loop).
+	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
+	if unbanCalls != 1 {
+		t.Fatalf("expected cooldown to suppress duplicate unban call, got %d", unbanCalls)
+	}
+
+	// Case 2: Bot lacks can_restrict_members -> notifies admins with assistant @username.
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.vcBanCooldownUntil = time.Time{}
+	activeRoom.mu.Unlock()
+	botCanRestrictHook = func(_ *td.Client, _ int64) bool { return false }
+	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
+
+	noticeMu.Lock()
+	defer noticeMu.Unlock()
+	if len(notices) != 2 || !strings.Contains(notices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(notices[1], "@crispy_assistant") {
+		t.Fatalf("unexpected ban/unban notices: %+v", notices)
 	}
 }

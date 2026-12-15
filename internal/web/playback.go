@@ -127,6 +127,19 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	transitionID := activeRoom.transitionID
 	activeRoom.cancelTrackEndTimerLocked()
 
+	if activeRoom.handoverPending && HubInstance.CountActiveMusicListeners(chatID) == 0 {
+		activeRoom.isTransitioning = false
+		activeRoom.mu.Unlock()
+		Manager.Stop(bot, chatID)
+		return nil
+	}
+	if activeRoom.activeEngine == session.EngineWebApp && activeRoom.hadMiniAppListeners && HubInstance.CountActiveMusicListeners(chatID) == 0 {
+		activeRoom.isTransitioning = false
+		activeRoom.mu.Unlock()
+		Manager.Stop(bot, chatID)
+		return nil
+	}
+
 	loop := room.ChatCache.GetLoopCount(chatID)
 	if loop > 0 {
 		room.ChatCache.SetLoopCount(chatID, loop-1)

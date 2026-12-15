@@ -7,6 +7,7 @@
 package bot
 
 import (
+	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -103,6 +104,9 @@ func dispatchStatusChange(
 		return onLeave(client, chatID, userID)
 
 	case nowBanned:
+		if acc, ok := assistant.DefaultPool().AccountByUserID(userID); ok && acc != nil {
+			go web.HandleAssistantBannedInGroup(client, chatID, userID, acc.ID, acc.Username)
+		}
 		return onBan(client, chatID, userID)
 
 	case wasBanned && nowLeft:

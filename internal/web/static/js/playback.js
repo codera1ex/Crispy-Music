@@ -201,7 +201,7 @@ export function createPlayback(audio) {
 
     function synchronize() {
         if (disposed) return;
-        const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted;
+        const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted && !state.room?.vcSession?.banned && !state.room?.vcSession?.handoverPending;
         if (vcLocked) {
             activeTrackKey = '';
             if (source) load('');

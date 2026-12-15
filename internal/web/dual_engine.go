@@ -32,14 +32,16 @@ import (
 
 // VCSessionInfo exposes active VC Assistant metadata to the Mini App UI while music is locked.
 type VCSessionInfo struct {
-	Active      bool   `json:"active"`
-	Engine      string `json:"engine"`
-	Muted       bool   `json:"muted,omitempty"`
-	TrackTitle  string `json:"trackTitle,omitempty"`
-	TrackURL    string `json:"trackUrl,omitempty"`
-	RequestedBy string `json:"requestedBy,omitempty"`
-	AssistantID string `json:"assistantId,omitempty"`
-	JoinURL     string `json:"joinUrl,omitempty"` // Telegram voice chat deep link if available
+	Active          bool   `json:"active"`
+	Engine          string `json:"engine"`
+	Muted           bool   `json:"muted,omitempty"`
+	Banned          bool   `json:"banned,omitempty"`
+	HandoverPending bool   `json:"handoverPending,omitempty"`
+	TrackTitle      string `json:"trackTitle,omitempty"`
+	TrackURL        string `json:"trackUrl,omitempty"`
+	RequestedBy     string `json:"requestedBy,omitempty"`
+	AssistantID     string `json:"assistantId,omitempty"`
+	JoinURL         string `json:"joinUrl,omitempty"` // Telegram voice chat deep link if available
 }
 
 // GroupPlayOutcome reports the outcome of a `/play` dispatch in a group chat.
@@ -301,7 +303,7 @@ func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc)
 	return eff, doc
 }
 
-// IsMiniAppMusicBlocked reports whether vc_assistant owns the group lease and is actively unmuted so Mini App music must stay locked.
+// IsMiniAppMusicBlocked reports whether vc_assistant owns the group lease and is actively unmuted/unbanned so Mini App music must stay locked.
 func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 	if chatID >= 0 {
 		return false, nil
@@ -311,8 +313,10 @@ func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 		activeRoom := Manager.getOrCreate(nil, chatID)
 		activeRoom.mu.Lock()
 		muted := activeRoom.vcMuted
+		banned := activeRoom.vcBanned
+		handover := activeRoom.handoverPending
 		activeRoom.mu.Unlock()
-		if muted {
+		if muted || banned || handover {
 			return false, doc
 		}
 		return true, doc
@@ -479,6 +483,8 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 	existingEngine := activeRoom.activeEngine
 	existingHandle := activeRoom.leaseHandle
 	existingMuted := activeRoom.vcMuted
+	existingBanned := activeRoom.vcBanned
+	existingHandover := activeRoom.handoverPending
 	existingAssistant := activeRoom.assistantID
 	activeRoom.mu.Unlock()
 
@@ -494,8 +500,8 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 		Engine: session.EngineWebApp,
 		Track:  snapshotFromTrack(song, requesterID),
 	})
-	if err != nil && existingEngine == session.EngineVCAssistant && existingMuted {
-		// VC assistant is muted: release the muted VC lease so Mini App playback can take over.
+	if err != nil && existingEngine == session.EngineVCAssistant && (existingMuted || existingBanned || existingHandover) {
+		// VC assistant is muted, banned, or handing over: release the VC lease so Mini App playback can take over.
 		pool := assistant.DefaultPool()
 		if drv := pool.Driver(); drv != nil && existingAssistant != "" {
 			_ = drv.Stop(ctx, existingAssistant, chatID)
@@ -514,6 +520,7 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 		activeRoom.assistantID = ""
 		activeRoom.vcMuted = false
 		activeRoom.vcStreamActive = false
+		activeRoom.handoverPending = false
 		activeRoom.mu.Unlock()
 
 		handle, _, err = session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
@@ -552,7 +559,19 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	localEngine := activeRoom.activeEngine
 	localHandle := activeRoom.leaseHandle
 	localAssistant := activeRoom.assistantID
+	localBanned := activeRoom.vcBanned
+	localBanCooldown := activeRoom.vcBanCooldownUntil
 	activeRoom.mu.Unlock()
+
+	if localBanned && time.Now().Before(localBanCooldown) {
+		if HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
+			if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
+				return nil, err
+			}
+			return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
+		}
+		return nil, errors.New("assistant is banned in this group; waiting for unban cooldown")
+	}
 
 	var handle *session.LeaseHandle
 	var outcome = OutcomeStartedVCAssistant
@@ -678,6 +697,9 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	})
 	if playErr != nil {
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "error", playErr)
+		if isAssistantBanError(playErr) {
+			HandleAssistantBannedInGroup(bot, chatID, 0, "", "")
+		}
 		return nil, playErr
 	}
 
@@ -698,6 +720,8 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.leaseHandle = handle
 	activeRoom.assistantID = acc.ID
 	activeRoom.vcMuted = false
+	activeRoom.vcBanned = false
+	activeRoom.handoverPending = false
 	activeRoom.vcStreamActive = true
 	activeRoom.startLeaseHeartbeatLocked(bot, handle, acc.ID)
 	activeRoom.mu.Unlock()
@@ -732,17 +756,34 @@ func SetVCMuted(chatID int64, muted bool) {
 }
 
 // EnsureVCUnmutedForActiveListeners unmutes the VC assistant automatically if vc_assistant
-// is active and muted while the Mini App has >0 active music listeners (excluding Private Talk-only).
+// is active and muted without a pending handover, OR completes handover to the Mini App when
+// handoverPending or vcBanned is set.
 func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	if chatID >= 0 {
 		return false
 	}
+	if HubInstance.CountActiveMusicListeners(chatID) > 0 {
+		activeRoom := Manager.getOrCreate(bot, chatID)
+		activeRoom.mu.Lock()
+		activeRoom.hadMiniAppListeners = true
+		activeRoom.mu.Unlock()
+	}
+
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	engine := activeRoom.activeEngine
 	aid := activeRoom.assistantID
 	muted := activeRoom.vcMuted
+	banned := activeRoom.vcBanned
+	handover := activeRoom.handoverPending
 	activeRoom.mu.Unlock()
+
+	if engine == session.EngineVCAssistant && (handover || banned) {
+		if HubInstance.CountActiveMusicListeners(chatID) > 0 {
+			return handoffToMiniApp(bot, chatID)
+		}
+		return false
+	}
 
 	if engine != session.EngineVCAssistant || !muted {
 		return false
@@ -777,6 +818,219 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	log.Info("[VC] Auto-unmuted VC assistant for active Mini App listeners", "chat_id", chatID, "assistant_id", aid)
 	HubInstance.BroadcastRoomState(bot, chatID)
 	return true
+}
+
+const assistantBanCooldown = 2 * time.Minute
+
+var (
+	botCanRestrictHook = func(bot *td.Client, chatID int64) bool {
+		if bot == nil || bot.Me() == nil {
+			return false
+		}
+		member, err := bot.GetChatMember(chatID, &td.MessageSenderUser{UserId: bot.Me().Id})
+		if err != nil || member == nil || member.Status == nil {
+			return false
+		}
+		switch s := member.Status.(type) {
+		case *td.ChatMemberStatusCreator:
+			return true
+		case *td.ChatMemberStatusAdministrator:
+			return s.Rights != nil && s.Rights.CanRestrictMembers
+		default:
+			return false
+		}
+	}
+	botUnbanMemberHook = func(bot *td.Client, chatID, userID int64) error {
+		if bot == nil || userID <= 0 {
+			return errors.New("bot or user unavailable")
+		}
+		return bot.SetChatMemberStatus(chatID, &td.MessageSenderUser{UserId: userID}, &td.ChatMemberStatusLeft{})
+	}
+)
+
+func isAssistantBanError(err error) bool {
+	if err == nil {
+		return false
+	}
+	c := assistant.ClassifyError(err)
+	switch c.Code {
+	case "USER_BANNED_IN_CHAT", "USER_BANNED_IN_CHANNEL", "PARTICIPANT_BANNED", "KICKED_FROM_CHAT", "USER_KICKED", "ASSISTANT_BANNED":
+		return true
+	}
+	upper := strings.ToUpper(err.Error())
+	return strings.Contains(upper, "USER_BANNED_IN_CHAT") || strings.Contains(upper, "ASSISTANT_BANNED")
+}
+
+// handoffToMiniApp stops VC playback (if active) and transitions playback seamlessly to the Mini App.
+func handoffToMiniApp(bot *td.Client, chatID int64) bool {
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	aid := activeRoom.assistantID
+	oldHandle := activeRoom.leaseHandle
+	wasPlaying := room.ChatCache.GetPlayingTrack(chatID)
+	activeRoom.stopLeaseHeartbeatLocked()
+	activeRoom.activeEngine = session.EngineWebApp
+	activeRoom.assistantID = ""
+	activeRoom.vcStreamActive = false
+	activeRoom.handoverPending = false
+	activeRoom.hadMiniAppListeners = true
+	if wasPlaying != nil {
+		activeRoom.currentTrackID = wasPlaying.TrackID
+		activeRoom.Status = "playing"
+		activeRoom.ServerTime = time.Now().UnixMilli()
+	}
+	activeRoom.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	pool := assistant.DefaultPool()
+	if aid == "" {
+		aid = pool.ActiveAssistantForChat(chatID)
+	}
+	if drv := pool.Driver(); drv != nil && aid != "" {
+		_ = drv.Stop(ctx, aid, chatID)
+		_ = drv.Leave(ctx, aid, chatID)
+	}
+	if aid != "" {
+		pool.MarkInactive(aid, chatID)
+	}
+	EmptyVCGrace.Cancel(chatID)
+
+	if oldHandle != nil {
+		_ = session.Default().Release(ctx, oldHandle)
+	}
+	var snap session.TrackSnapshot
+	if wasPlaying != nil {
+		snap = snapshotFromTrack(wasPlaying, 0)
+	}
+	if h, _, acqErr := session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
+		ChatID: chatID,
+		Engine: session.EngineWebApp,
+		Track:  snap,
+	}); acqErr == nil && h != nil {
+		_, _ = session.Default().Commit(ctx, h, "", snap)
+		activeRoom.mu.Lock()
+		activeRoom.leaseHandle = h
+		activeRoom.startLeaseHeartbeatLocked(bot, h, "")
+		activeRoom.mu.Unlock()
+	}
+
+	if wasPlaying != nil && wasPlaying.Duration > 0 {
+		activeRoom.mu.Lock()
+		activeRoom.scheduleTrackEndTimerLocked(bot, wasPlaying.TrackID, wasPlaying.Duration, activeRoom.Position)
+		activeRoom.mu.Unlock()
+	}
+	log.Info("[VC] Handed off playback to Mini App", "chat_id", chatID, "track_id", activeRoom.currentTrackID)
+	HubInstance.BroadcastRoomState(bot, chatID)
+	return true
+}
+
+// HandleAssistantMutedInVC opens a handover window through track end when the VC assistant is muted;
+// if Mini App listeners are already present, it immediately hands off to Mini App playback.
+func HandleAssistantMutedInVC(bot *td.Client, chatID int64) {
+	if chatID >= 0 {
+		return
+	}
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.vcMuted = true
+	if activeRoom.activeEngine == session.EngineVCAssistant {
+		activeRoom.handoverPending = true
+	}
+	activeRoom.mu.Unlock()
+
+	if HubInstance.CountActiveMusicListeners(chatID) > 0 {
+		handoffToMiniApp(bot, chatID)
+		return
+	}
+	HubInstance.BroadcastRoomState(bot, chatID)
+}
+
+// HandleAssistantBannedInGroup handles an assistant ban event: opens Mini App handover,
+// attempts auto-unban when the bot has can_restrict_members (with cooldown), or notifies admins.
+func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64, assistantID, assistantUsername string) {
+	if chatID >= 0 {
+		return
+	}
+	now := time.Now()
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	if now.Before(activeRoom.vcBanCooldownUntil) {
+		activeRoom.vcBanned = true
+		activeRoom.handoverPending = true
+		activeRoom.mu.Unlock()
+		return
+	}
+	activeRoom.vcBanned = true
+	activeRoom.handoverPending = true
+	activeRoom.vcStreamActive = false
+	activeRoom.vcBanCooldownUntil = now.Add(assistantBanCooldown)
+	if assistantID == "" {
+		assistantID = activeRoom.assistantID
+	}
+	activeRoom.mu.Unlock()
+
+	pool := assistant.DefaultPool()
+	if assistantUsername == "" || assistantUserID == 0 {
+		if assistantID != "" {
+			if acc, ok := pool.AccountByID(assistantID); ok && acc != nil {
+				if assistantUserID == 0 {
+					assistantUserID = acc.UserID
+				}
+				if assistantUsername == "" {
+					assistantUsername = acc.Username
+				}
+			}
+		} else if accs := pool.Accounts(); len(accs) > 0 && accs[0] != nil {
+			if assistantUserID == 0 {
+				assistantUserID = accs[0].UserID
+			}
+			if assistantUsername == "" {
+				assistantUsername = accs[0].Username
+			}
+			assistantID = accs[0].ID
+		}
+	}
+
+	if HubInstance.CountActiveMusicListeners(chatID) > 0 {
+		handoffToMiniApp(bot, chatID)
+	} else {
+		HubInstance.BroadcastRoomState(bot, chatID)
+	}
+
+	mention := "the Voice Chat assistant"
+	if u := strings.TrimPrefix(strings.TrimSpace(assistantUsername), "@"); u != "" {
+		mention = "@" + html.EscapeString(u)
+	} else if assistantUserID > 0 {
+		mention = fmt.Sprintf("<code>%d</code>", assistantUserID)
+	}
+
+	if assistantUserID > 0 && botCanRestrictHook(bot, chatID) {
+		if err := botUnbanMemberHook(bot, chatID, assistantUserID); err == nil {
+			pool.ClearRestriction(assistantID, chatID)
+			activeRoom.mu.Lock()
+			activeRoom.vcBanned = false
+			activeRoom.mu.Unlock()
+			HubInstance.BroadcastRoomState(bot, chatID)
+			sendGroupNotice(bot, chatID, fmt.Sprintf(
+				"🔓 <b>ᴀssɪsᴛᴀɴᴛ ᴜɴʙᴀɴɴᴇᴅ</b>\n\n"+
+					"<blockquote>%s was unbanned automatically. Send <code>/play</code> to resume Voice Chat playback.</blockquote>",
+				mention,
+			), nil)
+			return
+		} else {
+			log.Warn("[VC] Auto-unban failed for banned assistant", "chat_id", chatID, "assistant_id", assistantID, "error", err)
+		}
+	}
+
+	sendGroupNotice(bot, chatID, fmt.Sprintf(
+		"🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n"+
+			"<blockquote>%s is banned from this group.\n"+
+			"Admins: please unban %s (or grant me ban/unban rights) to resume Voice Chat playback.</blockquote>",
+		mention,
+		mention,
+	), buildOpenWebAppKeyboard(bot, chatID))
 }
 
 func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.PlayerCache) {
@@ -990,9 +1244,14 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 			activeRoom := Manager.getOrCreate(bot, evt.ChatID)
 			activeRoom.mu.Lock()
 			prevMuted := activeRoom.vcMuted
-			activeRoom.vcMuted = *evt.AssistantMuted
 			activeRoom.mu.Unlock()
-			if prevMuted != *evt.AssistantMuted {
+			if *evt.AssistantMuted && !prevMuted {
+				HandleAssistantMutedInVC(bot, evt.ChatID)
+			} else if !*evt.AssistantMuted && prevMuted {
+				activeRoom.mu.Lock()
+				activeRoom.vcMuted = false
+				activeRoom.handoverPending = false
+				activeRoom.mu.Unlock()
 				HubInstance.BroadcastRoomState(bot, evt.ChatID)
 			}
 		}
@@ -1014,6 +1273,9 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 				Code:    evt.Code,
 				Message: evt.Error,
 			})
+		}
+		if isAssistantBanError(&assistant.BridgeError{Code: evt.Code, Message: evt.Error}) {
+			HandleAssistantBannedInGroup(bot, evt.ChatID, 0, evt.AssistantID, "")
 		}
 	default:
 		http.Error(w, "unknown event type", http.StatusBadRequest)
