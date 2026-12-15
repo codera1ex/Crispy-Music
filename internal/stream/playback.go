@@ -16,7 +16,21 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-var conversions singleflight.Group
+var (
+	conversions            singleflight.Group
+	audioCompatibleChecker = browserCompatible
+)
+
+// SetAudioCompatibleCheckerForTest swaps the ffprobe compatibility check for unit tests.
+func SetAudioCompatibleCheckerForTest(fn func(string) (bool, error)) func() {
+	prev := audioCompatibleChecker
+	if fn == nil {
+		audioCompatibleChecker = browserCompatible
+	} else {
+		audioCompatibleChecker = fn
+	}
+	return func() { audioCompatibleChecker = prev }
+}
 
 func playbackPath(source string) (string, error) {
 	info, err := os.Stat(source)
@@ -38,7 +52,7 @@ func playbackPath(source string) (string, error) {
 		if validFile(output) {
 			return output, nil
 		}
-		compatible, err := browserCompatible(source)
+		compatible, err := audioCompatibleChecker(source)
 		if err != nil {
 			return "", err
 		}

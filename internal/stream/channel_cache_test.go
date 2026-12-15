@@ -274,6 +274,11 @@ func TestDlCachedTrackCacheFirstSkipsUpstreamAndSyncsSharedChannel(t *testing.T)
 	})
 	defer restoreUpstream()
 
+	restoreProbe := SetAudioCompatibleCheckerForTest(func(string) (bool, error) {
+		return true, nil
+	})
+	defer restoreProbe()
+
 	// Cache HIT by meta_key (different TrackID, same normalized title/artist) must skip yt-dlp/upstream.
 	hitTrack := &utils.PlayerCache{
 		TrackID:  "different-yt-id",
