@@ -504,11 +504,12 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		pool := assistant.DefaultPool()
 		vcCtx, cancelVC := context.WithTimeout(context.Background(), 20*time.Second)
 		acc, vcErr := pool.PlayWithFailover(vcCtx, assistant.PlayRequest{
-			ChatID:   chatID,
-			TrackID:  song.TrackID,
-			Title:    song.Name,
-			FilePath: song.FilePath,
-			Duration: song.Duration,
+			ChatID:     chatID,
+			TrackID:    song.TrackID,
+			Title:      song.Name,
+			FilePath:   song.FilePath,
+			Duration:   song.Duration,
+			InviteLink: resolveGroupInviteOrUsername(bot, chatID),
 		}, nil)
 		cancelVC()
 		if vcErr != nil {

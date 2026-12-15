@@ -31,6 +31,8 @@ class PlayPayload(BaseModel):
     duration: int = 0
     positionSec: float = 0.0
     inviteLink: str = ""
+    invite_link: str = ""
+    chat_invite_link: str = ""
 
 
 class ChatActionPayload(BaseModel):

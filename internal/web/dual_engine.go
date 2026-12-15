@@ -173,6 +173,28 @@ func JoinVoiceChatURL(chatID int64) string {
 	return fmt.Sprintf("https://t.me/c/%d?voicechat", internalID)
 }
 
+func resolveGroupInviteOrUsername(bot *td.Client, chatID int64) string {
+	if bot == nil || chatID >= -1000000000000 {
+		return ""
+	}
+	rawID := -chatID - 1000000000000
+	if rawID <= 0 {
+		return ""
+	}
+	sg, err := bot.GetSupergroup(rawID)
+	if err != nil || sg == nil || sg.Usernames == nil {
+		return ""
+	}
+	username := strings.TrimSpace(sg.Usernames.EditableUsername)
+	if username == "" && len(sg.Usernames.ActiveUsernames) > 0 {
+		username = strings.TrimSpace(sg.Usernames.ActiveUsernames[0])
+	}
+	if username == "" {
+		return ""
+	}
+	return "https://t.me/" + username
+}
+
 func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -515,11 +537,12 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 
 	acc, playErr := pool.PlayWithFailover(ctx, assistant.PlayRequest{
-		ChatID:   chatID,
-		TrackID:  songCopy.TrackID,
-		Title:    songCopy.Name,
-		FilePath: songCopy.FilePath,
-		Duration: songCopy.Duration,
+		ChatID:     chatID,
+		TrackID:    songCopy.TrackID,
+		Title:      songCopy.Name,
+		FilePath:   songCopy.FilePath,
+		Duration:   songCopy.Duration,
+		InviteLink: resolveGroupInviteOrUsername(bot, chatID),
 	}, nil)
 	if playErr != nil {
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "error", playErr)

@@ -291,20 +291,34 @@ class BridgeWorker:
             if invite_link:
                 try:
                     await entry.client.join_chat(invite_link)
+                except Exception as join_exc:
+                    if "USER_ALREADY_PARTICIPANT" not in str(join_exc).upper():
+                        classified = classify_telegram_error(join_exc)
+                        logger.error(
+                            "Failed joining chat_id=%s session_id=%s via invite: code=%s error=%s",
+                            chat_id,
+                            entry.id,
+                            classified.code,
+                            classified.message,
+                        )
+                        raise classified from join_exc
+                try:
                     await self._resolve_and_get_chat(entry, chat_id)
                     return
-                except Exception as join_exc:
-                    classified = classify_telegram_error(join_exc)
-                    logger.error(
-                        "Failed joining chat_id=%s session_id=%s via invite: code=%s error=%s",
-                        chat_id,
-                        entry.id,
-                        classified.code,
-                        classified.message,
-                    )
-                    raise classified from join_exc
+                except Exception as post_join_exc:
+                    exc = post_join_exc
 
             classified = classify_telegram_error(exc)
+            if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID"):
+                classified = BridgeError(
+                    classified.code,
+                    (
+                        f"assistant session '{entry.id}' cannot resolve chat {chat_id} "
+                        f"(may not be a member of this group or lacks access_hash/invite access): {classified.message}"
+                    ),
+                    status_code=400,
+                    group_restricted=False,
+                )
             logger.error(
                 "Group access failed chat_id=%s session_id=%s: code=%s error=%s",
                 chat_id,
@@ -323,9 +337,10 @@ class BridgeWorker:
             raise BridgeError("INVALID_SOURCE", "filePath or streamUrl is required", status_code=400)
 
         entry = self._resolve_entry(assistant_id, session_string=session_string)
+        invite_link = str(req.get("inviteLink") or req.get("chat_invite_link") or req.get("invite_link") or "").strip()
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
-            await self._ensure_group_joined(entry, chat_id, str(req.get("inviteLink") or ""))
+            await self._ensure_group_joined(entry, chat_id, invite_link)
 
             pos = float(req.get("positionSec") or 0.0)
             media = _build_media_stream(source, position_sec=pos)

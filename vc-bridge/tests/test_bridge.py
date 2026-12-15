@@ -367,11 +367,75 @@ def test_detailed_400_error_serialization() -> None:
         body = resp.json()
         assert body["code"] == "CHANNEL_INVALID"
         assert "ChannelInvalid" in body["error"]
-        assert "CHANNEL_INVALID" in body["message"]
+        assert "not be a member" in body["message"]
         assert body.get("groupRestricted") is None
 
         # Invalid payload validation error also returns structured 400 JSON
         bad_req = client.post("/vc/play", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1"})
         assert bad_req.status_code == 400
         assert bad_req.json()["code"] == "INVALID_REQUEST"
+
+
+def test_invite_link_join_retry_after_channel_invalid() -> None:
+    class ChannelInvalid(Exception):
+        pass
+
+    class InviteJoinClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__(self_id=9001)
+            self.joined_links: list[str] = []
+            self.member = False
+
+        async def resolve_peer(self, chat_id: int):
+            if not self.member:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return chat_id
+
+        async def get_chat(self, chat_id: int):
+            if not self.member:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return SimpleNamespace(id=chat_id, title="Joined Group")
+
+        async def get_dialogs(self, limit: int = 200):
+            if False:
+                yield None
+
+        async def join_chat(self, link: str):
+            self.joined_links.append(link)
+            self.member = True
+            return SimpleNamespace(id=-100777888)
+
+    join_client = InviteJoinClient()
+    fake_calls = FakeCalls(participants=[9001, 7])
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (join_client, fake_calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100777888,
+                "assistantId": "assistant-1",
+                "trackId": "trk-join",
+                "title": "Join Song",
+                "filePath": "/app/downloads/join.mp3",
+                "duration": 180,
+                "chat_invite_link": "https://t.me/+abc123",
+            },
+        )
+        assert resp.status_code == 200
+        assert join_client.joined_links == ["https://t.me/+abc123"]
+        assert len(fake_calls.played) == 1
+
 
