@@ -86,6 +86,11 @@ def _is_peer_cache_miss(exc: Exception) -> bool:
     return any(tok in upper for tok in _PEER_CACHE_MISS_TOKENS)
 
 
+def _is_not_in_call_error(exc: Exception) -> bool:
+    upper = f"{type(exc).__name__} {exc}".upper()
+    return any(tok in upper for tok in ("NOTINCALL", "NOT_IN_CALL", "NOT IN A CALL", "NOT IN CALL"))
+
+
 def classify_telegram_error(exc: Exception) -> BridgeError:
     """Maps MTProto/PyTgCalls/network exceptions into structured BridgeError codes."""
     if isinstance(exc, BridgeError):
@@ -413,30 +418,6 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
-    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
-        state = self.active_calls.get(chat_id)
-        aid = assistant_id or (state.assistant_id if state else "")
-        if not aid:
-            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
-        entry = self._resolve_entry(aid)
-        try:
-            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
-            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
-            if unmute_fn is not None:
-                await _call_maybe_async(unmute_fn, chat_id)
-            if state is not None and state.paused:
-                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
-                if resume_fn is not None:
-                    await _call_maybe_async(resume_fn, chat_id)
-                state.paused = False
-            if state is not None:
-                state.muted = False
-            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
-        except BridgeError:
-            raise
-        except Exception as exc:
-            raise classify_telegram_error(exc) from exc
-
     async def resume(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id)
         try:
@@ -487,46 +468,27 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
-    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
-        state = self.active_calls.get(chat_id)
-        aid = assistant_id or (state.assistant_id if state else "")
-        if not aid:
-            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
-        entry = self._resolve_entry(aid)
-        try:
-            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
-            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
-            if unmute_fn is not None:
-                await _call_maybe_async(unmute_fn, chat_id)
-            if state is not None and state.paused:
-                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
-                if resume_fn is not None:
-                    await _call_maybe_async(resume_fn, chat_id)
-                state.paused = False
-            if state is not None:
-                state.muted = False
-            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
-        except BridgeError:
-            raise
-        except Exception as exc:
-            raise classify_telegram_error(exc) from exc
-
     async def stop(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         state = self.active_calls.pop(chat_id, None)
         aid = assistant_id or (state.assistant_id if state else "")
         if not aid:
-            return {"ok": True}
+            return {"ok": True, "alreadyStopped": True}
         entry = self._resolve_entry(aid)
-        if entry.calls is not None and entry.started:
-            try:
-                await _call_maybe_async(entry.calls.leave_call, chat_id)
-            except Exception as exc:
-                if "NOT_IN_CALL" not in str(exc).upper():
-                    raise classify_telegram_error(exc) from exc
+        if entry.calls is None or not entry.started:
+            return {"ok": True, "alreadyStopped": True}
+        try:
+            await _call_maybe_async(entry.calls.leave_call, chat_id)
+        except Exception as exc:
+            if _is_not_in_call_error(exc):
+                return {"ok": True, "alreadyStopped": True}
+            raise classify_telegram_error(exc) from exc
         return {"ok": True}
 
     async def leave(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
-        return await self.stop(assistant_id, chat_id)
+        res = await self.stop(assistant_id, chat_id)
+        if res.get("alreadyStopped"):
+            return {"ok": True, "alreadyLeft": True}
+        return res
 
     async def recheck(self, assistant_id: str, chat_id: int, session_string: str = "") -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id, session_string=session_string)

@@ -581,3 +581,58 @@ def test_unmute_endpoint_and_cached_peer_fast_path() -> None:
         assert fake_calls.resumed == [-100111999]
 
 
+def test_stop_and_leave_idempotent_when_not_in_call() -> None:
+    class NotInCallError(Exception):
+        pass
+
+    class NotInCallCalls(FakeCalls):
+        async def leave_call(self, chat_id: int) -> None:
+            raise NotInCallError("userbot is not in a call")
+
+    calls = NotInCallCalls()
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (FakeClient(self_id=9001), calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        # Play once so session is started and active_calls has chat_id
+        play_resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100444888,
+                "assistantId": "assistant-1",
+                "trackId": "t1",
+                "title": "Song",
+                "filePath": "/app/downloads/t.mp3",
+                "duration": 90,
+            },
+        )
+        assert play_resp.status_code == 200
+
+        stop_resp = client.post(
+            "/vc/stop",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100444888},
+        )
+        assert stop_resp.status_code == 200
+        assert stop_resp.json() == {"ok": True, "alreadyStopped": True}
+
+        leave_resp = client.post(
+            "/vc/leave",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100444888},
+        )
+        assert leave_resp.status_code == 200
+        assert leave_resp.json() == {"ok": True, "alreadyLeft": True}
+
+
