@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -153,6 +154,36 @@ func (c *httpTypeTubeClient) doJSON(ctx context.Context, path string, query url.
 	return nil
 }
 
+func clampDurationInt32(d int) int32 {
+	if d <= 0 {
+		return 0
+	}
+	if d > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(d)
+}
+
+func toGetUrlTrack(t TypeTubeTrack) utils.GetUrlTrack {
+	watchURL := t.URL
+	if watchURL == "" && t.ID != "" {
+		watchURL = "https://www.youtube.com/watch?v=" + t.ID
+	}
+	artist := t.Channel
+	if artist == "" {
+		artist = t.Artist
+	}
+	return utils.GetUrlTrack{
+		Id:        t.ID,
+		Title:     t.Title,
+		Channel:   artist,
+		Duration:  clampDurationInt32(t.Duration),
+		Thumbnail: t.Thumbnail,
+		Url:       watchURL,
+		Platform:  utils.YouTube,
+	}
+}
+
 func (c *httpTypeTubeClient) Search(ctx context.Context, query string, limit int) ([]utils.GetUrlTrack, error) {
 	if !typeTubeEnabled() {
 		return nil, ErrTypeTubeDisabled
@@ -175,23 +206,7 @@ func (c *httpTypeTubeClient) Search(ctx context.Context, query string, limit int
 		if r.ID == "" && r.URL == "" {
 			continue
 		}
-		watchURL := r.URL
-		if watchURL == "" && r.ID != "" {
-			watchURL = "https://www.youtube.com/watch?v=" + r.ID
-		}
-		artist := r.Channel
-		if artist == "" {
-			artist = r.Artist
-		}
-		tracks = append(tracks, utils.GetUrlTrack{
-			Id:        r.ID,
-			Title:     r.Title,
-			Channel:   artist,
-			Duration:  r.Duration,
-			Thumbnail: r.Thumbnail,
-			Url:       watchURL,
-			Platform:  utils.YouTube,
-		})
+		tracks = append(tracks, toGetUrlTrack(r))
 	}
 	return tracks, nil
 }
@@ -347,23 +362,8 @@ func tryTypeTubeResolve(videoIDOrURL string) (*utils.GetUrlTrack, bool) {
 		slog.Warn("[TypeTube] Track resolve failed; falling back to native resolver", "target", videoIDOrURL, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return nil, false
 	}
-	watchURL := tr.URL
-	if watchURL == "" && tr.ID != "" {
-		watchURL = "https://www.youtube.com/watch?v=" + tr.ID
-	}
-	artist := tr.Channel
-	if artist == "" {
-		artist = tr.Artist
-	}
-	return &utils.GetUrlTrack{
-		Id:        tr.ID,
-		Title:     tr.Title,
-		Channel:   artist,
-		Duration:  tr.Duration,
-		Thumbnail: tr.Thumbnail,
-		Url:       watchURL,
-		Platform:  utils.YouTube,
-	}, true
+	resolved := toGetUrlTrack(*tr)
+	return &resolved, true
 }
 
 func tryTypeTubeDownload(videoID string) (string, bool) {
