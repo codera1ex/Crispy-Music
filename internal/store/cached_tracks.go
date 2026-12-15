@@ -58,13 +58,28 @@ func NormalizeTrackKey(trackID, title, artist string) string {
 // AlternateTrackKeys returns candidate lookup keys ordered from most specific (ID) to metadata hash.
 func AlternateTrackKeys(trackID, title, artist string) []string {
 	var keys []string
+	seen := make(map[string]struct{}, 4)
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+
 	if id := strings.TrimSpace(trackID); id != "" {
-		keys = append(keys, "id:"+strings.ToLower(id))
+		lowerID := strings.ToLower(id)
+		add("id:" + lowerID)
+		if len(lowerID) == 64 {
+			add("hash:" + lowerID)
+		}
 	}
 	if strings.TrimSpace(title) != "" {
-		meta := "meta:" + TitleArtistHash(title, artist)
-		if len(keys) == 0 || keys[0] != meta {
-			keys = append(keys, meta)
+		add("meta:" + TitleArtistHash(title, artist))
+		if strings.TrimSpace(artist) != "" {
+			add("meta:" + TitleArtistHash(title, ""))
 		}
 	}
 	return keys
@@ -115,7 +130,7 @@ func (db *Database) GetCachedTrack(ctx context.Context, trackKey string) (*Cache
 	return &rec, nil
 }
 
-// FindCachedTrack checks both ID-based and normalized title|artist keys in order.
+// FindCachedTrack checks ID-based, metadata title|artist, and hash keys in order.
 func (db *Database) FindCachedTrack(ctx context.Context, trackID, title, artist string) (*CachedTrack, error) {
 	for _, key := range AlternateTrackKeys(trackID, title, artist) {
 		rec, err := db.GetCachedTrack(ctx, key)
@@ -124,6 +139,11 @@ func (db *Database) FindCachedTrack(ctx context.Context, trackID, title, artist 
 		}
 		if rec != nil {
 			return rec, nil
+		}
+	}
+	if id := strings.TrimSpace(trackID); len(id) == 64 {
+		if rec, err := db.GetCachedTrackByHash(ctx, strings.ToLower(id)); err != nil || rec != nil {
+			return rec, err
 		}
 	}
 	return nil, nil
@@ -157,7 +177,8 @@ func (db *Database) GetCachedTrackByHash(ctx context.Context, fileHash string) (
 	return &rec, nil
 }
 
-// UpsertCachedTrack inserts or updates a cached track record keyed by track_key.
+// UpsertCachedTrack inserts or updates a cached track record keyed by track_key,
+// preserving existing message_id/file_id/channel_id if the incoming record omits them.
 func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) error {
 	if db == nil || rec == nil || strings.TrimSpace(rec.TrackKey) == "" {
 		return nil
@@ -172,26 +193,66 @@ func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) err
 			db.cachedTrackMem = make(map[string]*CachedTrack)
 		}
 		cp := *rec
+		if existing := db.cachedTrackMem[rec.TrackKey]; existing != nil {
+			if cp.FileHash == "" {
+				cp.FileHash = existing.FileHash
+			}
+			if cp.Title == "" {
+				cp.Title = existing.Title
+			}
+			if cp.Artist == "" {
+				cp.Artist = existing.Artist
+			}
+			if cp.DurationSec == 0 {
+				cp.DurationSec = existing.DurationSec
+			}
+			if cp.ChannelID == 0 {
+				cp.ChannelID = existing.ChannelID
+			}
+			if cp.MessageID == 0 {
+				cp.MessageID = existing.MessageID
+			}
+			if cp.FileID == "" {
+				cp.FileID = existing.FileID
+			}
+		}
 		db.cachedTrackMem[rec.TrackKey] = &cp
 		cachedTrackMemMu.Unlock()
 		return nil
 	}
 
+	setFields := bson.M{}
+	if rec.FileHash != "" {
+		setFields["file_hash"] = rec.FileHash
+	}
+	if rec.Title != "" {
+		setFields["title"] = rec.Title
+	}
+	if rec.Artist != "" {
+		setFields["artist"] = rec.Artist
+	}
+	if rec.DurationSec > 0 {
+		setFields["duration_sec"] = rec.DurationSec
+	}
+	if rec.ChannelID != 0 {
+		setFields["channel_id"] = rec.ChannelID
+	}
+	if rec.MessageID > 0 {
+		setFields["message_id"] = rec.MessageID
+	}
+	if rec.FileID != "" {
+		setFields["file_id"] = rec.FileID
+	}
+
 	filter := bson.M{"track_key": rec.TrackKey}
 	update := bson.M{
-		"$set": bson.M{
-			"file_hash":    rec.FileHash,
-			"title":        rec.Title,
-			"artist":       rec.Artist,
-			"duration_sec": rec.DurationSec,
-			"channel_id":   rec.ChannelID,
-			"message_id":   rec.MessageID,
-			"file_id":      rec.FileID,
-		},
 		"$setOnInsert": bson.M{
 			"track_key":  rec.TrackKey,
 			"created_at": rec.CreatedAt,
 		},
+	}
+	if len(setFields) > 0 {
+		update["$set"] = setFields
 	}
 	_, err := db.cachedTracksDB.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 	return err

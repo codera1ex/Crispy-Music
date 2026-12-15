@@ -137,9 +137,32 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 			if fake.uploadCalls.Load() != 1 {
 				t.Fatalf("expected 1 upload call, got %d", fake.uploadCalls.Load())
 			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Enqueuing a second track with a different trackID but identical file_hash must NOT re-upload.
+	aliasTrack := &utils.PlayerCache{
+		TrackID:  "trk-dup-alias",
+		Name:     "Midnight City (Reupload)",
+		Channel:  "M83",
+		Duration: 243,
+	}
+	if ok := uploader.Enqueue(&td.Client{}, aliasTrack, localAudio); !ok {
+		t.Fatal("expected alias enqueue to be accepted")
+	}
+	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Midnight City (Reupload)", "M83")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, _ := store.Instance.GetCachedTrack(context.Background(), aliasKey)
+		if rec != nil && rec.MessageID == 901 {
+			if fake.uploadCalls.Load() != 1 {
+				t.Fatalf("expected duplicate file_hash NOT to trigger a second upload, got %d", fake.uploadCalls.Load())
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("timed out waiting for background upload upsert into cached_tracks")
+	t.Fatal("timed out waiting for hash-deduplicated alias record in cached_tracks")
 }

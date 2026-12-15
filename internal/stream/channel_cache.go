@@ -276,7 +276,7 @@ func (u *ChannelUploader) run() {
 func (u *ChannelUploader) processJob(job uploadJob) {
 	if store.Instance != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		existing, _ := store.Instance.GetCachedTrack(ctx, job.trackKey)
+		existing, _ := store.Instance.FindCachedTrack(ctx, job.cached.TrackID, job.cached.Name, job.cached.Channel)
 		cancel()
 		if existing != nil && existing.MessageID > 0 {
 			return
@@ -287,6 +287,29 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 	if err != nil {
 		slog.Warn("[CacheChannel] Failed hashing local file", "path", job.filePath, "error", err)
 		return
+	}
+
+	if store.Instance != nil && fileHash != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		existingByHash, _ := store.Instance.GetCachedTrackByHash(ctx, fileHash)
+		cancel()
+		if existingByHash != nil && existingByHash.MessageID > 0 {
+			if existingByHash.TrackKey != job.trackKey {
+				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.Instance.UpsertCachedTrack(aliasCtx, &store.CachedTrack{
+					TrackKey:    job.trackKey,
+					FileHash:    fileHash,
+					Title:       job.cached.Name,
+					Artist:      job.cached.Channel,
+					DurationSec: job.cached.Duration,
+					ChannelID:   existingByHash.ChannelID,
+					MessageID:   existingByHash.MessageID,
+					FileID:      existingByHash.FileID,
+				})
+				cancelAlias()
+			}
+			return
+		}
 	}
 
 	u.mu.Lock()
@@ -387,7 +410,7 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 		return "", false
 	}
 	rec, err := store.Instance.FindCachedTrack(ctx, cached.TrackID, cached.Name, cached.Channel)
-	if err != nil || rec == nil || rec.ChannelID == 0 {
+	if err != nil || rec == nil || rec.ChannelID == 0 || (rec.MessageID == 0 && rec.FileID == "") {
 		return "", false
 	}
 
