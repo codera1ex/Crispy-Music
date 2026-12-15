@@ -918,7 +918,10 @@ func handoffToMiniApp(bot *td.Client, chatID int64) bool {
 
 	if wasPlaying != nil && wasPlaying.Duration > 0 {
 		activeRoom.mu.Lock()
-		activeRoom.scheduleTrackEndTimerLocked(bot, wasPlaying.TrackID, wasPlaying.Duration, activeRoom.Position)
+		if bot != nil {
+			activeRoom.BotClient = bot
+		}
+		activeRoom.scheduleTrackEndTimerLocked(wasPlaying.Duration, activeRoom.Position)
 		activeRoom.mu.Unlock()
 	}
 	log.Info("[VC] Handed off playback to Mini App", "chat_id", chatID, "track_id", activeRoom.currentTrackID)

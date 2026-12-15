@@ -394,6 +394,31 @@ func (h *Hub) GetListeners(roomID int64) []ListenerInfo {
 	return listeners
 }
 
+// CountActiveMusicListeners returns the number of connected Mini App music listeners in roomID
+// that have sent a fresh heartbeat within activeWebListenerHeartbeatWindow.
+func (h *Hub) CountActiveMusicListeners(roomID int64) int {
+	if h == nil {
+		return 0
+	}
+	maxAge := activeWebListenerHeartbeatWindow
+	if maxAge <= 0 {
+		maxAge = 45 * time.Second
+	}
+	now := time.Now()
+	h.mu.RLock()
+	clients := make([]*Client, len(h.clients[roomID]))
+	copy(clients, h.clients[roomID])
+	h.mu.RUnlock()
+
+	count := 0
+	for _, client := range clients {
+		if client != nil && client.isHeartbeatFresh(maxAge, now) {
+			count++
+		}
+	}
+	return count
+}
+
 // HasActiveMusicListeners reports whether at least one connected Mini App client in roomID
 // has sent a fresh heartbeat within maxAge.
 func (h *Hub) HasActiveMusicListeners(roomID int64, maxAge time.Duration) bool {
