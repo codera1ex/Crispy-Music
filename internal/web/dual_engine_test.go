@@ -902,4 +902,42 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 	if len(notices) != 2 || !strings.Contains(notices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(notices[1], "@crispy_assistant") {
 		t.Fatalf("unexpected ban/unban notices: %+v", notices)
 	}
+
+	// Retry limit guard: once assistantBanMaxRetries is reached, even after cooldown reset,
+	// auto-unban stops firing and asks admins to unban.
+	botCanRestrictHook = func(_ *td.Client, _ int64) bool { return true }
+	activeRoom.mu.Lock()
+	activeRoom.vcBanRetryCount = assistantBanMaxRetries
+	activeRoom.vcBanCooldownUntil = time.Time{}
+	activeRoom.mu.Unlock()
+	HandleAssistantBannedInGroup(nil, chatID, 777001, "vc-1", "crispy_assistant")
+	if unbanCalls != 1 {
+		t.Fatalf("expected retry limit to block auto-unban beyond %d attempts, got %d", assistantBanMaxRetries, unbanCalls)
+	}
+}
+
+func TestPlaybackGenerationGuardBlocksStaleState(t *testing.T) {
+	setupDualTestEnv(t, &mockVCDriver{})
+	chatID := int64(-1002664307499)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	gen1 := activeRoom.nextPlaybackGenLocked()
+	gen2 := activeRoom.nextPlaybackGenLocked()
+	activeRoom.mu.Unlock()
+
+	if activeRoom.isCurrentGen(gen1) {
+		t.Fatalf("expected stale generation %d to be rejected once generation %d started", gen1, gen2)
+	}
+	if !activeRoom.isCurrentGen(gen2) {
+		t.Fatalf("expected current generation %d to be accepted", gen2)
+	}
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.Generation != gen2 {
+		t.Fatalf("expected RoomStateData.Generation=%d, got %d", gen2, state.Generation)
+	}
 }

@@ -20,7 +20,10 @@ import (
 	"github.com/codera1ex/crispy-music/internal/utils"
 
 	td "github.com/AshokShau/gotdbot"
+	"golang.org/x/sync/singleflight"
 )
+
+var downloadFlights singleflight.Group
 
 func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Message) (path string, err error) {
 	return dlCachedTrack(cached, bot, message, false)
@@ -37,6 +40,32 @@ func dlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 	if cached.Platform != utils.Telegram && !ValidPlaybackURL(cached.Platform, cached.URL) {
 		return "", fmt.Errorf("unsupported playback source")
 	}
+
+	flightKey := store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel)
+	if flightKey == "" {
+		flightKey = strings.TrimSpace(cached.URL)
+	}
+	if flightKey != "" {
+		mode := "web"
+		if forVC {
+			mode = "vc"
+		}
+		v, flightErr, shared := downloadFlights.Do(mode+":"+flightKey, func() (any, error) {
+			return dlCachedTrackOnce(cached, bot, message, forVC)
+		})
+		if shared {
+			slog.Info("[PlaybackTiming]", "track_key", flightKey, "dedup_shared", true)
+		}
+		if flightErr != nil || v == nil {
+			return "", flightErr
+		}
+		return v.(string), nil
+	}
+	return dlCachedTrackOnce(cached, bot, message, forVC)
+}
+
+func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Message, forVC bool) (path string, err error) {
+	tStart := time.Now()
 	finished := disk.Downloading()
 	defer func() {
 		if err == nil {
@@ -53,21 +82,28 @@ func dlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 	}
 
 	if localHot := LookupLocalHotCache(cached); localHot != "" {
+		cacheMs := time.Since(tStart).Milliseconds()
 		slog.Info("[CacheLookup]", "track_key", store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel), "meta_key", store.MetaTrackKey(cached.Name, cached.Channel), "matched_by", "local_disk", "channel_id", 0, "message_id", 0)
+		slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheMs, "download_ms", 0, "source", "local_disk")
 		disk.Fresh(localHot)
 		return resolveOutput(localHot)
 	}
 
+	var cacheLookupMs int64
 	if cached.Platform != utils.Telegram && config.CacheChannelID != 0 && bot != nil {
+		tCache := time.Now()
 		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), 25*time.Second)
 		channelPath, hit := TryDownloadFromCacheChannel(lookupCtx, cached, bot)
 		cancelLookup()
+		cacheLookupMs = time.Since(tCache).Milliseconds()
 		if hit && channelPath != "" {
+			slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheLookupMs, "download_ms", 0, "source", "cache_channel")
 			disk.Fresh(channelPath)
 			return resolveOutput(channelPath)
 		}
 	}
 
+	tDl := time.Now()
 	freshUpstream := false
 	if cached.Platform == utils.Telegram {
 		if message != nil {
@@ -83,6 +119,8 @@ func dlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		path, err = upstreamDownloader(cached, dlBot)
 		freshUpstream = err == nil && path != "" && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
 	}
+	downloadMs := time.Since(tDl).Milliseconds()
+	slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheLookupMs, "download_ms", downloadMs, "source", "upstream")
 
 	if err != nil || path == "" || strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 		return path, err

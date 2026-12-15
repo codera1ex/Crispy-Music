@@ -224,3 +224,20 @@ func TestEmptyVCGraceTimerCancelAndExpire(t *testing.T) {
 		t.Fatalf("expected grace timer to expire once when VC stayed empty, got %d", expired.Load())
 	}
 }
+
+func TestClassifyVCFailureCategories(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&BridgeError{Code: "USER_BANNED_IN_CHAT", StatusCode: 403}, "banned"},
+		{&BridgeError{Code: "USER_KICKED", StatusCode: 403}, "kicked"},
+		{context.DeadlineExceeded, "offline"},
+		{&BridgeError{Code: "GROUPCALL_FORBIDDEN", StatusCode: 403}, "vc_unavailable"},
+	}
+	for _, tc := range cases {
+		if got := ClassifyVCFailure(tc.err); got != tc.want {
+			t.Fatalf("ClassifyVCFailure(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}

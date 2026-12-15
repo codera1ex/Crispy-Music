@@ -801,6 +801,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		client.mu.Unlock()
 		client.sendUserInfo()
 
+	case "sync":
+		client.touchHeartbeat()
+		state := Manager.GetRoomStateData(bot, client.RoomID)
+		payload, _ := json.Marshal(EventMessage{Event: "room_state", Data: state})
+		_ = client.SendMessage(string(payload))
+
 	case "ping":
 		client.touchHeartbeat()
 		EnsureVCUnmutedForActiveListeners(bot, client.RoomID)

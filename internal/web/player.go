@@ -46,8 +46,9 @@ type TrackData struct {
 }
 
 type RoomStateData struct {
-	Revision     uint64           `json:"revision"`
-	RoomID       int64            `json:"roomId"`
+	Revision         uint64           `json:"revision"`
+	Generation       uint64           `json:"generation"`
+	RoomID           int64            `json:"roomId"`
 	Track        *TrackData       `json:"track"`
 	Playback     RoomPlayback     `json:"playback"`
 	Queue        []*TrackData     `json:"queue"`
@@ -82,11 +83,12 @@ type RoomState struct {
 	lastFinishedTrackID string
 	lastFinishedAt      time.Time
 	isTransitioning     bool
-	transitionID    uint64
-	nextTracks      []*utils.PlayerCache
-	autoplaySeed    *utils.PlayerCache
-	autoplayCancel  context.CancelFunc
-	leaseHandle     *session.LeaseHandle
+	transitionID        uint64
+	playbackGen         uint64
+	nextTracks          []*utils.PlayerCache
+	autoplaySeed        *utils.PlayerCache
+	autoplayCancel      context.CancelFunc
+	leaseHandle         *session.LeaseHandle
 	activeEngine        session.EngineType
 	assistantID         string
 	vcMuted             bool
@@ -95,7 +97,23 @@ type RoomState struct {
 	handoverPending     bool
 	hadMiniAppListeners bool
 	vcBanCooldownUntil  time.Time
+	vcBanRetryCount     int
 	heartbeatCancel     context.CancelFunc
+}
+
+func (r *RoomState) nextPlaybackGenLocked() uint64 {
+	r.playbackGen++
+	return r.playbackGen
+}
+
+func (r *RoomState) isCurrentGen(gen uint64) bool {
+	if gen == 0 {
+		return true
+	}
+	r.mu.Lock()
+	cur := r.playbackGen
+	r.mu.Unlock()
+	return cur == gen
 }
 
 type RoomPlayerManager struct {
@@ -168,6 +186,7 @@ func (m *RoomPlayerManager) playTrack(bot *td.Client, chatID int64, track *utils
 	activeRoom.isTransitioning = false
 
 	activeRoom.currentTrackID = track.TrackID
+	activeRoom.nextPlaybackGenLocked()
 	disk.SetPlaying(chatID, track.FilePath)
 	activeRoom.scheduleTrackEndTimerLocked(track.Duration, 0)
 
@@ -202,11 +221,12 @@ func (r *RoomState) scheduleTrackEndTimerLocked(durationSec int32, startPosSec f
 
 	chatID := r.RoomID
 	trackID := r.currentTrackID
+	expectedGen := r.playbackGen
 	d := time.Duration(remSec * float64(time.Second))
 
 	r.trackEndTimer = time.AfterFunc(d, func() {
 		r.mu.Lock()
-		if r.Status != "playing" || r.currentTrackID != trackID {
+		if r.Status != "playing" || r.currentTrackID != trackID || (expectedGen != 0 && r.playbackGen != expectedGen) {
 			r.mu.Unlock()
 			return
 		}
@@ -378,6 +398,7 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
+	activeRoom.nextPlaybackGenLocked()
 	activeRoom.nextTracks = nil
 	activeRoom.autoplaySeed = nil
 	room.ChatCache.ClearChat(chatID)
@@ -446,6 +467,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	vcBanned := activeRoom.vcBanned
 	vcStreamActive := activeRoom.vcStreamActive
 	handoverPending := activeRoom.handoverPending
+	playbackGen := activeRoom.playbackGen
 	autoplaySeed := activeRoom.autoplaySeed
 	preparedTracks := append([]*utils.PlayerCache(nil), activeRoom.nextTracks...)
 	autoplayState := room.ChatCache.GetAutoplay(chatID)
@@ -560,8 +582,9 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	}
 
 	return RoomStateData{
-		RoomID: chatID,
-		Track:  trackData,
+		RoomID:           chatID,
+		Generation:       playbackGen,
+		Track:            trackData,
 		Playback: RoomPlayback{
 			Status:     status,
 			Position:   pos,

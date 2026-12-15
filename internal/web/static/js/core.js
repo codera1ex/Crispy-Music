@@ -59,6 +59,7 @@ export const state = {
     expandedPlayer: false,
     offset: 0,
     revision: 0,
+    roomGeneration: 0,
     vcRevision: 0,
     playlists: [],
     libraryStatus: 'idle',
@@ -399,7 +400,9 @@ function receive(message) {
     switch (message.event) {
         case 'room_state': {
             if (data.revision && data.revision <= state.revision) return;
+            if (data.generation && state.roomGeneration && data.generation < state.roomGeneration) return;
             state.revision = data.revision || 0;
+            if (data.generation) state.roomGeneration = data.generation;
             // Until the first pong, avoid interpolating against an uncalibrated device clock.
             if (!state.room) state.offset = data.playback.serverTime - Date.now();
             const previousSeed = recommendationSource(state.room) || state.history[0];
@@ -602,6 +605,7 @@ export function connect({takeOver = false} = {}) {
         }
         clearTimeout(openTimeout);
         state.revision = 0;
+        state.roomGeneration = 0;
         state.vcRevision = 0;
         candidate.send(JSON.stringify({
             type: 'join',
@@ -677,7 +681,11 @@ window.addEventListener('pageshow', e => {
 });
 window.addEventListener('online', connect);
 document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !state.stopped && !state.sessionFailure && state.connection !== 'connected') {
-        connect();
+    if (!document.hidden && !state.stopped && !state.sessionFailure) {
+        if (state.connection !== 'connected') {
+            connect();
+        } else {
+            send('sync');
+        }
     }
 });

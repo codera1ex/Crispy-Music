@@ -16,7 +16,9 @@ import (
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -240,7 +242,9 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 }
 
 func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
+	tSearch := time.Now()
 	searchResult, err := wrapper.Search()
+	slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", time.Since(tSearch).Milliseconds())
 	if err != nil {
 		c.Logger.Warnf("play: search failed chat_id=%d: %v", chatId, err)
 		_, err = updater.EditText(c, "⚠ <b>Search Failed</b> · Please try again later.", &td.EditMessageTextOpts{ParseMode: "HTML"})

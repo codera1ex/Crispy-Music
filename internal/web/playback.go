@@ -503,6 +503,13 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.isTransitioning = false
 	activeRoom.mu.Unlock()
 
+	activeRoom.mu.Lock()
+	gen := activeRoom.playbackGen
+	if gen == 0 {
+		gen = activeRoom.nextPlaybackGenLocked()
+	}
+	activeRoom.mu.Unlock()
+
 	if currentEngine != session.EngineVCAssistant {
 		if eff, doc := activeEngineForChat(chatID); eff == session.EngineVCAssistant {
 			currentEngine = eff
@@ -529,6 +536,13 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		}
 	}()
 
+	activeRoom.mu.Lock()
+	gen := activeRoom.playbackGen
+	if gen == 0 {
+		gen = activeRoom.nextPlaybackGenLocked()
+	}
+	activeRoom.mu.Unlock()
+
 	if currentEngine != session.EngineVCAssistant {
 		acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
 		h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, chatID, song, 0)
@@ -546,13 +560,24 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	HubInstance.BroadcastRoomState(bot, chatID)
 
+	tStart := time.Now()
+	var downloadMs int64
 	if song.FilePath == "" {
+		tDl := time.Now()
 		dlFn := trackDownloader
 		if currentEngine == session.EngineVCAssistant {
 			dlFn = vcTrackDownloader
 		}
 		dlPath, err := dlFn(song, bot)
+		downloadMs = time.Since(tDl).Milliseconds()
 		song.FilePath = dlPath
+		if !activeRoom.isCurrentGen(gen) {
+			log.Info("[PlaybackGen] Discarding stale transition after download", "chat_id", chatID, "track_id", song.TrackID, "gen", gen)
+			if reply != nil && reply.Id != 0 && bot != nil {
+				_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
+			}
+			return nil
+		}
 		if err != nil || song.FilePath == "" {
 			if reply != nil && reply.Id != 0 {
 				_, _ = reply.EditText(bot, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
@@ -583,6 +608,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 
 	if currentEngine == session.EngineVCAssistant {
+		tVC := time.Now()
 		pool := assistant.DefaultPool()
 		vcCtx, cancelVC := context.WithTimeout(context.Background(), 20*time.Second)
 		acc, vcErr := playVCWithInviteRecovery(vcCtx, bot, pool, assistant.PlayRequest{
@@ -593,7 +619,17 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			Duration: song.Duration,
 		})
 		cancelVC()
+		vcJoinMs := time.Since(tVC).Milliseconds()
+		if !activeRoom.isCurrentGen(gen) {
+			log.Info("[PlaybackGen] Discarding stale VC transition after play", "chat_id", chatID, "track_id", song.TrackID, "gen", gen)
+			return nil
+		}
 		if vcErr != nil {
+			category := assistant.ClassifyVCFailure(vcErr)
+			log.Warn("[VC] Auto-advance VC failed", "chat_id", chatID, "track_id", song.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", vcErr)
+			if category == "banned" || category == "kicked" {
+				HandleAssistantBannedInGroup(bot, chatID, 0, "", "")
+			}
 			if reply != nil && reply.Id != 0 {
 				_, _ = reply.EditText(bot, "⚠ <b>Voice Chat Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			}
@@ -602,6 +638,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			activeRoom.mu.Unlock()
 			return playNextForTrack(bot, chatID, song.TrackID)
 		}
+		log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", song.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "queue_transition_ms", time.Since(tStart).Milliseconds())
 		if currentLease != nil {
 			snap := snapshotFromTrack(song, 0)
 			renewCtx, cancelRenew := context.WithTimeout(context.Background(), 3*time.Second)

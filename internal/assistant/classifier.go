@@ -273,3 +273,32 @@ func matchVerifiedRestrictionText(msg string) string {
 	}
 	return ""
 }
+
+// ClassifyVCFailure classifies a VC failure into high-level categories:
+// "banned", "kicked", "offline", or "vc_unavailable".
+func ClassifyVCFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	c := ClassifyError(err)
+	upper := strings.ToUpper(c.Code + " " + c.Reason + " " + err.Error())
+	switch {
+	case strings.Contains(upper, "USER_BANNED_IN_CHAT"),
+		strings.Contains(upper, "USER_BANNED_IN_CHANNEL"),
+		strings.Contains(upper, "PARTICIPANT_BANNED"),
+		strings.Contains(upper, "ASSISTANT_BANNED"):
+		return "banned"
+	case strings.Contains(upper, "KICKED_FROM_CHAT"),
+		strings.Contains(upper, "USER_KICKED"):
+		return "kicked"
+	case c.Kind == ErrKindTransient,
+		strings.Contains(upper, "ASSISTANT_NOT_FOUND"),
+		strings.Contains(upper, "BRIDGE_UNAVAILABLE"),
+		strings.Contains(upper, "CONNECTION REFUSED"),
+		strings.Contains(upper, "TIMEOUT"),
+		strings.Contains(upper, "FLOOD_WAIT"):
+		return "offline"
+	default:
+		return "vc_unavailable"
+	}
+}

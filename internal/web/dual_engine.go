@@ -553,9 +553,11 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	tStart := time.Now()
 	snap := snapshotFromTrack(song, requesterID)
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	gen := activeRoom.nextPlaybackGenLocked()
 	localEngine := activeRoom.activeEngine
 	localHandle := activeRoom.leaseHandle
 	localAssistant := activeRoom.assistantID
@@ -643,7 +645,9 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	pool := assistant.DefaultPool()
 	useVC := pool.HasAssistants() && pool.Driver() != nil
 
+	var downloadMs int64
 	if songCopy.FilePath == "" {
+		tDl := time.Now()
 		var (
 			dlPath string
 			err    error
@@ -653,10 +657,15 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		} else {
 			dlPath, err = stream.DlCachedTrack(songCopy, bot, nil)
 		}
+		downloadMs = time.Since(tDl).Milliseconds()
 		songCopy.FilePath = dlPath
 		if err != nil || songCopy.FilePath == "" {
 			return nil, fmt.Errorf("track download failed: %w", err)
 		}
+	}
+	if !activeRoom.isCurrentGen(gen) {
+		log.Info("[PlaybackGen] Discarding stale group playback after download", "chat_id", chatID, "track_id", songCopy.TrackID, "gen", gen)
+		return nil, errors.New("playback superseded by newer request")
 	}
 
 	releaseDisk := disk.Hold(songCopy.FilePath)
@@ -688,6 +697,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		return nil, assistant.ErrBridgeNotConfigured
 	}
 
+	tVC := time.Now()
 	acc, playErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
 		ChatID:   chatID,
 		TrackID:  songCopy.TrackID,
@@ -695,13 +705,33 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		FilePath: songCopy.FilePath,
 		Duration: songCopy.Duration,
 	})
+	vcJoinMs := time.Since(tVC).Milliseconds()
 	if playErr != nil {
-		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "error", playErr)
-		if isAssistantBanError(playErr) {
+		category := assistant.ClassifyVCFailure(playErr)
+		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", playErr)
+		if category == "banned" || category == "kicked" {
 			HandleAssistantBannedInGroup(bot, chatID, 0, "", "")
 		}
-		return nil, playErr
+		if HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
+			if needCommit && handle != nil {
+				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = session.Default().Release(relCtx, handle)
+				cancelRel()
+				handle = nil
+			}
+			if fbErr := PlayTrackWithMessage(bot, reply, chatID, songCopy); fbErr == nil {
+				return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
+			}
+		}
+		return nil, fmt.Errorf("vc_%s: %w", category, playErr)
 	}
+	if !activeRoom.isCurrentGen(gen) {
+		_ = pool.Driver().Stop(ctx, acc.ID, chatID)
+		_ = pool.Driver().Leave(ctx, acc.ID, chatID)
+		pool.MarkInactive(acc.ID, chatID)
+		return nil, errors.New("playback superseded by newer request")
+	}
+	log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", songCopy.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "playback_start_ms", time.Since(tStart).Milliseconds())
 
 	if needCommit {
 		if _, commitErr := session.Default().Commit(ctx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
@@ -820,7 +850,10 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	return true
 }
 
-const assistantBanCooldown = 2 * time.Minute
+const (
+	assistantBanCooldown   = 2 * time.Minute
+	assistantBanMaxRetries = 2
+)
 
 var (
 	botCanRestrictHook = func(bot *td.Client, chatID int64) bool {
@@ -965,6 +998,11 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 		activeRoom.mu.Unlock()
 		return
 	}
+	if now.Sub(activeRoom.vcBanCooldownUntil) > 10*time.Minute {
+		activeRoom.vcBanRetryCount = 0
+	}
+	activeRoom.vcBanRetryCount++
+	retryCount := activeRoom.vcBanRetryCount
 	activeRoom.vcBanned = true
 	activeRoom.handoverPending = true
 	activeRoom.vcStreamActive = false
@@ -1009,7 +1047,7 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 		mention = fmt.Sprintf("<code>%d</code>", assistantUserID)
 	}
 
-	if assistantUserID > 0 && botCanRestrictHook(bot, chatID) {
+	if assistantUserID > 0 && retryCount <= assistantBanMaxRetries && botCanRestrictHook(bot, chatID) {
 		if err := botUnbanMemberHook(bot, chatID, assistantUserID); err == nil {
 			pool.ClearRestriction(assistantID, chatID)
 			activeRoom.mu.Lock()

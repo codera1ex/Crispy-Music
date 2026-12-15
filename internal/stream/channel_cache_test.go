@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -489,5 +490,51 @@ func TestTDChannelTransferFallbackAndFileIDBackfill(t *testing.T) {
 	defer restoreFail()
 	if p, failErr := (tdChannelTransfer{}).DownloadFromChannel(ctx, &td.Client{}, rec); failErr == nil || p != "" {
 		t.Fatalf("expected clean error when both file_id and forward fail, got path=%q err=%v", p, failErr)
+	}
+}
+
+func TestDlCachedTrackSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
+	prevDB := store.Instance
+	store.SetTestDatabase(room.NewCache[*store.Chats](5 * time.Minute))
+	defer func() { store.Instance = prevDB }()
+
+	prevChan := config.CacheChannelID
+	config.CacheChannelID = 0
+	defer func() { config.CacheChannelID = prevChan }()
+
+	audioFile := filepath.Join(t.TempDir(), "dedup_concurrent.m4a")
+	if err := os.WriteFile(audioFile, []byte("dedup-audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	restoreUpstream := SetUpstreamDownloaderForTest(func(_ *utils.PlayerCache, _ *td.Client) (string, error) {
+		calls.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		return audioFile, nil
+	})
+	defer restoreUpstream()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := DlCachedTrackForVC(&utils.PlayerCache{
+				TrackID:  "concurrent-sf-1",
+				Name:     "Concurrent Track",
+				Channel:  "Artist",
+				Platform: utils.YouTube,
+				URL:      "https://www.youtube.com/watch?v=concurrent1",
+			}, &td.Client{}, nil)
+			if err != nil || got != audioFile {
+				t.Errorf("expected %q, got %q err=%v", audioFile, got, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if calls.Load() != 1 {
+		t.Fatalf("expected singleflight to coalesce 4 concurrent requests into 1 upstream call, got %d", calls.Load())
 	}
 }
