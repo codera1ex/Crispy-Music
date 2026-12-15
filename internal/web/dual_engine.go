@@ -522,6 +522,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		Duration: songCopy.Duration,
 	}, nil)
 	if playErr != nil {
+		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "error", playErr)
 		return nil, playErr
 	}
 

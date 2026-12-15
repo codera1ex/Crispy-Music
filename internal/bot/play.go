@@ -320,6 +320,7 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 	}
 	res, err := web.StartGroupVCPlayback(c, updater, chatId, saveCache, senderID, force)
 	if err != nil {
+		c.Logger.Warnf("play: VC playback start failed chat_id=%d: %v", chatId, err)
 		room.ChatCache.RemoveCurrentSong(chatId)
 		msgText := formatVCStartError(err)
 		if updater != nil && updater.Id != 0 {
@@ -327,7 +328,7 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 		} else {
 			_, _ = c.SendMessage(chatId, msgText, &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
 		}
-		return err
+		return nil
 	}
 	_ = res
 	return nil
@@ -341,6 +342,10 @@ func formatVCStartError(err error) string {
 		return "⚠ <b>ᴠᴄ ᴀssɪsᴛᴀɴᴛ ᴜɴᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n<blockquote>Voice Chat assistant bridge or sessions are not configured yet.</blockquote>"
 	default:
 		ce := assistant.ClassifyError(err)
+		upperMsg := strings.ToUpper(err.Error())
+		if strings.Contains(upperMsg, "CHANNEL_INVALID") || strings.Contains(upperMsg, "PEER_ID_INVALID") || strings.Contains(upperMsg, "USER_NOT_PARTICIPANT") {
+			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<blockquote>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try <code>/play</code> again.</blockquote>"
+		}
 		if ce.Kind == assistant.ErrKindTransient {
 			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Voice Chat connection timed out or hit a rate limit. Please try <code>/play</code> again shortly.</blockquote>"
 		}

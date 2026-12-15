@@ -284,3 +284,94 @@ async def test_play_seek_leave_and_webhook_events() -> None:
         )
         assert l_resp.status_code == 200
         assert fake_calls.left == [-100999]
+
+
+def test_peer_warming_fallback_on_unseen_chat_id() -> None:
+    class ChannelInvalid(Exception):
+        pass
+
+    class PeerWarmingClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__(self_id=9001)
+            self.warmed = False
+            self.cached_ids: set[int] = set()
+
+        async def resolve_peer(self, chat_id: int):
+            if chat_id not in self.cached_ids:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return chat_id
+
+        async def get_chat(self, chat_id: int):
+            if chat_id not in self.cached_ids:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return SimpleNamespace(id=chat_id, title="Warmed Supergroup")
+
+        async def get_dialogs(self, limit: int = 200):
+            self.warmed = True
+            self.cached_ids.add(-100555666)
+            for cid in self.cached_ids:
+                yield SimpleNamespace(chat=SimpleNamespace(id=cid))
+
+    warm_client = PeerWarmingClient()
+    fake_calls = FakeCalls(participants=[9001, 42])
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (warm_client, fake_calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100555666,
+                "assistantId": "assistant-1",
+                "trackId": "trk-warm",
+                "title": "Warmed Song",
+                "filePath": "/app/downloads/warm.mp3",
+                "duration": 180,
+            },
+        )
+        assert resp.status_code == 200
+        assert warm_client.warmed is True
+        assert len(fake_calls.played) == 1
+
+
+def test_detailed_400_error_serialization() -> None:
+    class ChannelInvalid(Exception):
+        pass
+
+    app, _, _, _ = _make_test_app(token="tok", client_err=ChannelInvalid("Telegram says: [400 CHANNEL_INVALID]"))
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100888999,
+                "assistantId": "assistant-1",
+                "trackId": "trk-bad",
+                "title": "Song",
+                "filePath": "/app/downloads/bad.mp3",
+                "duration": 120,
+            },
+        )
+        assert resp.status_code == 400
+        body = resp.json()
+        assert body["code"] == "CHANNEL_INVALID"
+        assert "ChannelInvalid" in body["error"]
+        assert "CHANNEL_INVALID" in body["message"]
+        assert body.get("groupRestricted") is None
+
+        # Invalid payload validation error also returns structured 400 JSON
+        bad_req = client.post("/vc/play", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1"})
+        assert bad_req.status_code == 400
+        assert bad_req.json()["code"] == "INVALID_REQUEST"
+

@@ -196,7 +196,34 @@ class SessionPool:
                     logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
             await entry.calls.start()
             entry.started = True
+            await self.warm_peer_cache(entry, limit=100)
         return entry
+
+    async def warm_peer_cache(self, entry: AssistantEntry, target_chat_id: int = 0, limit: int = 200) -> bool:
+        """Iterates dialogs so Kurigram/Pyrogram caches access_hash for supergroups/channels."""
+        client = entry.client
+        if client is None or not hasattr(client, "get_dialogs"):
+            return False
+        found = False
+        try:
+            dialogs = client.get_dialogs(limit=limit)
+            if hasattr(dialogs, "__aiter__"):
+                async for dialog in dialogs:
+                    chat = getattr(dialog, "chat", None)
+                    cid = int(getattr(chat, "id", 0) or 0)
+                    if target_chat_id and cid == target_chat_id:
+                        found = True
+                        break
+            elif dialogs is not None:
+                for dialog in dialogs:
+                    chat = getattr(dialog, "chat", None)
+                    cid = int(getattr(chat, "id", 0) or 0)
+                    if target_chat_id and cid == target_chat_id:
+                        found = True
+                        break
+        except Exception as exc:
+            logger.debug("Peer cache warm failed id=%s target_chat_id=%s: %s", entry.id, target_chat_id, exc)
+        return found
 
     async def start_all(self, on_calls_created: Callable[[AssistantEntry], None] | None = None) -> None:
         for entry in list(self._entries.values()):

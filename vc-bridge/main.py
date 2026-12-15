@@ -9,12 +9,14 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bridge_worker import BridgeError, BridgeWorker, WebhookEmitter
 from session_pool import SessionPool
 
+logger = logging.getLogger("vc-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
 
 
@@ -78,8 +80,41 @@ def create_app(
     app.state.worker = worker
 
     @app.exception_handler(BridgeError)
-    async def _bridge_error_handler(_request: Request, exc: BridgeError) -> JSONResponse:
+    async def _bridge_error_handler(request: Request, exc: BridgeError) -> JSONResponse:
+        logger.warning(
+            "BridgeError path=%s status=%d code=%s error=%s",
+            request.url.path,
+            exc.status_code,
+            exc.code,
+            exc.message,
+        )
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        detail = "; ".join(f"{'.'.join(str(p) for p in err.get('loc', []))}: {err.get('msg')}" for err in exc.errors())
+        logger.warning("Validation error path=%s detail=%s", request.url.path, detail)
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "INVALID_REQUEST",
+                "error": detail or "invalid request payload",
+                "message": detail or "invalid request payload",
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("Unhandled error path=%s: %s", request.url.path, msg)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "code": "INTERNAL_ERROR",
+                "error": msg,
+                "message": msg,
+            },
+        )
 
     def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not token_value:

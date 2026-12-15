@@ -62,6 +62,30 @@ class BridgeError(Exception):
         return payload
 
 
+_PEER_CACHE_MISS_TOKENS = (
+    "PEER_ID_INVALID",
+    "CHANNEL_INVALID",
+    "ID NOT FOUND",
+    "PEER NOT FOUND",
+)
+
+_CHANNEL_UNREACHABLE_CODES = (
+    "CHANNEL_INVALID",
+    "PEER_ID_INVALID",
+    "CHAT_ID_INVALID",
+    "USER_NOT_PARTICIPANT",
+    "INVITE_HASH_EXPIRED",
+    "INVITE_HASH_INVALID",
+)
+
+
+def _is_peer_cache_miss(exc: Exception) -> bool:
+    if isinstance(exc, KeyError):
+        return True
+    upper = f"{type(exc).__name__} {exc}".upper()
+    return any(tok in upper for tok in _PEER_CACHE_MISS_TOKENS)
+
+
 def classify_telegram_error(exc: Exception) -> BridgeError:
     """Maps MTProto/PyTgCalls/network exceptions into structured BridgeError codes."""
     if isinstance(exc, BridgeError):
@@ -73,7 +97,8 @@ def classify_telegram_error(exc: Exception) -> BridgeError:
         return BridgeError("NETWORK_ERROR", str(exc) or "network transport error", status_code=503)
 
     cls_name = type(exc).__name__.upper()
-    msg = str(exc) or cls_name
+    raw_msg = str(exc) or type(exc).__name__
+    msg = f"{type(exc).__name__}: {raw_msg}" if raw_msg != type(exc).__name__ else raw_msg
     upper_msg = msg.upper()
 
     retry_after = int(getattr(exc, "value", 0) or getattr(exc, "x", 0) or 0)
@@ -93,10 +118,16 @@ def classify_telegram_error(exc: Exception) -> BridgeError:
         if code in upper_msg or compact in cls_name:
             return BridgeError(code, msg, status_code=403, group_restricted=True)
 
-    if any(tok in upper_msg for tok in ("TIMEOUT", "TIMED OUT", "TEMPORARILY UNAVAILABLE", "RPC_CALL_FAIL")):
+    if any(tok in upper_msg for tok in ("TIMEOUT", "TIMED OUT", "TEMPORARILY UNAVAILABLE", "RPC_CALL_FAIL", "INTERNAL_SERVER_ERROR")):
         return BridgeError("TIMEOUT", msg, status_code=504)
 
-    return BridgeError("AMBIGUOUS", msg, status_code=400)
+    for code in _CHANNEL_UNREACHABLE_CODES:
+        compact = code.replace("_", "")
+        if code in upper_msg or compact in cls_name:
+            status = 403 if code == "USER_NOT_PARTICIPANT" else 400
+            return BridgeError(code, msg, status_code=status, group_restricted=False)
+
+    return BridgeError(cls_name or "BRIDGE_ERROR", msg, status_code=400, group_restricted=False)
 
 
 @dataclass
@@ -229,19 +260,59 @@ class BridgeWorker:
             count += 1
         return count
 
+    async def _resolve_and_get_chat(self, entry: AssistantEntry, chat_id: int) -> None:
+        if entry.client is None:
+            return
+        if hasattr(entry.client, "resolve_peer"):
+            await entry.client.resolve_peer(chat_id)
+        await entry.client.get_chat(chat_id)
+
     async def _ensure_group_joined(self, entry: AssistantEntry, chat_id: int, invite_link: str = "") -> None:
         if entry.client is None:
             return
         try:
-            await entry.client.get_chat(chat_id)
+            await self._resolve_and_get_chat(entry, chat_id)
+            return
         except Exception as exc:
+            if _is_peer_cache_miss(exc):
+                logger.info(
+                    "Peer cache miss for chat_id=%s session_id=%s (%s); warming dialogs cache",
+                    chat_id,
+                    entry.id,
+                    exc,
+                )
+                await self.pool.warm_peer_cache(entry, target_chat_id=chat_id, limit=200)
+                try:
+                    await self._resolve_and_get_chat(entry, chat_id)
+                    return
+                except Exception as retry_exc:
+                    exc = retry_exc
+
             if invite_link:
                 try:
                     await entry.client.join_chat(invite_link)
+                    await self._resolve_and_get_chat(entry, chat_id)
                     return
                 except Exception as join_exc:
-                    raise classify_telegram_error(join_exc) from join_exc
-            raise classify_telegram_error(exc) from exc
+                    classified = classify_telegram_error(join_exc)
+                    logger.error(
+                        "Failed joining chat_id=%s session_id=%s via invite: code=%s error=%s",
+                        chat_id,
+                        entry.id,
+                        classified.code,
+                        classified.message,
+                    )
+                    raise classified from join_exc
+
+            classified = classify_telegram_error(exc)
+            logger.error(
+                "Group access failed chat_id=%s session_id=%s: code=%s error=%s",
+                chat_id,
+                entry.id,
+                classified.code,
+                classified.message,
+            )
+            raise classified from exc
 
     async def play(self, req: dict[str, Any]) -> dict[str, Any]:
         chat_id = int(req["chatId"])
@@ -259,10 +330,27 @@ class BridgeWorker:
             pos = float(req.get("positionSec") or 0.0)
             media = _build_media_stream(source, position_sec=pos)
             await _call_maybe_async(entry.calls.play, chat_id, media)
-        except BridgeError:
+        except BridgeError as be:
+            logger.error(
+                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
+                chat_id,
+                entry.id,
+                be.code,
+                be.status_code,
+                be.message,
+            )
             raise
         except Exception as exc:
-            raise classify_telegram_error(exc) from exc
+            classified = classify_telegram_error(exc)
+            logger.error(
+                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
+                chat_id,
+                entry.id,
+                classified.code,
+                classified.status_code,
+                classified.message,
+            )
+            raise classified from exc
 
         self.active_calls[chat_id] = ActiveCallState(
             chat_id=chat_id,
