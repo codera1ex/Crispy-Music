@@ -356,6 +356,9 @@ func formatVCStartError(err error) string {
 	default:
 		ce := assistant.ClassifyError(err)
 		upperMsg := strings.ToUpper(err.Error())
+		if strings.Contains(upperMsg, "VC_BANNED") || strings.Contains(upperMsg, "ASSISTANT_BANNED") || strings.Contains(upperMsg, "USER_BANNED") {
+			return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n<blockquote>The Voice Chat assistant is banned in this group.\nAdmins: please unban the assistant to resume Voice Chat playback, or open the Mini App room to listen.</blockquote>"
+		}
 		if strings.Contains(upperMsg, "CHANNEL_INVALID") || strings.Contains(upperMsg, "PEER_ID_INVALID") || strings.Contains(upperMsg, "USER_NOT_PARTICIPANT") {
 			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<blockquote>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try <code>/play</code> again.</blockquote>"
 		}

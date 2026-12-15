@@ -942,3 +942,60 @@ func TestPlaybackGenerationGuardBlocksStaleState(t *testing.T) {
 		t.Fatalf("expected RoomStateData.Generation=%d, got %d", gen2, state.Generation)
 	}
 }
+
+func TestBannedAssistantFreshInviteExpiredFallsBackToMiniAppRoom(t *testing.T) {
+	drv := &mockVCDriver{
+		playErr: &assistant.BridgeError{
+			Code:    "INVITE_HASH_EXPIRED",
+			Message: "InviteHashExpired: The invite link is no longer valid.",
+		},
+	}
+	setupDualTestEnv(t, drv)
+	chatID := int64(-1002664307499)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	var notices []string
+	var noticeMu sync.Mutex
+	RegisterGroupStatusNotifier(func(_ *td.Client, _ int64, htmlText string, _ *td.ReplyMarkupInlineKeyboard) error {
+		noticeMu.Lock()
+		notices = append(notices, htmlText)
+		noticeMu.Unlock()
+		return nil
+	})
+	t.Cleanup(func() { RegisterGroupStatusNotifier(nil) })
+
+	prevCanRestrict := botCanRestrictHook
+	prevInviteCreator := groupInviteCreator
+	botCanRestrictHook = func(_ *td.Client, _ int64) bool { return false }
+	groupInviteCreator = func(_ *td.Client, _ int64) string { return "https://t.me/+freshBannedLink" }
+	t.Cleanup(func() {
+		botCanRestrictHook = prevCanRestrict
+		groupInviteCreator = prevInviteCreator
+	})
+
+	song := &utils.PlayerCache{
+		TrackID:  "ban-fb-1",
+		Name:     "Fallback Song",
+		Duration: 180,
+		FilePath: "/tmp/dummy-ban-fb.ogg",
+	}
+	room.ChatCache.AddSong(chatID, song)
+
+	res, err := StartGroupVCPlayback(nil, nil, chatID, song, 9001, false)
+	if err != nil {
+		t.Fatalf("expected Mini App room fallback instead of error, got: %v", err)
+	}
+	if res == nil || res.Outcome != OutcomeFallbackWebApp {
+		t.Fatalf("expected OutcomeFallbackWebApp, got %+v", res)
+	}
+
+	noticeMu.Lock()
+	gotNotices := append([]string(nil), notices...)
+	noticeMu.Unlock()
+	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ") {
+		t.Fatalf("expected banned assistant notice, got %+v", gotNotices)
+	}
+}

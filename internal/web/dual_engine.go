@@ -282,7 +282,11 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 
 	slog.Info("[VCJoin] Retrying VC playback with freshly created invite link", "chat_id", req.ChatID, "track_id", req.TrackID)
 	req.InviteLink = freshLink
-	return pool.PlayWithFailover(ctx, req, nil)
+	retryAcc, retryErr := pool.PlayWithFailover(ctx, req, nil)
+	if retryErr != nil && isInviteRetryableError(retryErr) {
+		return retryAcc, fmt.Errorf("ASSISTANT_BANNED: %w", retryErr)
+	}
+	return retryAcc, retryErr
 }
 
 func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
@@ -566,13 +570,10 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.mu.Unlock()
 
 	if localBanned && time.Now().Before(localBanCooldown) {
-		if HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
-			if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
-				return nil, err
-			}
-			return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
+		if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
+			return nil, err
 		}
-		return nil, errors.New("assistant is banned in this group; waiting for unban cooldown")
+		return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
 	}
 
 	var handle *session.LeaseHandle
@@ -710,9 +711,34 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		category := assistant.ClassifyVCFailure(playErr)
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", playErr)
 		if category == "banned" || category == "kicked" {
-			HandleAssistantBannedInGroup(bot, chatID, 0, "", "")
+			var banUserID int64
+			var banAssistantID, banUsername string
+			if acc != nil {
+				banUserID = acc.UserID
+				banAssistantID = acc.ID
+				banUsername = acc.Username
+			}
+			HandleAssistantBannedInGroup(bot, chatID, banUserID, banAssistantID, banUsername)
+			activeRoom.mu.Lock()
+			stillBanned := activeRoom.vcBanned
+			activeRoom.mu.Unlock()
+			if category == "banned" && !stillBanned {
+				if retryAcc, retryErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
+					ChatID:   chatID,
+					TrackID:  songCopy.TrackID,
+					Title:    songCopy.Name,
+					FilePath: songCopy.FilePath,
+					Duration: songCopy.Duration,
+				}); retryErr == nil && retryAcc != nil {
+					acc = retryAcc
+					playErr = nil
+				}
+			}
 		}
-		if HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
+	}
+	if playErr != nil {
+		category := assistant.ClassifyVCFailure(playErr)
+		if category == "banned" || category == "kicked" || HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
 			if needCommit && handle != nil {
 				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
 				_ = session.Default().Release(relCtx, handle)
@@ -1068,7 +1094,8 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 	sendGroupNotice(bot, chatID, fmt.Sprintf(
 		"🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n"+
 			"<blockquote>%s is banned from this group.\n"+
-			"Admins: please unban %s (or grant me ban/unban rights) to resume Voice Chat playback.</blockquote>",
+			"Admins: please unban %s (or grant me ban/unban rights) to play in Voice Chat.\n\n"+
+			"🌐 <b>Music is now playing in the Mini App room</b> — tap below to listen.</blockquote>",
 		mention,
 		mention,
 	), buildOpenWebAppKeyboard(bot, chatID))
