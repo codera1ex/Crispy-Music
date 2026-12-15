@@ -2,10 +2,38 @@ services:
   crispy-music:
     build: .
     env_file: .env
+    environment:
+      VC_BRIDGE_URL: ${VC_BRIDGE_URL:-http://vc-bridge:8765}
     ports:
       - "${PORT:-6060}:${PORT:-6060}"
     volumes:
       - ./data:/app/data
       - ./downloads:/app/downloads
       - ./internal/web/static/banners:/app/internal/web/static/banners
+    networks:
+      - crispy-net
     restart: unless-stopped
+
+  vc-bridge:
+    build: ./vc-bridge
+    env_file: .env
+    environment:
+      BOT_CALLBACK_URL: ${BOT_CALLBACK_URL:-http://crispy-music:${PORT:-6060}/api/vc/events}
+      VC_BRIDGE_TOKEN: ${VC_BRIDGE_TOKEN:-}
+      API_ID: ${API_ID:-0}
+      API_HASH: ${API_HASH:-}
+      STRING_SESSION: ${STRING_SESSION:-}
+      STRING_SESSION2: ${STRING_SESSION2:-}
+      STRING_SESSION3: ${STRING_SESSION3:-}
+      STRING_SESSION4: ${STRING_SESSION4:-}
+      STRING_SESSION5: ${STRING_SESSION5:-}
+      ASSISTANT_SESSIONS: ${ASSISTANT_SESSIONS:-}
+    volumes:
+      - ./downloads:/app/downloads:ro
+    networks:
+      - crispy-net
+    restart: unless-stopped
+
+networks:
+  crispy-net:
+    driver: bridge

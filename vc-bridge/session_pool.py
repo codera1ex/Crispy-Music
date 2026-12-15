@@ -1,0 +1,222 @@
+"""Assistant session loading, ID normalization, and PyTgCalls client lifecycle."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+logger = logging.getLogger("vc-bridge.sessions")
+
+
+@dataclass
+class AssistantEntry:
+    id: str
+    session_string: str
+    user_id: int = 0
+    username: str = ""
+    client: Any = None
+    calls: Any = None
+    started: bool = False
+
+
+def normalize_assistant_id(raw_id: str) -> str:
+    """Normalizes assistant_1 / assistant-1 so Go and Python configs always match."""
+    cleaned = raw_id.strip()
+    if not cleaned:
+        return ""
+    return re.sub(r"^assistant_(\d+)$", r"assistant-\1", cleaned)
+
+
+def _parse_entry(default_id: str, raw: str) -> AssistantEntry | None:
+    raw = raw.strip()
+    if not raw:
+        return None
+    if "|" not in raw:
+        return AssistantEntry(id=default_id, session_string=raw)
+
+    parts = [p.strip() for p in raw.split("|", 3)]
+    if len(parts) == 2:
+        aid = normalize_assistant_id(parts[0]) or default_id
+        return AssistantEntry(id=aid, session_string=parts[1]) if parts[1] else None
+    if len(parts) == 3:
+        aid = normalize_assistant_id(parts[0]) or default_id
+        uid = int(parts[1]) if parts[1].isdigit() else 0
+        return AssistantEntry(id=aid, user_id=uid, session_string=parts[2]) if parts[2] else None
+    aid = normalize_assistant_id(parts[0]) or default_id
+    uid = int(parts[1]) if parts[1].isdigit() else 0
+    uname = parts[2].lstrip("@")
+    return AssistantEntry(id=aid, user_id=uid, username=uname, session_string=parts[3]) if parts[3] else None
+
+
+def parse_sessions_from_env(env: Mapping[str, str] | None = None) -> list[AssistantEntry]:
+    """Parses STRING_SESSION, STRING_SESSION2..10, and ASSISTANT_SESSIONS matching internal/config/vc.go."""
+    source = env if env is not None else os.environ
+    entries: list[AssistantEntry] = []
+    seen_sessions: set[str] = set()
+    seen_ids: set[str] = set()
+
+    def add_entry(default_id: str, raw: str) -> None:
+        parsed = _parse_entry(default_id, raw)
+        if not parsed or not parsed.session_string:
+            return
+        if parsed.session_string in seen_sessions:
+            return
+        seen_sessions.add(parsed.session_string)
+
+        aid = parsed.id
+        suffix = 2
+        while aid in seen_ids:
+            aid = f"{default_id}-{suffix}"
+            suffix += 1
+        parsed.id = aid
+        seen_ids.add(aid)
+        entries.append(parsed)
+
+    first = (source.get("STRING_SESSION") or "").strip()
+    if first:
+        add_entry("assistant-1", first)
+
+    for idx in range(2, 11):
+        val = (source.get(f"STRING_SESSION{idx}") or "").strip()
+        if val:
+            add_entry(f"assistant-{idx}", val)
+
+    multi = (source.get("ASSISTANT_SESSIONS") or "").replace(",", "\n").replace(";", "\n")
+    next_idx = len(entries) + 1
+    for line in multi.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        add_entry(f"assistant-{next_idx}", line)
+        next_idx += 1
+
+    return entries
+
+
+def _default_factory(api_id: int, api_hash: str, entry: AssistantEntry) -> tuple[Any, Any]:
+    from pyrogram import Client  # type: ignore
+    from pytgcalls import PyTgCalls  # type: ignore
+
+    client = Client(
+        name=f"crispy_{entry.id}",
+        api_id=api_id,
+        api_hash=api_hash,
+        session_string=entry.session_string,
+        in_memory=True,
+        no_updates=False,
+    )
+    calls = PyTgCalls(client)
+    return client, calls
+
+
+class SessionPool:
+    """Manages multiple PyTgCalls + MTProto assistant sessions."""
+
+    def __init__(
+        self,
+        api_id: int = 0,
+        api_hash: str = "",
+        entries: list[AssistantEntry] | None = None,
+        client_factory: Callable[[int, str, AssistantEntry], tuple[Any, Any]] | None = None,
+    ) -> None:
+        self.api_id = api_id
+        self.api_hash = api_hash
+        self._factory = client_factory or _default_factory
+        self._entries: dict[str, AssistantEntry] = {}
+        self._by_session: dict[str, AssistantEntry] = {}
+        for entry in entries or []:
+            self.register(entry)
+
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        client_factory: Callable[[int, str, AssistantEntry], tuple[Any, Any]] | None = None,
+    ) -> "SessionPool":
+        source = env if env is not None else os.environ
+        raw_api_id = (source.get("API_ID") or "0").strip()
+        api_id = int(raw_api_id) if raw_api_id.isdigit() else 0
+        api_hash = (source.get("API_HASH") or "").strip()
+        entries = parse_sessions_from_env(source)
+        return cls(api_id=api_id, api_hash=api_hash, entries=entries, client_factory=client_factory)
+
+    def register(self, entry: AssistantEntry) -> AssistantEntry:
+        norm_id = normalize_assistant_id(entry.id) or entry.id
+        entry.id = norm_id
+        self._entries[norm_id] = entry
+        if entry.session_string:
+            self._by_session[entry.session_string] = entry
+        return entry
+
+    def get(self, assistant_id: str, session_string: str = "") -> AssistantEntry | None:
+        norm = normalize_assistant_id(assistant_id)
+        if norm and norm in self._entries:
+            return self._entries[norm]
+        if assistant_id and assistant_id in self._entries:
+            return self._entries[assistant_id]
+        if session_string and session_string in self._by_session:
+            return self._by_session[session_string]
+        if session_string:
+            created = AssistantEntry(
+                id=norm or f"assistant-{len(self._entries) + 1}",
+                session_string=session_string,
+            )
+            return self.register(created)
+        return None
+
+    def all(self) -> list[AssistantEntry]:
+        return list(self._entries.values())
+
+    async def ensure_started(
+        self,
+        entry: AssistantEntry,
+        on_calls_created: Callable[[AssistantEntry], None] | None = None,
+    ) -> AssistantEntry:
+        if entry.started and entry.client is not None and entry.calls is not None:
+            return entry
+
+        if entry.client is None or entry.calls is None:
+            if not self.api_id or not self.api_hash:
+                raise RuntimeError("API_ID and API_HASH are required to start assistant sessions")
+            entry.client, entry.calls = self._factory(self.api_id, self.api_hash, entry)
+            if on_calls_created is not None:
+                on_calls_created(entry)
+
+        if not entry.started:
+            await entry.client.start()
+            if entry.user_id == 0:
+                try:
+                    me = await entry.client.get_me()
+                    entry.user_id = int(getattr(me, "id", 0) or 0)
+                    entry.username = str(getattr(me, "username", "") or "")
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
+            await entry.calls.start()
+            entry.started = True
+        return entry
+
+    async def start_all(self, on_calls_created: Callable[[AssistantEntry], None] | None = None) -> None:
+        for entry in list(self._entries.values()):
+            try:
+                await self.ensure_started(entry, on_calls_created=on_calls_created)
+            except Exception as exc:
+                logger.error("Failed starting assistant session id=%s: %s", entry.id, exc)
+
+    async def stop_all(self) -> None:
+        for entry in list(self._entries.values()):
+            if not entry.started:
+                continue
+            try:
+                if entry.calls is not None and hasattr(entry.calls, "stop"):
+                    await entry.calls.stop()
+            except Exception as exc:
+                logger.debug("Error stopping calls for id=%s: %s", entry.id, exc)
+            try:
+                if entry.client is not None and hasattr(entry.client, "stop"):
+                    await entry.client.stop()
+            except Exception as exc:
+                logger.debug("Error stopping client for id=%s: %s", entry.id, exc)
+            entry.started = False

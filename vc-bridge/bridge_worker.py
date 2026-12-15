@@ -1,0 +1,364 @@
+"""PyTgCalls worker, Telegram error classifier, and Go webhook emitter."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from session_pool import AssistantEntry, SessionPool
+
+logger = logging.getLogger("vc-bridge.worker")
+
+_FLOOD_RE = re.compile(r"(?:flood[_\s]?wait|retry[_\s]?after)[:_\s]+(\d+)", re.IGNORECASE)
+
+_VERIFIED_RESTRICTION_CODES = (
+    "USER_BANNED_IN_CHAT",
+    "USER_BANNED_IN_CHANNEL",
+    "PARTICIPANT_BANNED",
+    "KICKED_FROM_CHAT",
+    "USER_KICKED",
+    "CHANNEL_PRIVATE",
+    "CHAT_WRITE_FORBIDDEN",
+    "CHAT_SEND_MEDIA_FORBIDDEN",
+    "GROUPCALL_FORBIDDEN",
+    "VOICECHAT_FORBIDDEN",
+)
+
+
+class BridgeError(Exception):
+    """Structured error matching internal/assistant/classifier.go BridgeError."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = 500,
+        retry_after: int = 0,
+        group_restricted: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.group_restricted = group_restricted
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "code": self.code,
+            "error": self.message,
+            "message": self.message,
+        }
+        if self.retry_after > 0:
+            payload["retryAfter"] = self.retry_after
+        if self.group_restricted:
+            payload["groupRestricted"] = True
+        return payload
+
+
+def classify_telegram_error(exc: Exception) -> BridgeError:
+    """Maps MTProto/PyTgCalls/network exceptions into structured BridgeError codes."""
+    if isinstance(exc, BridgeError):
+        return exc
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return BridgeError("TIMEOUT", str(exc) or "request timed out", status_code=504)
+    if isinstance(exc, (ConnectionError, OSError, httpx.TimeoutException, httpx.TransportError)):
+        return BridgeError("NETWORK_ERROR", str(exc) or "network transport error", status_code=503)
+
+    cls_name = type(exc).__name__.upper()
+    msg = str(exc) or cls_name
+    upper_msg = msg.upper()
+
+    retry_after = int(getattr(exc, "value", 0) or getattr(exc, "x", 0) or 0)
+    if retry_after <= 0:
+        if m := _FLOOD_RE.search(msg):
+            retry_after = int(m.group(1))
+    if "FLOOD" in cls_name or "FLOOD_WAIT" in upper_msg or retry_after > 0:
+        return BridgeError(
+            "FLOOD_WAIT",
+            msg,
+            status_code=429,
+            retry_after=max(1, retry_after),
+        )
+
+    for code in _VERIFIED_RESTRICTION_CODES:
+        compact = code.replace("_", "")
+        if code in upper_msg or compact in cls_name:
+            return BridgeError(code, msg, status_code=403, group_restricted=True)
+
+    if any(tok in upper_msg for tok in ("TIMEOUT", "TIMED OUT", "TEMPORARILY UNAVAILABLE", "RPC_CALL_FAIL")):
+        return BridgeError("TIMEOUT", msg, status_code=504)
+
+    return BridgeError("AMBIGUOUS", msg, status_code=400)
+
+
+@dataclass
+class ActiveCallState:
+    chat_id: int
+    assistant_id: str
+    track_id: str
+    title: str
+    source: str
+    duration: int
+    paused: bool = False
+
+
+class WebhookEmitter:
+    """Posts asynchronous VC lifecycle events to the Go bot `/api/vc/events` endpoint."""
+
+    def __init__(self, callback_url: str, token: str = "", http_client: httpx.AsyncClient | None = None) -> None:
+        self.callback_url = callback_url.strip()
+        self.token = token.strip()
+        self._owns_client = http_client is None
+        self._client = http_client or httpx.AsyncClient(timeout=8.0)
+
+    async def close(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def emit(self, event_type: str, chat_id: int, **fields: Any) -> bool:
+        if not self.callback_url:
+            return False
+        payload: dict[str, Any] = {"type": event_type, "chatId": chat_id}
+        payload.update({k: v for k, v in fields.items() if v is not None})
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            resp = await self._client.post(self.callback_url, json=payload, headers=headers)
+            resp.raise_for_status()
+            return True
+        except Exception as exc:
+            logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
+            return False
+
+    async def emit_participants(self, chat_id: int, assistant_id: str, count: int) -> bool:
+        return await self.emit("participants", chat_id, assistantId=assistant_id, participantCount=max(0, count))
+
+    async def emit_track_end(self, chat_id: int, assistant_id: str, track_id: str) -> bool:
+        return await self.emit("track_end", chat_id, assistantId=assistant_id, trackId=track_id)
+
+    async def emit_error(self, chat_id: int, assistant_id: str, code: str, error: str, track_id: str = "") -> bool:
+        return await self.emit("error", chat_id, assistantId=assistant_id, trackId=track_id, code=code, error=error)
+
+
+def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
+    try:
+        from pytgcalls.types import AudioQuality, MediaStream  # type: ignore
+
+        kwargs: dict[str, Any] = {
+            "audio_parameters": AudioQuality.HIGH,
+            "video_flags": MediaStream.Flags.IGNORE,
+        }
+        if position_sec > 0:
+            kwargs["ffmpeg_parameters"] = f"-ss {int(position_sec)}"
+        return MediaStream(source, **kwargs)
+    except ImportError:
+        return {"source": source, "positionSec": position_sec}
+
+
+async def _call_maybe_async(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    res = fn(*args, **kwargs)
+    if inspect.isawaitable(res):
+        return await res
+    return res
+
+
+class BridgeWorker:
+    """Coordinates PyTgCalls playback operations and event callbacks."""
+
+    def __init__(self, pool: SessionPool, webhook: WebhookEmitter) -> None:
+        self.pool = pool
+        self.webhook = webhook
+        self.active_calls: dict[int, ActiveCallState] = {}
+        self._hooked_assistants: set[str] = set()
+
+    def attach_handlers(self, entry: AssistantEntry) -> None:
+        if entry.id in self._hooked_assistants or entry.calls is None:
+            return
+        if not hasattr(entry.calls, "on_update"):
+            return
+        self._hooked_assistants.add(entry.id)
+
+        @entry.calls.on_update()
+        async def _on_update(_client: Any, update: Any) -> None:
+            await self._handle_pytgcalls_update(entry, update)
+
+    async def _handle_pytgcalls_update(self, entry: AssistantEntry, update: Any) -> None:
+        chat_id = int(getattr(update, "chat_id", 0) or 0)
+        if chat_id == 0:
+            return
+        cls_name = type(update).__name__
+        if "StreamEnded" in cls_name or "StreamAudioEnded" in cls_name:
+            state = self.active_calls.get(chat_id)
+            track_id = state.track_id if state else ""
+            await self.webhook.emit_track_end(chat_id, entry.id, track_id)
+            return
+
+        if "Participant" in cls_name or "GroupCall" in cls_name:
+            try:
+                count = await self._count_human_participants(entry, chat_id)
+                await self.webhook.emit_participants(chat_id, entry.id, count)
+            except Exception as exc:
+                logger.debug("Unable to refresh participant count chat_id=%s: %s", chat_id, exc)
+
+    def _resolve_entry(self, assistant_id: str, session_string: str = "") -> AssistantEntry:
+        entry = self.pool.get(assistant_id, session_string=session_string)
+        if entry is None:
+            raise BridgeError("ASSISTANT_NOT_FOUND", f"assistant '{assistant_id}' is not configured", status_code=404)
+        return entry
+
+    async def _count_human_participants(self, entry: AssistantEntry, chat_id: int) -> int:
+        if entry.calls is None or not hasattr(entry.calls, "get_participants"):
+            return 0
+        participants = await _call_maybe_async(entry.calls.get_participants, chat_id)
+        if not participants:
+            return 0
+        count = 0
+        for p in participants:
+            pid = int(getattr(p, "user_id", 0) or getattr(p, "peer_id", 0) or 0)
+            if entry.user_id and pid == entry.user_id:
+                continue
+            count += 1
+        return count
+
+    async def _ensure_group_joined(self, entry: AssistantEntry, chat_id: int, invite_link: str = "") -> None:
+        if entry.client is None:
+            return
+        try:
+            await entry.client.get_chat(chat_id)
+        except Exception as exc:
+            if invite_link:
+                try:
+                    await entry.client.join_chat(invite_link)
+                    return
+                except Exception as join_exc:
+                    raise classify_telegram_error(join_exc) from join_exc
+            raise classify_telegram_error(exc) from exc
+
+    async def play(self, req: dict[str, Any]) -> dict[str, Any]:
+        chat_id = int(req["chatId"])
+        assistant_id = str(req.get("assistantId") or "")
+        session_string = str(req.get("sessionString") or "")
+        source = str(req.get("filePath") or req.get("streamUrl") or "").strip()
+        if not source:
+            raise BridgeError("INVALID_SOURCE", "filePath or streamUrl is required", status_code=400)
+
+        entry = self._resolve_entry(assistant_id, session_string=session_string)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            await self._ensure_group_joined(entry, chat_id, str(req.get("inviteLink") or ""))
+
+            pos = float(req.get("positionSec") or 0.0)
+            media = _build_media_stream(source, position_sec=pos)
+            await _call_maybe_async(entry.calls.play, chat_id, media)
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+        self.active_calls[chat_id] = ActiveCallState(
+            chat_id=chat_id,
+            assistant_id=entry.id,
+            track_id=str(req.get("trackId") or ""),
+            title=str(req.get("title") or ""),
+            source=source,
+            duration=int(req.get("duration") or 0),
+            paused=False,
+        )
+
+        try:
+            count = await self._count_human_participants(entry, chat_id)
+            await self.webhook.emit_participants(chat_id, entry.id, count)
+        except Exception:
+            pass
+
+        return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
+
+    async def pause(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        entry = self._resolve_entry(assistant_id)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            fn = getattr(entry.calls, "pause_stream", None) or getattr(entry.calls, "pause")
+            await _call_maybe_async(fn, chat_id)
+            if state := self.active_calls.get(chat_id):
+                state.paused = True
+            return {"ok": True}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def resume(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        entry = self._resolve_entry(assistant_id)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume")
+            await _call_maybe_async(fn, chat_id)
+            if state := self.active_calls.get(chat_id):
+                state.paused = False
+            return {"ok": True}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def seek(self, assistant_id: str, chat_id: int, position_sec: float) -> dict[str, Any]:
+        state = self.active_calls.get(chat_id)
+        if state is None:
+            raise BridgeError("NO_ACTIVE_STREAM", "no active stream to seek", status_code=404)
+        entry = self._resolve_entry(assistant_id or state.assistant_id)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            media = _build_media_stream(state.source, position_sec=max(0.0, position_sec))
+            await _call_maybe_async(entry.calls.play, chat_id, media)
+            state.paused = False
+            return {"ok": True}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def stop(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        state = self.active_calls.pop(chat_id, None)
+        aid = assistant_id or (state.assistant_id if state else "")
+        if not aid:
+            return {"ok": True}
+        entry = self._resolve_entry(aid)
+        if entry.calls is not None and entry.started:
+            try:
+                await _call_maybe_async(entry.calls.leave_call, chat_id)
+            except Exception as exc:
+                if "NOT_IN_CALL" not in str(exc).upper():
+                    raise classify_telegram_error(exc) from exc
+        return {"ok": True}
+
+    async def leave(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
+        return await self.stop(assistant_id, chat_id)
+
+    async def recheck(self, assistant_id: str, chat_id: int, session_string: str = "") -> dict[str, Any]:
+        entry = self._resolve_entry(assistant_id, session_string=session_string)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            if entry.client is not None:
+                await entry.client.get_chat(chat_id)
+                if hasattr(entry.client, "get_chat_member"):
+                    member = await entry.client.get_chat_member(chat_id, "me")
+                    status_str = str(getattr(member, "status", "")).upper()
+                    if "BANNED" in status_str or "KICKED" in status_str:
+                        raise BridgeError("USER_BANNED_IN_CHAT", "assistant is banned in this chat", status_code=403, group_restricted=True)
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
+
+    async def participant_count(self, assistant_id: str, chat_id: int) -> dict[str, int]:
+        entry = self._resolve_entry(assistant_id)
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            count = await self._count_human_participants(entry, chat_id)
+            return {"count": count}
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc

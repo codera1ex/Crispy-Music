@@ -1,0 +1,143 @@
+"""FastAPI entrypoint for the Crispy Music PyTgCalls VC Bridge sidecar."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from bridge_worker import BridgeError, BridgeWorker, WebhookEmitter
+from session_pool import SessionPool
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
+
+
+class PlayPayload(BaseModel):
+    chatId: int
+    assistantId: str = ""
+    sessionString: str = ""
+    trackId: str = ""
+    title: str = ""
+    filePath: str = ""
+    streamUrl: str = ""
+    duration: int = 0
+    positionSec: float = 0.0
+    inviteLink: str = ""
+
+
+class ChatActionPayload(BaseModel):
+    assistantId: str = ""
+    chatId: int
+
+
+class SeekPayload(BaseModel):
+    assistantId: str = ""
+    chatId: int
+    positionSec: float = Field(ge=0.0)
+
+
+class RecheckPayload(BaseModel):
+    assistantId: str = ""
+    sessionString: str = ""
+    chatId: int
+
+
+def create_app(
+    pool: SessionPool | None = None,
+    webhook: WebhookEmitter | None = None,
+    bridge_token: str | None = None,
+    start_sessions_on_boot: bool = True,
+) -> FastAPI:
+    token_value = (os.getenv("VC_BRIDGE_TOKEN", "") if bridge_token is None else bridge_token).strip()
+    resolved_pool = pool or SessionPool.from_env()
+    resolved_webhook = webhook or WebhookEmitter(
+        callback_url=os.getenv("BOT_CALLBACK_URL", ""),
+        token=token_value,
+    )
+    worker = BridgeWorker(pool=resolved_pool, webhook=resolved_webhook)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if start_sessions_on_boot:
+            await resolved_pool.start_all(on_calls_created=worker.attach_handlers)
+        try:
+            yield
+        finally:
+            await resolved_pool.stop_all()
+            await resolved_webhook.close()
+
+    app = FastAPI(title="Crispy Music VC Bridge", version="1.0.0", lifespan=lifespan)
+    app.state.pool = resolved_pool
+    app.state.webhook = resolved_webhook
+    app.state.worker = worker
+
+    @app.exception_handler(BridgeError)
+    async def _bridge_error_handler(_request: Request, exc: BridgeError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+    def require_auth(authorization: str | None = Header(default=None)) -> None:
+        if not token_value:
+            return
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="missing or invalid bearer token")
+        supplied = authorization[len("Bearer "):].strip()
+        if not hmac.compare_digest(supplied, token_value):
+            raise HTTPException(status_code=401, detail="invalid bearer token")
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "assistants": len(resolved_pool.all()),
+            "started": sum(1 for a in resolved_pool.all() if a.started),
+        }
+
+    @app.post("/vc/play", dependencies=[Depends(require_auth)])
+    @app.post("/play", dependencies=[Depends(require_auth)])
+    async def play(payload: PlayPayload) -> dict[str, Any]:
+        return await worker.play(payload.model_dump())
+
+    @app.post("/vc/pause", dependencies=[Depends(require_auth)])
+    @app.post("/pause", dependencies=[Depends(require_auth)])
+    async def pause(payload: ChatActionPayload) -> dict[str, Any]:
+        return await worker.pause(payload.assistantId, payload.chatId)
+
+    @app.post("/vc/resume", dependencies=[Depends(require_auth)])
+    @app.post("/resume", dependencies=[Depends(require_auth)])
+    async def resume(payload: ChatActionPayload) -> dict[str, Any]:
+        return await worker.resume(payload.assistantId, payload.chatId)
+
+    @app.post("/vc/seek", dependencies=[Depends(require_auth)])
+    @app.post("/seek", dependencies=[Depends(require_auth)])
+    async def seek(payload: SeekPayload) -> dict[str, Any]:
+        return await worker.seek(payload.assistantId, payload.chatId, payload.positionSec)
+
+    @app.post("/vc/stop", dependencies=[Depends(require_auth)])
+    @app.post("/stop", dependencies=[Depends(require_auth)])
+    async def stop(payload: ChatActionPayload) -> dict[str, Any]:
+        return await worker.stop(payload.assistantId, payload.chatId)
+
+    @app.post("/vc/leave", dependencies=[Depends(require_auth)])
+    @app.post("/leave", dependencies=[Depends(require_auth)])
+    async def leave(payload: ChatActionPayload) -> dict[str, Any]:
+        return await worker.leave(payload.assistantId, payload.chatId)
+
+    @app.post("/vc/check", dependencies=[Depends(require_auth)])
+    @app.post("/recheck", dependencies=[Depends(require_auth)])
+    async def recheck(payload: RecheckPayload) -> dict[str, Any]:
+        return await worker.recheck(payload.assistantId, payload.chatId, session_string=payload.sessionString)
+
+    @app.post("/vc/participants", dependencies=[Depends(require_auth)])
+    async def participants(payload: ChatActionPayload) -> dict[str, int]:
+        return await worker.participant_count(payload.assistantId, payload.chatId)
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,286 @@
+"""Unit tests for the vc-bridge FastAPI endpoints, auth, session pool, errors, and webhooks."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bridge_worker import BridgeError, WebhookEmitter, classify_telegram_error
+from main import create_app
+from session_pool import AssistantEntry, SessionPool, normalize_assistant_id, parse_sessions_from_env
+
+
+class FakeClient:
+    def __init__(self, self_id: int = 9001, chat_err: Exception | None = None, member_status: str = "MEMBER") -> None:
+        self.self_id = self_id
+        self.chat_err = chat_err
+        self.member_status = member_status
+        self.started = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.started = False
+
+    async def get_me(self):
+        return SimpleNamespace(id=self.self_id, username="assistant_bot")
+
+    async def get_chat(self, chat_id: int):
+        if self.chat_err is not None:
+            raise self.chat_err
+        return SimpleNamespace(id=chat_id, title="Test Group")
+
+    async def get_chat_member(self, chat_id: int, user_id: str | int):
+        return SimpleNamespace(status=self.member_status)
+
+    async def join_chat(self, link: str):
+        return SimpleNamespace(id=-100123456)
+
+
+class FakeCalls:
+    def __init__(self, participants: list[int] | None = None, play_err: Exception | None = None) -> None:
+        self.participants = participants if participants is not None else [9001, 101, 102]
+        self.play_err = play_err
+        self.played: list[tuple[int, object]] = []
+        self.paused: list[int] = []
+        self.resumed: list[int] = []
+        self.left: list[int] = []
+        self.update_handler = None
+        self.started = False
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.started = False
+
+    def on_update(self):
+        def _decorator(fn):
+            self.update_handler = fn
+            return fn
+
+        return _decorator
+
+    async def play(self, chat_id: int, media: object) -> None:
+        if self.play_err is not None:
+            raise self.play_err
+        self.played.append((chat_id, media))
+
+    async def pause_stream(self, chat_id: int) -> None:
+        self.paused.append(chat_id)
+
+    async def resume_stream(self, chat_id: int) -> None:
+        self.resumed.append(chat_id)
+
+    async def leave_call(self, chat_id: int) -> None:
+        self.left.append(chat_id)
+
+    async def get_participants(self, chat_id: int):
+        return [SimpleNamespace(user_id=uid) for uid in self.participants]
+
+
+def _make_test_app(
+    *,
+    token: str = "secret-token",
+    client_err: Exception | None = None,
+    play_err: Exception | None = None,
+    participants: list[int] | None = None,
+    webhook_sink: list[dict] | None = None,
+):
+    fake_client = FakeClient(self_id=9001, chat_err=client_err)
+    fake_calls = FakeCalls(participants=participants, play_err=play_err)
+
+    def factory(_api_id: int, _api_hash: str, _entry: AssistantEntry):
+        return fake_client, fake_calls
+
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=factory,
+    )
+
+    sink = webhook_sink if webhook_sink is not None else []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        sink.append({
+            "url": str(request.url),
+            "auth": request.headers.get("Authorization"),
+            "body": json.loads(request.content.decode("utf-8")),
+        })
+        return httpx.Response(200, json={"ok": True})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    webhook = WebhookEmitter("http://crispy-music:6060/api/vc/events", token=token, http_client=http_client)
+    app = create_app(pool=pool, webhook=webhook, bridge_token=token, start_sessions_on_boot=False)
+    return app, fake_client, fake_calls, sink
+
+
+def test_auth_token_enforcement() -> None:
+    app, _, _, _ = _make_test_app(token="bridge-secret")
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        assert client.post("/vc/pause", json={"assistantId": "assistant-1", "chatId": -1001}).status_code == 401
+        assert (
+            client.post(
+                "/vc/pause",
+                headers={"Authorization": "Bearer wrong"},
+                json={"assistantId": "assistant-1", "chatId": -1001},
+            ).status_code
+            == 401
+        )
+        ok = client.post(
+            "/vc/pause",
+            headers={"Authorization": "Bearer bridge-secret"},
+            json={"assistantId": "assistant-1", "chatId": -1001},
+        )
+        assert ok.status_code == 200
+
+
+def test_session_id_mapping_and_aliases() -> None:
+    env = {
+        "STRING_SESSION": "s1",
+        "STRING_SESSION2": "assistant_2|555|@helper|s2",
+        "ASSISTANT_SESSIONS": "s3, custom-4|777|s4",
+    }
+    parsed = parse_sessions_from_env(env)
+    assert [e.id for e in parsed] == ["assistant-1", "assistant-2", "assistant-3", "custom-4"]
+    assert parsed[1].user_id == 555
+    assert parsed[1].username == "helper"
+    assert normalize_assistant_id("assistant_1") == "assistant-1"
+
+    pool = SessionPool.from_env(env)
+    assert pool.get("assistant_1") is not None
+    assert pool.get("assistant-1") is pool.get("assistant_1")
+
+
+def test_error_classification_and_http_serialization() -> None:
+    class FloodWait(Exception):
+        def __init__(self, value: int) -> None:
+            self.value = value
+            super().__init__(f"FLOOD_WAIT_{value}")
+
+    class UserBannedInChat(Exception):
+        pass
+
+    flood_err = classify_telegram_error(FloodWait(25))
+    assert flood_err.code == "FLOOD_WAIT"
+    assert flood_err.status_code == 429
+    assert flood_err.retry_after == 25
+    assert flood_err.group_restricted is False
+
+    banned_err = classify_telegram_error(UserBannedInChat("403 USER_BANNED_IN_CHAT"))
+    assert banned_err.code == "USER_BANNED_IN_CHAT"
+    assert banned_err.status_code == 403
+    assert banned_err.group_restricted is True
+
+    timeout_err = classify_telegram_error(TimeoutError("timed out"))
+    assert timeout_err.code == "TIMEOUT"
+    assert timeout_err.status_code == 504
+    assert timeout_err.group_restricted is False
+
+    app, _, _, _ = _make_test_app(
+        token="tok",
+        play_err=BridgeError("GROUPCALL_FORBIDDEN", "cannot join group call", status_code=403, group_restricted=True),
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100777,
+                "assistantId": "assistant-1",
+                "trackId": "t1",
+                "title": "Song",
+                "filePath": "/app/downloads/song.mp3",
+                "duration": 120,
+            },
+        )
+        assert resp.status_code == 403
+        body = resp.json()
+        assert body["code"] == "GROUPCALL_FORBIDDEN"
+        assert body["error"] == "cannot join group call"
+        assert body["groupRestricted"] is True
+
+
+@pytest.mark.asyncio
+async def test_play_seek_leave_and_webhook_events() -> None:
+    sink: list[dict] = []
+    # Participants include assistant self (9001) + 2 human listeners (101, 102)
+    app, _, fake_calls, _ = _make_test_app(token="tok", participants=[9001, 101, 102], webhook_sink=sink)
+
+    with TestClient(app) as client:
+        play_resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -100999,
+                "assistantId": "assistant-1",
+                "trackId": "trk-1",
+                "title": "Midnight City",
+                "filePath": "/app/downloads/midnight.mp3",
+                "duration": 240,
+            },
+        )
+        assert play_resp.status_code == 200
+        assert len(fake_calls.played) == 1
+
+        # Participants endpoint excludes assistant self ID (9001) -> 2 humans
+        p_resp = client.post(
+            "/vc/participants",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100999},
+        )
+        assert p_resp.status_code == 200
+        assert p_resp.json()["count"] == 2
+
+        # Seek replays from new offset
+        s_resp = client.post(
+            "/vc/seek",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100999, "positionSec": 45},
+        )
+        assert s_resp.status_code == 200
+        assert len(fake_calls.played) == 2
+
+        # Verify initial participants webhook was emitted with Bearer token & count=2
+        assert len(sink) >= 1
+        assert sink[0]["auth"] == "Bearer tok"
+        assert sink[0]["body"] == {
+            "type": "participants",
+            "chatId": -100999,
+            "assistantId": "assistant-1",
+            "participantCount": 2,
+        }
+
+        # Simulate StreamEnded update from PyTgCalls -> emits track_end webhook
+        class StreamEnded:
+            def __init__(self, chat_id: int) -> None:
+                self.chat_id = chat_id
+
+        assert fake_calls.update_handler is not None
+        await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
+        assert any(e["body"]["type"] == "track_end" and e["body"]["trackId"] == "trk-1" for e in sink)
+
+        # Simulate error webhook emission
+        await app.state.webhook.emit_error(-100999, "assistant-1", "STREAM_ERROR", "ffmpeg exited", track_id="trk-1")
+        assert any(e["body"]["type"] == "error" and e["body"]["code"] == "STREAM_ERROR" for e in sink)
+
+        # Leave call cleanly
+        l_resp = client.post(
+            "/vc/leave",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100999},
+        )
+        assert l_resp.status_code == 200
+        assert fake_calls.left == [-100999]
