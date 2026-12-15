@@ -708,6 +708,7 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 	activeRoom.activeEngine = session.EngineVCAssistant
 	activeRoom.leaseHandle = h
 	activeRoom.assistantID = "vc-1"
+	activeRoom.currentTrackID = "trk-muted"
 	activeRoom.vcMuted = true
 	activeRoom.vcStreamActive = true
 	activeRoom.Status = "playing"
