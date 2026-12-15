@@ -11,6 +11,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/bot"
 	"github.com/codera1ex/crispy-music/internal/cleanup"
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/disk"
@@ -37,6 +38,17 @@ func main() {
 	}
 	diskContext, stopDisk := context.WithCancel(context.Background())
 	defer stopDisk()
+	disk.RegisterActiveFilesProvider(func() []string {
+		var paths []string
+		for _, cid := range room.ChatCache.GetActiveChats() {
+			for _, tr := range room.ChatCache.GetQueue(cid) {
+				if tr != nil && tr.FilePath != "" {
+					paths = append(paths, tr.FilePath)
+				}
+			}
+		}
+		return paths
+	})
 	disk.Start(diskContext, downloadsDir)
 
 	if err := store.InitDatabase(); err != nil {

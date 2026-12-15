@@ -9,6 +9,7 @@ package stream
 import (
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
+	"strings"
 )
 
 // service defines a standard interface for interacting with various music services.
@@ -30,6 +31,7 @@ type service interface {
 
 // DlWrapper provides a unified interface for music service interactions.
 type DlWrapper struct {
+	query   string
 	service service
 }
 
@@ -48,6 +50,7 @@ func NewDlWrapper(query string) *DlWrapper {
 	}
 
 	return &DlWrapper{
+		query:   strings.TrimSpace(query),
 		service: chosen,
 	}
 }
@@ -57,19 +60,46 @@ func (d *DlWrapper) IsValid() bool {
 	return d.service != nil && d.service.isValid()
 }
 
-// GetInfo retrieves metadata by delegating the call to the wrapped service.
+// GetInfo retrieves metadata by delegating the call to the wrapped service with short-term TTL + singleflight caching.
 func (d *DlWrapper) GetInfo() (*utils.PlatformTracks, error) {
-	return d.service.getInfo()
+	if d.query == "" {
+		return d.service.getInfo()
+	}
+	val, err := lookupCache.do("info:"+d.query, func() (any, error) {
+		return d.service.getInfo()
+	})
+	if err != nil || val == nil {
+		return nil, err
+	}
+	return val.(*utils.PlatformTracks), nil
 }
 
-// Search performs a search by delegating the call to the wrapped service.
+// Search performs a search by delegating the call to the wrapped service with short-term TTL + singleflight caching.
 func (d *DlWrapper) Search() (*utils.PlatformTracks, error) {
-	return d.service.search()
+	if d.query == "" {
+		return d.service.search()
+	}
+	val, err := lookupCache.do("search:"+strings.ToLower(d.query), func() (any, error) {
+		return d.service.search()
+	})
+	if err != nil || val == nil {
+		return nil, err
+	}
+	return val.(*utils.PlatformTracks), nil
 }
 
-// GetTrack retrieves detailed track information by delegating the call to the wrapped service.
+// GetTrack retrieves detailed track information by delegating the call to the wrapped service with short-term TTL + singleflight caching.
 func (d *DlWrapper) GetTrack() (*utils.TrackInfo, error) {
-	return d.service.getTrack()
+	if d.query == "" {
+		return d.service.getTrack()
+	}
+	val, err := lookupCache.do("track:"+d.query, func() (any, error) {
+		return d.service.getTrack()
+	})
+	if err != nil || val == nil {
+		return nil, err
+	}
+	return val.(*utils.TrackInfo), nil
 }
 
 // DownloadTrack downloads a track by delegating the call to the wrapped service.
