@@ -409,3 +409,12 @@ func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
 		t.Fatalf("expected 1 empty VC status notice posted, got %d", len(notices))
 	}
 }
+
+func TestResolveGroupInviteOrUsernameNilSafe(t *testing.T) {
+	if got := resolveGroupInviteOrUsername(nil, -1001234567890); got != "" {
+		t.Fatalf("expected empty string for nil bot, got %q", got)
+	}
+	if got := resolveGroupInviteOrUsername(nil, 12345); got != "" {
+		t.Fatalf("expected empty string for private chat, got %q", got)
+	}
+}

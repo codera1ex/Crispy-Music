@@ -174,25 +174,32 @@ func JoinVoiceChatURL(chatID int64) string {
 }
 
 func resolveGroupInviteOrUsername(bot *td.Client, chatID int64) string {
-	if bot == nil || chatID >= -1000000000000 {
+	if bot == nil || chatID >= 0 {
 		return ""
 	}
-	rawID := -chatID - 1000000000000
-	if rawID <= 0 {
-		return ""
+	if chatID < -1000000000000 {
+		rawID := -chatID - 1000000000000
+		if rawID > 0 {
+			if sg, err := bot.GetSupergroup(rawID); err == nil && sg != nil && sg.Usernames != nil {
+				username := strings.TrimSpace(sg.Usernames.EditableUsername)
+				if username == "" && len(sg.Usernames.ActiveUsernames) > 0 {
+					username = strings.TrimSpace(sg.Usernames.ActiveUsernames[0])
+				}
+				if username != "" {
+					return "https://t.me/" + username
+				}
+			}
+			if fullInfo, err := bot.GetSupergroupFullInfo(rawID); err == nil && fullInfo != nil && fullInfo.InviteLink != nil {
+				if link := strings.TrimSpace(fullInfo.InviteLink.InviteLink); link != "" {
+					return link
+				}
+			}
+		}
 	}
-	sg, err := bot.GetSupergroup(rawID)
-	if err != nil || sg == nil || sg.Usernames == nil {
-		return ""
+	if link, err := bot.CreateChatInviteLink(chatID, nil); err == nil && link != nil {
+		return strings.TrimSpace(link.InviteLink)
 	}
-	username := strings.TrimSpace(sg.Usernames.EditableUsername)
-	if username == "" && len(sg.Usernames.ActiveUsernames) > 0 {
-		username = strings.TrimSpace(sg.Usernames.ActiveUsernames[0])
-	}
-	if username == "" {
-		return ""
-	}
-	return "https://t.me/" + username
+	return ""
 }
 
 func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
