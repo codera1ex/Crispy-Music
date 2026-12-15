@@ -1039,7 +1039,8 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 	activeRoom.mu.Unlock()
 
 	pool := assistant.DefaultPool()
-	if assistantUsername == "" || assistantUserID == 0 {
+	var assistantDisplayName string
+	fillFromPool := func() {
 		if assistantID != "" {
 			if acc, ok := pool.AccountByID(assistantID); ok && acc != nil {
 				if assistantUserID == 0 {
@@ -1047,6 +1048,9 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 				}
 				if assistantUsername == "" {
 					assistantUsername = acc.Username
+				}
+				if assistantDisplayName == "" && acc.Name != "" && acc.Name != acc.ID {
+					assistantDisplayName = acc.Name
 				}
 			}
 		} else if accs := pool.Accounts(); len(accs) > 0 && accs[0] != nil {
@@ -1056,8 +1060,18 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 			if assistantUsername == "" {
 				assistantUsername = accs[0].Username
 			}
+			if assistantDisplayName == "" && accs[0].Name != "" && accs[0].Name != accs[0].ID {
+				assistantDisplayName = accs[0].Name
+			}
 			assistantID = accs[0].ID
 		}
+	}
+	fillFromPool()
+	if assistantUsername == "" || assistantUserID == 0 {
+		syncCtx, cancelSync := context.WithTimeout(context.Background(), 3*time.Second)
+		pool.SyncProfilesFromBridge(syncCtx)
+		cancelSync()
+		fillFromPool()
 	}
 
 	if HubInstance.CountActiveMusicListeners(chatID) > 0 {
@@ -1067,10 +1081,18 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 	}
 
 	mention := "the Voice Chat assistant"
-	if u := strings.TrimPrefix(strings.TrimSpace(assistantUsername), "@"); u != "" {
+	u := strings.TrimPrefix(strings.TrimSpace(assistantUsername), "@")
+	switch {
+	case u != "" && assistantUserID > 0:
+		mention = fmt.Sprintf("@%s (ID: <code>%d</code>)", html.EscapeString(u), assistantUserID)
+	case u != "":
 		mention = "@" + html.EscapeString(u)
-	} else if assistantUserID > 0 {
-		mention = fmt.Sprintf("<code>%d</code>", assistantUserID)
+	case assistantUserID > 0:
+		label := strings.TrimSpace(assistantDisplayName)
+		if label == "" {
+			label = "Voice Chat Assistant"
+		}
+		mention = fmt.Sprintf(`<a href="tg://user?id=%d">%s</a> (ID: <code>%d</code>)`, assistantUserID, html.EscapeString(label), assistantUserID)
 	}
 
 	if assistantUserID > 0 && retryCount <= assistantBanMaxRetries && botCanRestrictHook(bot, chatID) {

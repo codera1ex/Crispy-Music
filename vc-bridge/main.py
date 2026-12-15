@@ -129,10 +129,21 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        entries = resolved_pool.all()
         return {
             "ok": True,
-            "assistants": len(resolved_pool.all()),
-            "started": sum(1 for a in resolved_pool.all() if a.started),
+            "assistants": len(entries),
+            "started": sum(1 for a in entries if a.started),
+            "sessions": [
+                {
+                    "id": a.id,
+                    "userId": a.user_id,
+                    "username": a.username,
+                    "name": a.name,
+                    "started": a.started,
+                }
+                for a in entries
+            ],
         }
 
     @app.post("/vc/play", dependencies=[Depends(require_auth)])

@@ -18,6 +18,7 @@ class AssistantEntry:
     session_string: str
     user_id: int = 0
     username: str = ""
+    name: str = ""
     client: Any = None
     calls: Any = None
     started: bool = False
@@ -198,11 +199,17 @@ class SessionPool:
 
             if not entry.started:
                 await entry.client.start()
-                if entry.user_id == 0:
+                if entry.user_id == 0 or not entry.username or not entry.name:
                     try:
                         me = await entry.client.get_me()
-                        entry.user_id = int(getattr(me, "id", 0) or 0)
-                        entry.username = str(getattr(me, "username", "") or "")
+                        if entry.user_id == 0:
+                            entry.user_id = int(getattr(me, "id", 0) or 0)
+                        if not entry.username:
+                            entry.username = str(getattr(me, "username", "") or "")
+                        if not entry.name:
+                            first = str(getattr(me, "first_name", "") or "").strip()
+                            last = str(getattr(me, "last_name", "") or "").strip()
+                            entry.name = " ".join(p for p in (first, last) if p)
                     except Exception as exc:  # pragma: no cover - defensive
                         logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
                 await entry.calls.start()

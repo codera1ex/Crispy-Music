@@ -164,3 +164,41 @@ func (d *BridgeDriver) ParticipantCount(ctx context.Context, assistantID string,
 	err := d.postJSON(ctx, "/vc/participants", map[string]any{"assistantId": assistantID, "chatId": chatID}, &resp)
 	return resp.Count, err
 }
+
+// BridgeSessionInfo describes an assistant session's live Telegram profile reported by vc-bridge.
+type BridgeSessionInfo struct {
+	ID       string `json:"id"`
+	UserID   int64  `json:"userId"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	Started  bool   `json:"started"`
+}
+
+// FetchSessionProfiles queries vc-bridge /health to resolve assistant UserIDs, usernames, and display names.
+func (d *BridgeDriver) FetchSessionProfiles(ctx context.Context) ([]BridgeSessionInfo, error) {
+	if !d.Configured() {
+		return nil, ErrBridgeNotConfigured
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+"/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	if d.token != "" {
+		req.Header.Set("Authorization", "Bearer "+d.token)
+	}
+	resp, err := d.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("bridge health returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Sessions []BridgeSessionInfo `json:"sessions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	return payload.Sessions, nil
+}

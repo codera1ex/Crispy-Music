@@ -556,3 +556,43 @@ func (p *Pool) RecheckGroup(ctx context.Context, chatID int64) RecheckReport {
 	}
 	return report
 }
+
+// SyncAccountProfile updates missing runtime profile fields (UserID, Username, Name) on an assistant account.
+func (p *Pool) SyncAccountProfile(id string, userID int64, username, name string) {
+	if p == nil || id == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	acc, ok := p.byID[id]
+	if !ok || acc == nil {
+		return
+	}
+	if acc.UserID == 0 && userID > 0 {
+		acc.UserID = userID
+	}
+	if acc.Username == "" && username != "" {
+		acc.Username = username
+	}
+	if (acc.Name == "" || acc.Name == acc.ID) && name != "" {
+		acc.Name = name
+	}
+}
+
+// SyncProfilesFromBridge fetches assistant Telegram profiles from BridgeDriver and populates missing UserID/Username/Name.
+func (p *Pool) SyncProfilesFromBridge(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	bd, ok := p.Driver().(*BridgeDriver)
+	if !ok || bd == nil {
+		return
+	}
+	sessions, err := bd.FetchSessionProfiles(ctx)
+	if err != nil {
+		return
+	}
+	for _, s := range sessions {
+		p.SyncAccountProfile(s.ID, s.UserID, s.Username, s.Name)
+	}
+}
