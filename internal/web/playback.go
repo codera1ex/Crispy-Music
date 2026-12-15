@@ -99,6 +99,9 @@ var (
 	trackDownloader = func(track *utils.PlayerCache, bot *td.Client) (string, error) {
 		return stream.DlCachedTrack(track, bot, nil)
 	}
+	vcTrackDownloader = func(track *utils.PlayerCache, bot *td.Client) (string, error) {
+		return stream.DlCachedTrackForVC(track, bot, nil)
+	}
 )
 
 func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
@@ -531,7 +534,11 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	HubInstance.BroadcastRoomState(bot, chatID)
 
 	if song.FilePath == "" {
-		dlPath, err := trackDownloader(song, bot)
+		dlFn := trackDownloader
+		if currentEngine == session.EngineVCAssistant {
+			dlFn = vcTrackDownloader
+		}
+		dlPath, err := dlFn(song, bot)
 		song.FilePath = dlPath
 		if err != nil || song.FilePath == "" {
 			if reply != nil && reply.Id != 0 {

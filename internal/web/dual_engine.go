@@ -584,8 +584,19 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	value := *song
 	songCopy := &value
 
+	pool := assistant.DefaultPool()
+	useVC := pool.HasAssistants() && pool.Driver() != nil
+
 	if songCopy.FilePath == "" {
-		dlPath, err := stream.DlCachedTrack(songCopy, bot, nil)
+		var (
+			dlPath string
+			err    error
+		)
+		if useVC {
+			dlPath, err = stream.DlCachedTrackForVC(songCopy, bot, nil)
+		} else {
+			dlPath, err = stream.DlCachedTrack(songCopy, bot, nil)
+		}
 		songCopy.FilePath = dlPath
 		if err != nil || songCopy.FilePath == "" {
 			return nil, fmt.Errorf("track download failed: %w", err)
@@ -602,8 +613,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		return nil, errors.New("track was removed from queue before start")
 	}
 
-	pool := assistant.DefaultPool()
-	if !pool.HasAssistants() || pool.Driver() == nil {
+	if !useVC {
 		if config.VCAllowWebAppFallback {
 			if needCommit && handle != nil {
 				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -187,9 +187,15 @@ class WebhookEmitter:
 
 
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
-    fast_ffmpeg = "-fflags +nobuffer -flags low_delay -analyzeduration 1000000 -probesize 32768"
+    is_remote = source.startswith("http://") or source.startswith("https://")
+    if is_remote:
+        # Smooth network buffering + single-threaded decode so jitter does not cause audio glitches.
+        ffmpeg_params = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 -analyzeduration 2000000 -probesize 131072 -threads 1"
+    else:
+        # Local files read directly from disk; avoid +nobuffer/low_delay which can cause packet starvation.
+        ffmpeg_params = "-threads 1"
     if position_sec > 0:
-        fast_ffmpeg = f"-ss {int(position_sec)} {fast_ffmpeg}"
+        ffmpeg_params = f"-ss {int(position_sec)} {ffmpeg_params}"
     try:
         from pytgcalls.types import AudioQuality, MediaStream  # type: ignore
 
@@ -197,10 +203,10 @@ def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
             source,
             audio_parameters=AudioQuality.HIGH,
             video_flags=MediaStream.Flags.IGNORE,
-            ffmpeg_parameters=fast_ffmpeg,
+            ffmpeg_parameters=ffmpeg_params,
         )
     except ImportError:
-        return {"source": source, "positionSec": position_sec, "ffmpeg_parameters": fast_ffmpeg}
+        return {"source": source, "positionSec": position_sec, "ffmpeg_parameters": ffmpeg_params}
 
 
 async def _call_maybe_async(fn: Any, *args: Any, **kwargs: Any) -> Any:

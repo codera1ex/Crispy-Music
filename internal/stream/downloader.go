@@ -23,6 +23,17 @@ import (
 )
 
 func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Message) (path string, err error) {
+	return dlCachedTrack(cached, bot, message, false)
+}
+
+// DlCachedTrackForVC resolves/downloads a track for Voice Chat playback, skipping the
+// browser-only AAC transcode when the source file is already valid on disk so vc-bridge
+// decodes it in a single pass without redundant 100%-CPU ffmpeg transcoding.
+func DlCachedTrackForVC(cached *utils.PlayerCache, bot *td.Client, message *td.Message) (path string, err error) {
+	return dlCachedTrack(cached, bot, message, true)
+}
+
+func dlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Message, forVC bool) (path string, err error) {
 	if cached.Platform != utils.Telegram && !ValidPlaybackURL(cached.Platform, cached.URL) {
 		return "", fmt.Errorf("unsupported playback source")
 	}
@@ -34,10 +45,17 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		finished()
 	}()
 
+	resolveOutput := func(src string) (string, error) {
+		if forVC && validFile(src) {
+			return src, nil
+		}
+		return playbackPath(src)
+	}
+
 	if localHot := LookupLocalHotCache(cached); localHot != "" {
 		slog.Info("[CacheLookup]", "track_key", store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel), "meta_key", store.MetaTrackKey(cached.Name, cached.Channel), "matched_by", "local_disk", "channel_id", 0, "message_id", 0)
 		disk.Fresh(localHot)
-		return playbackPath(localHot)
+		return resolveOutput(localHot)
 	}
 
 	if cached.Platform != utils.Telegram && config.CacheChannelID != 0 && bot != nil {
@@ -46,7 +64,7 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		cancelLookup()
 		if hit && channelPath != "" {
 			disk.Fresh(channelPath)
-			return playbackPath(channelPath)
+			return resolveOutput(channelPath)
 		}
 	}
 
@@ -75,7 +93,7 @@ func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Messag
 		}
 	}
 
-	finalPath, convErr := playbackPath(path)
+	finalPath, convErr := resolveOutput(path)
 	if convErr == nil && freshUpstream && finalPath != "" && config.CacheChannelID != 0 && bot != nil {
 		EnqueueChannelUpload(bot, cached, finalPath)
 	}

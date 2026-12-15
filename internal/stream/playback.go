@@ -73,7 +73,7 @@ func playbackPath(source string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+			"-threads", "1", "-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
 			"-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ar", "48000", "-ac", "2",
 			"-movflags", "+faststart", "-f", "ipod", tempPath)
 		if detail, err := cmd.CombinedOutput(); err != nil {
