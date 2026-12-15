@@ -312,7 +312,7 @@ class BridgeWorker:
                 logger.info("[VCJoin] Assistant already in chat_id=%s session_id=%s (resolved without invite)", chat_id, entry.id)
                 return
             except Exception as exc:
-            last_err: Exception = exc
+                last_err: Exception = exc
                 if _is_peer_cache_miss(exc):
                     logger.info(
                         "[VCJoin] Peer cache miss for chat_id=%s session_id=%s (%s); warming dialogs cache",
