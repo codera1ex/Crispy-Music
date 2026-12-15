@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -143,9 +144,10 @@ class ActiveCallState:
     track_id: str
     title: str
     source: str
-    duration: int
+    duration: int = 0
     paused: bool = False
     muted: bool = False
+    started_at: float = field(default_factory=time.monotonic)
 
 
 class WebhookEmitter:
@@ -194,19 +196,23 @@ class WebhookEmitter:
 
 
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
-    # Resample and align audio PTS to a steady 48kHz stereo clock for glitch-free ntgcalls playback.
-    ffmpeg_params = "-af aresample=48000:async=1:first_pts=0"
+    af_filter = os.getenv("VC_FFMPEG_AF", "").strip()
+    parts: list[str] = []
     if position_sec > 0:
-        ffmpeg_params = f"-ss {int(position_sec)} {ffmpeg_params}"
+        parts.append(f"-ss {int(position_sec)}")
+    if af_filter:
+        parts.append(f"-af {af_filter}")
+    ffmpeg_params = " ".join(parts) if parts else None
     try:
         from pytgcalls.types import AudioQuality, MediaStream  # type: ignore
 
-        return MediaStream(
-            source,
-            audio_parameters=AudioQuality.HIGH,
-            video_flags=MediaStream.Flags.IGNORE,
-            ffmpeg_parameters=ffmpeg_params,
-        )
+        kwargs: dict[str, Any] = {
+            "audio_parameters": AudioQuality.HIGH,
+            "video_flags": MediaStream.Flags.IGNORE,
+        }
+        if ffmpeg_params:
+            kwargs["ffmpeg_parameters"] = ffmpeg_params
+        return MediaStream(source, **kwargs)
     except ImportError:
         return {"source": source, "positionSec": position_sec, "ffmpeg_parameters": ffmpeg_params}
 
@@ -244,10 +250,23 @@ class BridgeWorker:
         if chat_id == 0:
             return
         cls_name = type(update).__name__
+        logger.info("[VCUpdate] chat_id=%s session_id=%s update=%s", chat_id, entry.id, cls_name)
         if "StreamEnded" in cls_name or "StreamAudioEnded" in cls_name:
             state = self.active_calls.get(chat_id)
             if state is None or not state.track_id:
-                logger.debug("Ignoring StreamEnded without active track chat_id=%s session_id=%s", chat_id, entry.id)
+                logger.info("[VCUpdate] Ignoring %s without active track chat_id=%s session_id=%s", cls_name, chat_id, entry.id)
+                return
+            age_sec = time.monotonic() - state.started_at
+            if age_sec < 2.0:
+                logger.warning(
+                    "[VCUpdate] Ignoring premature %s (age=%.3fs) chat_id=%s session_id=%s track_id=%s source=%s",
+                    cls_name,
+                    age_sec,
+                    chat_id,
+                    entry.id,
+                    state.track_id,
+                    state.source,
+                )
                 return
             await self.webhook.emit_track_end(chat_id, entry.id, state.track_id)
             return
@@ -292,6 +311,28 @@ class BridgeWorker:
             await entry.client.resolve_peer(chat_id)
         await entry.client.get_chat(chat_id)
 
+    async def _resolve_after_join(self, entry: AssistantEntry, chat_id: int) -> None:
+        if entry.client is None:
+            return
+        last_exc: Exception | None = None
+        for delay in (0.2, 0.4, 0.8):
+            try:
+                if hasattr(entry.client, "resolve_peer"):
+                    await entry.client.resolve_peer(chat_id)
+                else:
+                    await entry.client.get_chat(chat_id)
+                return
+            except Exception as exc:
+                upper = f"{type(exc).__name__} {exc}".upper()
+                if "INVITE_HASH_EXPIRED" in upper or "INVITE_HASH_INVALID" in upper:
+                    raise
+                if "CHANNEL_INVALID" not in upper and "PEER_ID_INVALID" not in upper:
+                    raise
+                last_exc = exc
+                await asyncio.sleep(delay)
+        if last_exc is not None:
+            raise last_exc
+
     async def _ensure_group_joined(
         self,
         entry: AssistantEntry,
@@ -332,11 +373,14 @@ class BridgeWorker:
             last_err = BridgeError("USER_NOT_PARTICIPANT", f"assistant not participant in {chat_id}", status_code=400)
 
         if invite_link:
+            joined_chat: Any = None
+            already_participant = False
             try:
-                await entry.client.join_chat(invite_link)
+                joined_chat = await entry.client.join_chat(invite_link)
                 logger.info("[VCJoin] Assistant joined chat_id=%s session_id=%s via invite link", chat_id, entry.id)
             except Exception as join_exc:
                 if "USER_ALREADY_PARTICIPANT" in str(join_exc).upper():
+                    already_participant = True
                     logger.info("[VCJoin] Assistant already participant in chat_id=%s session_id=%s", chat_id, entry.id)
                 else:
                     classified = classify_telegram_error(join_exc)
@@ -348,8 +392,19 @@ class BridgeWorker:
                         classified.message,
                     )
                     raise classified from join_exc
+
+            joined_id = int(getattr(joined_chat, "id", 0) or 0) if joined_chat is not None else 0
+            if joined_id == chat_id or (joined_chat is not None and not already_participant):
+                try:
+                    if hasattr(entry.client, "resolve_peer"):
+                        await entry.client.resolve_peer(chat_id)
+                except Exception:
+                    pass
+                self._verified_chats.add(cache_key)
+                return
+
             try:
-                await self._resolve_and_get_chat(entry, chat_id)
+                await self._resolve_after_join(entry, chat_id)
                 self._verified_chats.add(cache_key)
                 return
             except Exception as post_join_exc:
@@ -391,8 +446,20 @@ class BridgeWorker:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             await self._ensure_group_joined(entry, chat_id, invite_link)
 
+            if not source.startswith(("http://", "https://")) and os.path.exists(source):
+                source = os.path.abspath(source)
             pos = float(req.get("positionSec") or 0.0)
             media = _build_media_stream(source, position_sec=pos)
+            self.active_calls[chat_id] = ActiveCallState(
+                chat_id=chat_id,
+                assistant_id=entry.id,
+                track_id=str(req.get("trackId") or ""),
+                title=str(req.get("title") or ""),
+                source=source,
+                duration=int(req.get("duration") or 0),
+                paused=False,
+                started_at=time.monotonic(),
+            )
             t_calls = time.monotonic()
             try:
                 await _call_maybe_async(entry.calls.play, chat_id, media)
@@ -437,15 +504,8 @@ class BridgeWorker:
             )
             raise classified from exc
 
-        self.active_calls[chat_id] = ActiveCallState(
-            chat_id=chat_id,
-            assistant_id=entry.id,
-            track_id=str(req.get("trackId") or ""),
-            title=str(req.get("title") or ""),
-            source=source,
-            duration=int(req.get("duration") or 0),
-            paused=False,
-        )
+        if chat_id in self.active_calls:
+            self.active_calls[chat_id].started_at = time.monotonic()
 
         total_ms = (time.monotonic() - t_start) * 1000.0
         logger.info(
@@ -551,6 +611,24 @@ class BridgeWorker:
         if res.get("alreadyStopped"):
             return {"ok": True, "alreadyLeft": True}
         return res
+
+    async def prepare(self, req: dict[str, Any]) -> dict[str, Any]:
+        chat_id = int(req["chatId"])
+        assistant_id = str(req.get("assistantId") or "")
+        session_string = str(req.get("sessionString") or "")
+        invite_link = str(req.get("inviteLink") or req.get("chat_invite_link") or req.get("invite_link") or "").strip()
+        entry = self._resolve_entry(assistant_id, session_string=session_string)
+        t0 = time.monotonic()
+        try:
+            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+            await self._ensure_group_joined(entry, chat_id, invite_link)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            logger.info("[VCPrepare] chat_id=%s session_id=%s ready_ms=%.1f", chat_id, entry.id, elapsed_ms)
+            return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
+        except BridgeError:
+            raise
+        except Exception as exc:
+            raise classify_telegram_error(exc) from exc
 
     async def recheck(self, assistant_id: str, chat_id: int, session_string: str = "") -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id, session_string=session_string)

@@ -27,14 +27,15 @@ import (
 )
 
 const (
-	defaultRequestTimeout = 30 * time.Second
-	defaultConnectTimeout = 15 * time.Second
+	defaultRequestTimeout = 6 * time.Second
+	mediaDownloadTimeout  = 30 * time.Second
+	defaultConnectTimeout = 4 * time.Second
 	maxRetries            = 2
-	initialBackoff        = 1 * time.Second
+	initialBackoff        = 250 * time.Millisecond
 )
 
 var client = &http.Client{
-	Timeout: defaultRequestTimeout,
+	Timeout: mediaDownloadTimeout,
 	Transport: &http.Transport{
 		TLSHandshakeTimeout: defaultConnectTimeout,
 		TLSClientConfig: &tls.Config{
@@ -86,7 +87,11 @@ func sendRequest(method, fullURL string, body io.Reader, headers map[string]stri
 			backoff *= 2
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+		reqTimeout := defaultRequestTimeout
+		if strings.Contains(fullURL, "googlevideo.com") || (!strings.Contains(fullURL, "/api/")) {
+			reqTimeout = mediaDownloadTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), reqTimeout)
 		req, err := http.NewRequestWithContext(ctx, method, fullURL, body)
 		if err != nil {
 			cancel()

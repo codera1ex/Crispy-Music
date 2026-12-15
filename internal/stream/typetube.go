@@ -28,7 +28,7 @@ import (
 
 const (
 	typeTubeMetaTimeout     = 10 * time.Second
-	typeTubeDownloadTimeout = 45 * time.Second
+	typeTubeDownloadTimeout = 18 * time.Second
 	typeTubeMaxBodyBytes    = 2 << 20
 )
 
