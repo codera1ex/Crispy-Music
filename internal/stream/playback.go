@@ -102,7 +102,7 @@ func browserCompatible(path string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "stream=codec_name,profile,sample_rate,channels", "-of", "json", path).Output()
+		"-show_entries", "stream=codec_name,profile,sample_rate,channels:format=duration", "-of", "json", path).Output()
 	if err != nil {
 		return false, fmt.Errorf("inspect audio: %w", err)
 	}
@@ -113,9 +113,15 @@ func browserCompatible(path string) (bool, error) {
 			SampleRate string `json:"sample_rate"`
 			Channels   int    `json:"channels"`
 		} `json:"streams"`
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil || len(result.Streams) == 0 {
 		return false, fmt.Errorf("no readable audio stream")
+	}
+	if dur, durErr := strconv.ParseFloat(strings.TrimSpace(result.Format.Duration), 64); durErr != nil || dur <= 0 {
+		return false, nil
 	}
 	stream := result.Streams[0]
 	rate, err := strconv.Atoi(stream.SampleRate)

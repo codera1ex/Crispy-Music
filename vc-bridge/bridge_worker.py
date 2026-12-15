@@ -194,13 +194,8 @@ class WebhookEmitter:
 
 
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
-    is_remote = source.startswith("http://") or source.startswith("https://")
-    if is_remote:
-        # Smooth network buffering + input queue + single-threaded decode to prevent jitter glitches.
-        ffmpeg_params = "-thread_queue_size 1024 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 -analyzeduration 2000000 -probesize 131072 -threads 1"
-    else:
-        # Local files read from disk with a 512-packet input queue and 1 decode thread.
-        ffmpeg_params = "-thread_queue_size 512 -threads 1"
+    # Resample and align audio PTS to a steady 48kHz stereo clock for glitch-free ntgcalls playback.
+    ffmpeg_params = "-af aresample=48000:async=1:first_pts=0"
     if position_sec > 0:
         ffmpeg_params = f"-ss {int(position_sec)} {ffmpeg_params}"
     try:
@@ -317,6 +312,7 @@ class BridgeWorker:
                 logger.info("[VCJoin] Assistant already in chat_id=%s session_id=%s (resolved without invite)", chat_id, entry.id)
                 return
             except Exception as exc:
+            last_err: Exception = exc
                 if _is_peer_cache_miss(exc):
                     logger.info(
                         "[VCJoin] Peer cache miss for chat_id=%s session_id=%s (%s); warming dialogs cache",
@@ -331,9 +327,9 @@ class BridgeWorker:
                         logger.info("[VCJoin] Assistant resolved chat_id=%s session_id=%s after dialog warm", chat_id, entry.id)
                         return
                     except Exception as retry_exc:
-                        exc = retry_exc
+                        last_err = retry_exc
         else:
-            exc = BridgeError("USER_NOT_PARTICIPANT", f"assistant not participant in {chat_id}", status_code=400)
+            last_err = BridgeError("USER_NOT_PARTICIPANT", f"assistant not participant in {chat_id}", status_code=400)
 
         if invite_link:
             try:
@@ -357,9 +353,9 @@ class BridgeWorker:
                 self._verified_chats.add(cache_key)
                 return
             except Exception as post_join_exc:
-                exc = post_join_exc
+                last_err = post_join_exc
 
-        classified = classify_telegram_error(exc)
+        classified = classify_telegram_error(last_err)
         if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID"):
             classified = BridgeError(
                 classified.code,
@@ -377,7 +373,7 @@ class BridgeWorker:
             classified.code,
             classified.message,
         )
-        raise classified from exc
+        raise classified from last_err
 
     async def play(self, req: dict[str, Any]) -> dict[str, Any]:
         chat_id = int(req["chatId"])

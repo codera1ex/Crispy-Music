@@ -265,6 +265,7 @@ async def test_play_seek_leave_and_webhook_events() -> None:
             "chatId": -100999,
             "assistantId": "assistant-1",
             "participantCount": 2,
+            "assistantMuted": False,
         }
 
         # Simulate StreamEnded update from PyTgCalls -> emits track_end webhook
