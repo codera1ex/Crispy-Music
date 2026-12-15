@@ -53,52 +53,111 @@ type ChannelTransfer interface {
 
 type tdChannelTransfer struct{}
 
+var (
+	fetchChannelByFileIDFn = func(c *td.Client, fileID string) (string, error) {
+		p, err := downloadTelegramFile(&utils.PlayerCache{TrackID: fileID}, c)
+		if err != nil {
+			return "", err
+		}
+		if info, statErr := os.Stat(p); statErr != nil || info.Size() == 0 {
+			return "", fmt.Errorf("downloaded file_id empty or missing: %s", p)
+		}
+		return p, nil
+	}
+	fetchChannelByForwardFn = func(c *td.Client, channelID, messageID int64) (string, string, error) {
+		// Warm up TDLib chat state before forwarding from the private cache channel.
+		_, _ = c.GetChat(channelID)
+
+		targetChatID := config.LoggerId
+		if targetChatID == 0 {
+			targetChatID = channelID
+		}
+		fwd, err := c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
+		if err != nil {
+			return "", "", err
+		}
+		if fwd == nil || len(fwd.Messages) == 0 || fwd.Messages[0].Id == 0 {
+			return "", "", fmt.Errorf("ForwardMessages returned no message for %d/%d", channelID, messageID)
+		}
+		fwdMsg := fwd.Messages[0]
+		defer func() {
+			_ = c.DeleteMessages(targetChatID, []int64{fwdMsg.Id}, &td.DeleteMessagesOpts{Revoke: true})
+		}()
+
+		p, dlErr := downloadTelegramMessage(&fwdMsg, c)
+		if dlErr != nil {
+			return "", "", dlErr
+		}
+		if info, statErr := os.Stat(p); statErr != nil || info.Size() == 0 {
+			return "", "", fmt.Errorf("forwarded audio file empty or missing: %s", p)
+		}
+		return p, strings.TrimSpace(fwdMsg.RemoteFileID()), nil
+	}
+)
+
+// SetChannelFetchHooksForTest overrides TDLib file_id and ForwardMessages fetchers for unit tests.
+func SetChannelFetchHooksForTest(
+	byFileID func(*td.Client, string) (string, error),
+	byForward func(*td.Client, int64, int64) (string, string, error),
+) func() {
+	prevFile := fetchChannelByFileIDFn
+	prevFwd := fetchChannelByForwardFn
+	if byFileID != nil {
+		fetchChannelByFileIDFn = byFileID
+	}
+	if byForward != nil {
+		fetchChannelByForwardFn = byForward
+	}
+	return func() {
+		fetchChannelByFileIDFn = prevFile
+		fetchChannelByForwardFn = prevFwd
+	}
+}
+
 func tryFetchFromClient(c *td.Client, rec *store.CachedTrack) (string, string, error) {
 	if c == nil || rec == nil {
 		return "", "", fmt.Errorf("nil client or record")
 	}
-	// Warm up TDLib chat state so GetMessage does not fail with "Chat not found" on fresh restarts.
-	_, _ = c.GetChat(rec.ChannelID)
 
-	var msgErr error
-	if rec.MessageID > 0 {
-		msg, err := c.GetMessage(rec.ChannelID, rec.MessageID)
-		if err == nil && msg != nil {
-			p, dlErr := downloadTelegramMessage(msg, c)
-			if dlErr == nil && p != "" {
-				if info, statErr := os.Stat(p); statErr == nil && info.Size() > 0 {
-					return p, "message_id", nil
-				}
-				dlErr = fmt.Errorf("downloaded file empty or missing: %s", p)
-			}
-			msgErr = dlErr
-		} else if err != nil {
-			msgErr = err
-		} else {
-			msgErr = fmt.Errorf("GetMessage returned nil")
-		}
-		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "message_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", msgErr)
-	}
-
+	var fileIDErr error
 	if rec.FileID != "" {
-		p, dlErr := downloadTelegramFile(&utils.PlayerCache{TrackID: rec.FileID}, c)
-		if dlErr == nil && p != "" {
-			if info, statErr := os.Stat(p); statErr == nil && info.Size() > 0 {
-				return p, "file_id", nil
-			}
-			dlErr = fmt.Errorf("downloaded file_id empty or missing: %s", p)
+		p, err := fetchChannelByFileIDFn(c, rec.FileID)
+		if err == nil && p != "" {
+			return p, "file_id", nil
 		}
-		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "file_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
-		if msgErr != nil {
-			return "", "file_id", fmt.Errorf("message_id (%v) and file_id (%v) failed", msgErr, dlErr)
-		}
-		return "", "file_id", dlErr
+		fileIDErr = err
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "file_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", fileIDErr)
 	}
 
-	if msgErr != nil {
-		return "", "message_id", msgErr
+	var fwdErr error
+	if rec.MessageID > 0 {
+		// Telegram bots cannot call getMessage (400 BOT_METHOD_INVALID); ForwardMessages works for bots.
+		p, freshFileID, err := fetchChannelByForwardFn(c, rec.ChannelID, rec.MessageID)
+		if err == nil && p != "" {
+			if freshFileID != "" && freshFileID != rec.FileID && store.Instance != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.Instance.UpsertCachedTrack(ctx, &store.CachedTrack{
+					TrackKey: rec.TrackKey,
+					FileID:   freshFileID,
+				})
+				cancel()
+			}
+			return p, "forward_message_id", nil
+		}
+		fwdErr = err
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "forward_message_id", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", fwdErr)
 	}
-	return "", "message_id", fmt.Errorf("cache channel message %d/%d unavailable", rec.ChannelID, rec.MessageID)
+
+	if fileIDErr != nil && fwdErr != nil {
+		return "", "forward_message_id", fmt.Errorf("file_id (%v) and forward_message_id (%v) failed", fileIDErr, fwdErr)
+	}
+	if fwdErr != nil {
+		return "", "forward_message_id", fwdErr
+	}
+	if fileIDErr != nil {
+		return "", "file_id", fileIDErr
+	}
+	return "", "forward_message_id", fmt.Errorf("cache channel message %d/%d unavailable", rec.ChannelID, rec.MessageID)
 }
 
 func (tdChannelTransfer) DownloadFromChannel(ctx context.Context, bot *td.Client, rec *store.CachedTrack) (string, error) {
@@ -113,17 +172,7 @@ func (tdChannelTransfer) DownloadFromChannel(ctx context.Context, bot *td.Client
 	ch := make(chan result, 1)
 	go func() {
 		p, method, err := tryFetchFromClient(bot, rec)
-		if err == nil && p != "" {
-			ch <- result{path: p, method: method}
-			return
-		}
-		if DlBot != nil && DlBot != bot {
-			if dp, dmethod, derr := tryFetchFromClient(DlBot, rec); derr == nil && dp != "" {
-				ch <- result{path: dp, method: dmethod}
-				return
-			}
-		}
-		ch <- result{method: method, err: err}
+		ch <- result{path: p, method: method, err: err}
 	}()
 
 	select {

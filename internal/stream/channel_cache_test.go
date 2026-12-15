@@ -415,3 +415,79 @@ func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T
 	}
 	t.Fatal("timed out waiting for pre-upload deduplication alias record")
 }
+
+func TestTDChannelTransferFallbackAndFileIDBackfill(t *testing.T) {
+	indexPath := filepath.Join(t.TempDir(), "cache_index.json")
+	prevDB := store.Instance
+	defer func() { store.Instance = prevDB }()
+	if _, err := store.InitFileCacheIndex(indexPath); err != nil {
+		t.Fatalf("InitFileCacheIndex failed: %v", err)
+	}
+
+	ctx := context.Background()
+	rec := &store.CachedTrack{
+		TrackKey:  "id:legacy-196",
+		Title:     "Legacy Cached Track",
+		ChannelID: -1005686199439,
+		MessageID: 196,
+		FileID:    "foreign-bot-file-id",
+	}
+	_ = store.Instance.UpsertCachedTrack(ctx, rec)
+
+	fwdFile := filepath.Join(t.TempDir(), "forwarded.m4a")
+	if err := os.WriteFile(fwdFile, []byte("forwarded-audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var fileCalls, fwdCalls atomic.Int32
+	restoreHooks := SetChannelFetchHooksForTest(
+		func(_ *td.Client, fileID string) (string, error) {
+			fileCalls.Add(1)
+			if fileID == "foreign-bot-file-id" {
+				return "", errors.New("TDLib error 400: File download has failed or was canceled")
+			}
+			return fwdFile, nil
+		},
+		func(_ *td.Client, channelID, messageID int64) (string, string, error) {
+			fwdCalls.Add(1)
+			if channelID != -1005686199439 || messageID != 196 {
+				return "", "", errors.New("unexpected channel/message")
+			}
+			return fwdFile, "fresh-bot-file-id", nil
+		},
+	)
+	defer restoreHooks()
+
+	gotPath, err := (tdChannelTransfer{}).DownloadFromChannel(ctx, &td.Client{}, rec)
+	if err != nil || gotPath != fwdFile {
+		t.Fatalf("expected forward_message_id recovery to return %q, got %q err=%v", fwdFile, gotPath, err)
+	}
+	if fileCalls.Load() != 1 || fwdCalls.Load() != 1 {
+		t.Fatalf("expected 1 file_id attempt and 1 forward attempt, got file=%d fwd=%d", fileCalls.Load(), fwdCalls.Load())
+	}
+
+	updated, _ := store.Instance.GetCachedTrack(ctx, "id:legacy-196")
+	if updated == nil || updated.FileID != "fresh-bot-file-id" {
+		t.Fatalf("expected FileID backfilled to fresh-bot-file-id, got %+v", updated)
+	}
+
+	// Next fetch with the backfilled FileID must hit file_id directly without forwarding.
+	gotPath2, err := (tdChannelTransfer{}).DownloadFromChannel(ctx, &td.Client{}, updated)
+	if err != nil || gotPath2 != fwdFile || fwdCalls.Load() != 1 || fileCalls.Load() != 2 {
+		t.Fatalf("expected second fetch to hit file_id directly, got path=%q err=%v file=%d fwd=%d", gotPath2, err, fileCalls.Load(), fwdCalls.Load())
+	}
+
+	// Both file_id and forward failing returns clean error without panic.
+	restoreFail := SetChannelFetchHooksForTest(
+		func(_ *td.Client, _ string) (string, error) {
+			return "", errors.New("file_id invalid")
+		},
+		func(_ *td.Client, _, _ int64) (string, string, error) {
+			return "", "", errors.New("message deleted")
+		},
+	)
+	defer restoreFail()
+	if p, failErr := (tdChannelTransfer{}).DownloadFromChannel(ctx, &td.Client{}, rec); failErr == nil || p != "" {
+		t.Fatalf("expected clean error when both file_id and forward fail, got path=%q err=%v", p, failErr)
+	}
+}
