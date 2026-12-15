@@ -23,6 +23,7 @@ import (
 // CachedTrack maps a normalized track key to an uploaded audio message in the private cache channel.
 type CachedTrack struct {
 	TrackKey    string    `bson:"track_key" json:"trackKey"`
+	MetaKey     string    `bson:"meta_key,omitempty" json:"metaKey,omitempty"`
 	FileHash    string    `bson:"file_hash" json:"fileHash"`
 	Title       string    `bson:"title" json:"title"`
 	Artist      string    `bson:"artist" json:"artist"`
@@ -41,6 +42,14 @@ func TitleArtistHash(title, artist string) string {
 	normArtist := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(artist))), " ")
 	sum := sha256.Sum256([]byte(normTitle + "|" + normArtist))
 	return hex.EncodeToString(sum[:])
+}
+
+// MetaTrackKey returns the canonical "meta:<hash>" identity for normalized title and artist.
+func MetaTrackKey(title, artist string) string {
+	if strings.TrimSpace(title) == "" {
+		return ""
+	}
+	return "meta:" + TitleArtistHash(title, artist)
 }
 
 // NormalizeTrackKey returns the canonical lookup key for a track (ID-based if present, else title|artist hash).
@@ -98,6 +107,9 @@ func (db *Database) EnsureCachedTracksIndexes(ctx context.Context) error {
 		{
 			Keys: bson.D{{Key: "file_hash", Value: 1}},
 		},
+		{
+			Keys: bson.D{{Key: "meta_key", Value: 1}},
+		},
 	}
 	_, err := db.cachedTracksDB.Indexes().CreateMany(ctx, models)
 	return err
@@ -130,23 +142,95 @@ func (db *Database) GetCachedTrack(ctx context.Context, trackKey string) (*Cache
 	return &rec, nil
 }
 
-// FindCachedTrack checks ID-based, metadata title|artist, and hash keys in order.
+func isActiveCachedTrack(rec *CachedTrack) bool {
+	return rec != nil && rec.ChannelID != 0 && (rec.MessageID > 0 || rec.FileID != "")
+}
+
+// GetCachedTrackByMetaKey retrieves a cached track matching a normalized "meta:<hash>" identity.
+func (db *Database) GetCachedTrackByMetaKey(ctx context.Context, metaKey string) (*CachedTrack, error) {
+	if db == nil || strings.TrimSpace(metaKey) == "" {
+		return nil, nil
+	}
+	if db.cachedTracksDB == nil {
+		cachedTrackMemMu.RLock()
+		defer cachedTrackMemMu.RUnlock()
+		var fallback *CachedTrack
+		for _, rec := range db.cachedTrackMem {
+			if rec == nil {
+				continue
+			}
+			recMeta := rec.MetaKey
+			if recMeta == "" && rec.Title != "" {
+				recMeta = MetaTrackKey(rec.Title, rec.Artist)
+			}
+			if rec.TrackKey == metaKey || recMeta == metaKey {
+				if isActiveCachedTrack(rec) {
+					cp := *rec
+					return &cp, nil
+				}
+				if fallback == nil {
+					cp := *rec
+					fallback = &cp
+				}
+			}
+		}
+		return fallback, nil
+	}
+
+	var rec CachedTrack
+	filter := bson.M{"$or": []bson.M{{"track_key": metaKey}, {"meta_key": metaKey}}}
+	opts := options.FindOne().SetSort(bson.D{{Key: "message_id", Value: -1}})
+	err := db.cachedTracksDB.FindOne(ctx, filter, opts).Decode(&rec)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// FindCachedTrack checks ID-based, metadata title|artist, and hash keys in order,
+// preferring active channel-backed records over stub entries.
 func (db *Database) FindCachedTrack(ctx context.Context, trackID, title, artist string) (*CachedTrack, error) {
+	var fallback *CachedTrack
 	for _, key := range AlternateTrackKeys(trackID, title, artist) {
 		rec, err := db.GetCachedTrack(ctx, key)
 		if err != nil {
 			return nil, err
 		}
-		if rec != nil {
+		if isActiveCachedTrack(rec) {
 			return rec, nil
+		}
+		if rec != nil && fallback == nil {
+			fallback = rec
+		}
+	}
+	if metaKey := MetaTrackKey(title, artist); metaKey != "" {
+		rec, err := db.GetCachedTrackByMetaKey(ctx, metaKey)
+		if err != nil {
+			return nil, err
+		}
+		if isActiveCachedTrack(rec) {
+			return rec, nil
+		}
+		if rec != nil && fallback == nil {
+			fallback = rec
 		}
 	}
 	if id := strings.TrimSpace(trackID); len(id) == 64 {
-		if rec, err := db.GetCachedTrackByHash(ctx, strings.ToLower(id)); err != nil || rec != nil {
-			return rec, err
+		rec, err := db.GetCachedTrackByHash(ctx, strings.ToLower(id))
+		if err != nil {
+			return nil, err
+		}
+		if isActiveCachedTrack(rec) {
+			return rec, nil
+		}
+		if rec != nil && fallback == nil {
+			fallback = rec
 		}
 	}
-	return nil, nil
+	return fallback, nil
 }
 
 // GetCachedTrackByHash retrieves a cached track entry by file_hash.
@@ -186,6 +270,9 @@ func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) err
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	if rec.MetaKey == "" && rec.Title != "" {
+		rec.MetaKey = MetaTrackKey(rec.Title, rec.Artist)
+	}
 
 	if db.cachedTracksDB == nil {
 		cachedTrackMemMu.Lock()
@@ -194,6 +281,9 @@ func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) err
 		}
 		cp := *rec
 		if existing := db.cachedTrackMem[rec.TrackKey]; existing != nil {
+			if cp.MetaKey == "" {
+				cp.MetaKey = existing.MetaKey
+			}
 			if cp.FileHash == "" {
 				cp.FileHash = existing.FileHash
 			}
@@ -222,6 +312,9 @@ func (db *Database) UpsertCachedTrack(ctx context.Context, rec *CachedTrack) err
 	}
 
 	setFields := bson.M{}
+	if rec.MetaKey != "" {
+		setFields["meta_key"] = rec.MetaKey
+	}
 	if rec.FileHash != "" {
 		setFields["file_hash"] = rec.FileHash
 	}

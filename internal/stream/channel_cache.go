@@ -132,6 +132,7 @@ type uploadJob struct {
 	cached   utils.PlayerCache
 	filePath string
 	trackKey string
+	metaKey  string
 	release  func()
 }
 
@@ -222,15 +223,19 @@ func (u *ChannelUploader) Enqueue(bot *td.Client, cached *utils.PlayerCache, fil
 	if trackKey == "" {
 		return false
 	}
+	metaKey := store.MetaTrackKey(cached.Name, cached.Channel)
 
 	u.ensureStarted()
 
 	u.mu.Lock()
-	if u.inFlight[trackKey] {
+	if u.inFlight[trackKey] || (metaKey != "" && u.inFlight[metaKey]) {
 		u.mu.Unlock()
 		return false
 	}
 	u.inFlight[trackKey] = true
+	if metaKey != "" {
+		u.inFlight[metaKey] = true
+	}
 	u.mu.Unlock()
 
 	release := disk.Hold(filePath)
@@ -239,6 +244,7 @@ func (u *ChannelUploader) Enqueue(bot *td.Client, cached *utils.PlayerCache, fil
 		cached:   *cached,
 		filePath: filePath,
 		trackKey: trackKey,
+		metaKey:  metaKey,
 		release:  release,
 	}
 
@@ -249,6 +255,9 @@ func (u *ChannelUploader) Enqueue(bot *td.Client, cached *utils.PlayerCache, fil
 		release()
 		u.mu.Lock()
 		delete(u.inFlight, trackKey)
+		if metaKey != "" {
+			delete(u.inFlight, metaKey)
+		}
 		u.mu.Unlock()
 		return false
 	}
@@ -269,6 +278,9 @@ func (u *ChannelUploader) run() {
 		}
 		u.mu.Lock()
 		delete(u.inFlight, job.trackKey)
+		if job.metaKey != "" {
+			delete(u.inFlight, job.metaKey)
+		}
 		u.mu.Unlock()
 	}
 }
@@ -278,7 +290,22 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existing, _ := store.Instance.FindCachedTrack(ctx, job.cached.TrackID, job.cached.Name, job.cached.Channel)
 		cancel()
-		if existing != nil && existing.MessageID > 0 {
+		if existing != nil && existing.ChannelID != 0 && (existing.MessageID > 0 || existing.FileID != "") {
+			if existing.TrackKey != job.trackKey {
+				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.Instance.UpsertCachedTrack(aliasCtx, &store.CachedTrack{
+					TrackKey:    job.trackKey,
+					MetaKey:     job.metaKey,
+					FileHash:    existing.FileHash,
+					Title:       job.cached.Name,
+					Artist:      job.cached.Channel,
+					DurationSec: job.cached.Duration,
+					ChannelID:   existing.ChannelID,
+					MessageID:   existing.MessageID,
+					FileID:      existing.FileID,
+				})
+				cancelAlias()
+			}
 			return
 		}
 	}

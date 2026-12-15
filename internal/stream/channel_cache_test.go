@@ -86,7 +86,18 @@ func TestCacheChannelLookupHitAndFallbackOnError(t *testing.T) {
 		t.Fatalf("expected cache channel hit, got hit=%v path=%q calls=%d", hit, gotPath, fake.dlCalls.Load())
 	}
 
-	// 2) Channel download error falls back cleanly (hit=false).
+	// 2) Same song with a different TrackID & normalized title/artist still hits cache channel.
+	sameSongDifferentSource := &utils.PlayerCache{
+		TrackID: "trk-chan-reencoded",
+		Name:    "  starlight  ",
+		Channel: " MUSE ",
+	}
+	gotPath, hit = TryDownloadFromCacheChannel(context.Background(), sameSongDifferentSource, &td.Client{})
+	if !hit || gotPath != tmpFile || fake.dlCalls.Load() != 2 {
+		t.Fatalf("expected meta_key cache channel hit, got hit=%v path=%q calls=%d", hit, gotPath, fake.dlCalls.Load())
+	}
+
+	// 3) Channel download error falls back cleanly (hit=false).
 	fake.dlPath = ""
 	fake.dlErr = errors.New("message deleted")
 	gotPath, hit = TryDownloadFromCacheChannel(context.Background(), cached, &td.Client{})
@@ -154,15 +165,48 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	}
 	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Midnight City (Reupload)", "M83")
 	deadline = time.Now().Add(2 * time.Second)
+	aliasMatched := false
 	for time.Now().Before(deadline) {
 		rec, _ := store.Instance.GetCachedTrack(context.Background(), aliasKey)
 		if rec != nil && rec.MessageID == 901 {
 			if fake.uploadCalls.Load() != 1 {
 				t.Fatalf("expected duplicate file_hash NOT to trigger a second upload, got %d", fake.uploadCalls.Load())
 			}
+			aliasMatched = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !aliasMatched {
+		t.Fatal("timed out waiting for hash-deduplicated alias record in cached_tracks")
+	}
+
+	// Enqueuing the same song with a NEW file_hash and a different TrackID must ALSO hit
+	// normalized title|artist identity and NOT re-upload to CACHE_CHANNEL_ID.
+	reencodedAudio := filepath.Join(t.TempDir(), "song_reencoded.m4a")
+	if err := os.WriteFile(reencodedAudio, []byte("different-bitrate-reencoded-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reencodedTrack := &utils.PlayerCache{
+		TrackID:  "trk-new-source-hash",
+		Name:     "  midnight   city ",
+		Channel:  " m83 ",
+		Duration: 243,
+	}
+	if ok := uploader.Enqueue(&td.Client{}, reencodedTrack, reencodedAudio); !ok {
+		t.Fatal("expected reencoded track enqueue to be accepted")
+	}
+	reencodedKey := store.NormalizeTrackKey("trk-new-source-hash", "  midnight   city ", " m83 ")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, _ := store.Instance.GetCachedTrack(context.Background(), reencodedKey)
+		if rec != nil && rec.MessageID == 901 {
+			if fake.uploadCalls.Load() != 1 {
+				t.Fatalf("expected same song with new file_hash NOT to trigger a second upload, got %d", fake.uploadCalls.Load())
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("timed out waiting for hash-deduplicated alias record in cached_tracks")
+	t.Fatal("timed out waiting for title|artist-deduplicated record in cached_tracks")
 }
