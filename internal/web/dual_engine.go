@@ -131,7 +131,7 @@ func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, 
 	}
 	EmptyVCGrace.OnNewTrackRequested(chatID)
 
-	eff, doc := activeEngineForChat(chatID)
+	eff, _ := activeEngineForChat(chatID)
 	if eff != session.EngineWebApp {
 		return true, nil
 	}
@@ -149,15 +149,12 @@ func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, 
 	}
 
 	// No active listeners in Mini App -> stop idle WebApp session and clear stale queue for takeover.
+	log.Info("[VC] Stopping idle WebApp session for VC Assistant takeover", "chat_id", chatID, "engine", eff)
 	Manager.StopWebAppForTakeover(bot, chatID)
 	room.ChatCache.ClearChat(chatID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_, _, _ = session.Default().TakeoverFromWebApp(ctx, chatID, doc, session.TrackSnapshot{Title: requestedTitle})
+	_ = session.Default().ForceStop(ctx, chatID)
 	cancel()
-	// Release immediately so StartGroupVCPlayback acquires fresh two-phase starting lock if queue fails.
-	relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = session.Default().ForceStop(relCtx, chatID)
-	cancelRel()
 	return true, nil
 }
 
@@ -225,7 +222,7 @@ func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 	if chatID >= 0 {
 		return false, nil
 	}
-	eff, doc := activeEngineForChat(chatID)
+	eff, _ := activeEngineForChat(chatID)
 	if eff == session.EngineVCAssistant {
 		return true, doc
 	}
@@ -460,15 +457,12 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 			if errors.As(acquireErr, &conflict) && errors.Is(acquireErr, session.ErrWebAppActive) {
 				if HubInstance.HasActiveMusicListeners(chatID, activeWebListenerHeartbeatWindow) {
 					// Active Mini App listeners exist -> keep Mini App running & send deduplicated Open Web App notice.
-					if force {
-						room.ChatCache.RemoveTrack(chatID, 0)
-					} else {
-						removeTrackFromQueueByID(chatID, song.TrackID)
-					}
+					removeTrackFromQueueByID(chatID, song.TrackID)
 					if reply != nil && reply.Id != 0 && bot != nil {
 						_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
 					}
 					sent := sendMiniAppActiveNotice(bot, chatID, song)
+					log.Info("[VC] Kept active Mini App playback running", "chat_id", chatID, "engine", session.EngineWebApp, "notice_sent", sent)
 					return &GroupPlayResult{
 						Outcome:    OutcomeWebAppKeptActive,
 						NoticeSent: sent,
@@ -635,6 +629,7 @@ func handleEmptyVCGraceExpired(chatID int64) {
 	}
 	pool.MarkInactive(aid, chatID)
 
+	log.Info("[VC] Empty VC grace timer expired; leaving call", "chat_id", chatID, "assistant_id", aid, "engine", engine, "grace_seconds", int(EmptyVCGrace.Duration().Seconds()))
 	Manager.Stop(bot, chatID)
 
 	notice := fmt.Sprintf(
@@ -689,12 +684,20 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 
 	switch evt.Type {
 	case "participants":
+		log.Debug("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "event", evt.Type, "count", evt.ParticipantCount)
 		HandleVCParticipantUpdate(evt.ChatID, evt.ParticipantCount)
 	case "track_end":
+		eff, _ := activeEngineForChat(evt.ChatID)
+		if eff != session.EngineVCAssistant || strings.TrimSpace(evt.TrackID) == "" {
+			log.Debug("[VC] Ignoring stale track_end webhook", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "engine", eff, "track_id", evt.TrackID)
+			break
+		}
+		log.Info("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "engine", eff, "event", evt.Type, "track_id", evt.TrackID)
 		go func() {
 			_ = playNextForTrack(bot, evt.ChatID, evt.TrackID)
 		}()
 	case "error":
+		log.Warn("[VC] Webhook error event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "event", evt.Type, "code", evt.Code, "error", evt.Error)
 		if evt.AssistantID != "" && evt.Error != "" {
 			assistant.DefaultPool().RecordError(evt.AssistantID, evt.ChatID, &assistant.BridgeError{
 				Code:    evt.Code,

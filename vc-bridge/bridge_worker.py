@@ -229,8 +229,10 @@ class BridgeWorker:
         cls_name = type(update).__name__
         if "StreamEnded" in cls_name or "StreamAudioEnded" in cls_name:
             state = self.active_calls.get(chat_id)
-            track_id = state.track_id if state else ""
-            await self.webhook.emit_track_end(chat_id, entry.id, track_id)
+            if state is None or not state.track_id:
+                logger.debug("Ignoring StreamEnded without active track chat_id=%s session_id=%s", chat_id, entry.id)
+                return
+            await self.webhook.emit_track_end(chat_id, entry.id, state.track_id)
             return
 
         if "Participant" in cls_name or "GroupCall" in cls_name:
@@ -445,17 +447,20 @@ class BridgeWorker:
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             if entry.client is not None:
-                await entry.client.get_chat(chat_id)
+                await self._ensure_group_joined(entry, chat_id)
                 if hasattr(entry.client, "get_chat_member"):
                     member = await entry.client.get_chat_member(chat_id, "me")
                     status_str = str(getattr(member, "status", "")).upper()
                     if "BANNED" in status_str or "KICKED" in status_str:
                         raise BridgeError("USER_BANNED_IN_CHAT", "assistant is banned in this chat", status_code=403, group_restricted=True)
             return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
-        except BridgeError:
+        except BridgeError as be:
+            logger.warning("Recheck failed chat_id=%s session_id=%s code=%s error=%s", chat_id, entry.id, be.code, be.message)
             raise
         except Exception as exc:
-            raise classify_telegram_error(exc) from exc
+            classified = classify_telegram_error(exc)
+            logger.warning("Recheck failed chat_id=%s session_id=%s code=%s error=%s", chat_id, entry.id, classified.code, classified.message)
+            raise classified from exc
 
     async def participant_count(self, assistant_id: str, chat_id: int) -> dict[str, int]:
         entry = self._resolve_entry(assistant_id)

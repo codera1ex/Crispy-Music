@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 logger = logging.getLogger("vc-bridge.sessions")
@@ -20,6 +21,12 @@ class AssistantEntry:
     client: Any = None
     calls: Any = None
     started: bool = False
+    _start_lock: asyncio.Lock | None = field(default=None, init=False, repr=False, compare=False)
+
+    def start_lock(self) -> asyncio.Lock:
+        if self._start_lock is None:
+            self._start_lock = asyncio.Lock()
+        return self._start_lock
 
 
 def normalize_assistant_id(raw_id: str) -> str:
@@ -178,25 +185,29 @@ class SessionPool:
         if entry.started and entry.client is not None and entry.calls is not None:
             return entry
 
-        if entry.client is None or entry.calls is None:
-            if not self.api_id or not self.api_hash:
-                raise RuntimeError("API_ID and API_HASH are required to start assistant sessions")
-            entry.client, entry.calls = self._factory(self.api_id, self.api_hash, entry)
-            if on_calls_created is not None:
-                on_calls_created(entry)
+        async with entry.start_lock():
+            if entry.started and entry.client is not None and entry.calls is not None:
+                return entry
 
-        if not entry.started:
-            await entry.client.start()
-            if entry.user_id == 0:
-                try:
-                    me = await entry.client.get_me()
-                    entry.user_id = int(getattr(me, "id", 0) or 0)
-                    entry.username = str(getattr(me, "username", "") or "")
-                except Exception as exc:  # pragma: no cover - defensive
-                    logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
-            await entry.calls.start()
-            entry.started = True
-            await self.warm_peer_cache(entry, limit=100)
+            if entry.client is None or entry.calls is None:
+                if not self.api_id or not self.api_hash:
+                    raise RuntimeError("API_ID and API_HASH are required to start assistant sessions")
+                entry.client, entry.calls = self._factory(self.api_id, self.api_hash, entry)
+                if on_calls_created is not None:
+                    on_calls_created(entry)
+
+            if not entry.started:
+                await entry.client.start()
+                if entry.user_id == 0:
+                    try:
+                        me = await entry.client.get_me()
+                        entry.user_id = int(getattr(me, "id", 0) or 0)
+                        entry.username = str(getattr(me, "username", "") or "")
+                    except Exception as exc:  # pragma: no cover - defensive
+                        logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
+                await entry.calls.start()
+                entry.started = True
+                await self.warm_peer_cache(entry, limit=100)
         return entry
 
     async def warm_peer_cache(self, entry: AssistantEntry, target_chat_id: int = 0, limit: int = 200) -> bool:

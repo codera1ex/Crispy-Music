@@ -439,3 +439,88 @@ def test_invite_link_join_retry_after_channel_invalid() -> None:
         assert len(fake_calls.played) == 1
 
 
+@pytest.mark.asyncio
+async def test_recheck_warms_peer_cache_and_ignores_stale_stream_ended() -> None:
+    import asyncio
+
+    class ChannelInvalid(Exception):
+        pass
+
+    class WarmRecheckClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__(self_id=9001)
+            self.cached: set[int] = set()
+            self.starts = 0
+
+        async def start(self) -> None:
+            await asyncio.sleep(0.01)
+            self.starts += 1
+            await super().start()
+
+        async def resolve_peer(self, chat_id: int):
+            if chat_id not in self.cached:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return chat_id
+
+        async def get_chat(self, chat_id: int):
+            if chat_id not in self.cached:
+                raise ChannelInvalid("400 CHANNEL_INVALID")
+            return SimpleNamespace(id=chat_id, title="Recheck Group")
+
+        async def get_dialogs(self, limit: int = 200):
+            self.cached.add(-100666777)
+            yield SimpleNamespace(chat=SimpleNamespace(id=-100666777))
+
+    factory_calls = 0
+    warm_client = WarmRecheckClient()
+    fake_calls = FakeCalls(participants=[9001, 5])
+
+    def factory(*_):
+        nonlocal factory_calls
+        factory_calls += 1
+        return warm_client, fake_calls
+
+    sink: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        sink.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True})
+
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=factory,
+    )
+    webhook = WebhookEmitter("http://crispy-music:6060/api/vc/events", token="tok", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    app = create_app(pool=pool, webhook=webhook, bridge_token="tok", start_sessions_on_boot=False)
+
+    # Concurrent ensure_started calls serialize cleanly under per-assistant start_lock
+    entry = pool.get("assistant-1")
+    assert entry is not None
+    await asyncio.gather(
+        pool.ensure_started(entry, on_calls_created=app.state.worker.attach_handlers),
+        pool.ensure_started(entry, on_calls_created=app.state.worker.attach_handlers),
+    )
+    assert factory_calls == 1
+    assert warm_client.starts == 1
+
+    with TestClient(app) as client:
+        recheck_resp = client.post(
+            "/vc/check",
+            headers={"Authorization": "Bearer tok"},
+            json={"assistantId": "assistant-1", "chatId": -100666777},
+        )
+        assert recheck_resp.status_code == 200
+
+        # StreamEnded when no call is active must NOT emit track_end
+        class StreamEnded:
+            def __init__(self, chat_id: int) -> None:
+                self.chat_id = chat_id
+
+        await fake_calls.update_handler(fake_calls, StreamEnded(-100666777))
+        assert not any(ev["type"] == "track_end" for ev in sink)
+
+

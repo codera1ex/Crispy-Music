@@ -418,3 +418,76 @@ func TestResolveGroupInviteOrUsernameNilSafe(t *testing.T) {
 		t.Fatalf("expected empty string for private chat, got %q", got)
 	}
 }
+
+func TestWebhookIgnoresStaleTrackEndDuringWebAppOrEmptyTrackID(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, _ := setupDualTestEnv(t, drv)
+	chatID := int64(-100777999111)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	prevToken := config.VCBridgeToken
+	config.VCBridgeToken = "tok-webhook"
+	t.Cleanup(func() { config.VCBridgeToken = prevToken })
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp})
+	_, _ = mgr.Commit(ctx, h, "", session.TrackSnapshot{TrackID: "web-1", Title: "Web Song"})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "web-1", Name: "Web Song", Duration: 180})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "web-2", Name: "Next Song", Duration: 180})
+
+	// Stale track_end from vc-bridge while EngineWebApp is active must NOT advance WebApp queue.
+	req := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(`{"type":"track_end","chatId":-100777999111,"trackId":"vc-old"}`))
+	req.Header.Set("Authorization", "Bearer tok-webhook")
+	rec := httptest.NewRecorder()
+	vcEventsHandler(nil, rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec.Code)
+	}
+	time.Sleep(30 * time.Millisecond)
+	playing := room.ChatCache.GetPlayingTrack(chatID)
+	if playing == nil || playing.TrackID != "web-1" {
+		t.Fatalf("expected web-1 to stay playing, got %+v", playing)
+	}
+}
+
+func TestForcePlayConflictPreservesActiveWebAppTrack(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, _ := setupDualTestEnv(t, drv)
+	chatID := int64(-100888222333)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+		RegisterGroupStatusNotifier(nil)
+	})
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp})
+	_, _ = mgr.Commit(ctx, h, "", session.TrackSnapshot{TrackID: "web-playing", Title: "Playing Web"})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "web-playing", Name: "Playing Web", Duration: 200})
+
+	listener := voiceTestClient(chatID, 707, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
+		t.Fatal("failed to register active listener")
+	}
+	listener.touchHeartbeat()
+	t.Cleanup(func() { HubInstance.Unregister(nil, listener) })
+
+	RegisterGroupStatusNotifier(func(_ *td.Client, _ int64, _ string, _ *td.ReplyMarkupInlineKeyboard) error {
+		return nil
+	})
+
+	res, err := StartGroupVCPlayback(nil, nil, chatID, &utils.PlayerCache{TrackID: "vc-req", Name: "VC Req", FilePath: "/tmp/a.mp3"}, 99, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res == nil || res.Outcome != OutcomeWebAppKeptActive {
+		t.Fatalf("expected OutcomeWebAppKeptActive, got %+v", res)
+	}
+	playing := room.ChatCache.GetPlayingTrack(chatID)
+	if playing == nil || playing.TrackID != "web-playing" {
+		t.Fatalf("expected active WebApp track web-playing to be preserved, got %+v", playing)
+	}
+}
