@@ -636,3 +636,97 @@ def test_stop_and_leave_idempotent_when_not_in_call() -> None:
         assert leave_resp.json() == {"ok": True, "alreadyLeft": True}
 
 
+def test_already_joined_chat_skips_invite_import() -> None:
+    fake_calls = FakeCalls()
+    fake_client = FakeClient(self_id=9001)
+    joined_links: list[str] = []
+
+    async def tracked_join(link: str) -> None:
+        joined_links.append(link)
+
+    fake_client.join_chat = tracked_join  # type: ignore[method-assign]
+
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1")],
+        client_factory=lambda *_: (fake_client, fake_calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -1002899628782,
+                "assistantId": "assistant-1",
+                "trackId": "b8VXFul_Tzs",
+                "title": "Already Joined",
+                "filePath": "/app/downloads/song.mp3",
+                "duration": 180,
+                "inviteLink": "https://t.me/+expired123",
+            },
+        )
+        assert resp.status_code == 200
+        assert joined_links == []
+        assert len(fake_calls.played) == 1
+
+
+def test_expired_invite_returns_invite_hash_expired_400() -> None:
+    class ChannelInvalid(Exception):
+        pass
+
+    class InviteHashExpired(Exception):
+        pass
+
+    class ExpiredInviteClient(FakeClient):
+        async def resolve_peer(self, chat_id: int):
+            raise ChannelInvalid("400 CHANNEL_INVALID")
+
+        async def get_chat(self, chat_id: int):
+            raise ChannelInvalid("400 CHANNEL_INVALID")
+
+        async def join_chat(self, link: str) -> None:
+            raise InviteHashExpired('Telegram says: [400 INVITE_HASH_EXPIRED] - The invite link is no longer valid. (caused by "messages.ImportChatInvite")')
+
+    fake_calls = FakeCalls()
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1")],
+        client_factory=lambda *_: (ExpiredInviteClient(self_id=9001), fake_calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "chatId": -1002899628782,
+                "assistantId": "assistant-1",
+                "trackId": "b8VXFul_Tzs",
+                "title": "Expired Invite",
+                "filePath": "/app/downloads/song.mp3",
+                "duration": 180,
+                "inviteLink": "https://t.me/+expired123",
+            },
+        )
+        assert resp.status_code == 400
+        body = resp.json()
+        assert body["code"] == "INVITE_HASH_EXPIRED"
+        assert "INVITE_HASH_EXPIRED" in body["error"]
+
+
+

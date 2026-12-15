@@ -171,6 +171,35 @@ func JoinVoiceChatURL(chatID int64) string {
 	return fmt.Sprintf("https://t.me/c/%d?voicechat", internalID)
 }
 
+var (
+	freshInviteMu        sync.Mutex
+	freshInviteCache     = make(map[int64]string)
+	groupInviteCreator   = createFreshGroupInviteLinkTD
+	groupInviteResolver  = resolveGroupInviteOrUsername
+)
+
+func invalidateGroupInviteCache(chatID int64) {
+	freshInviteMu.Lock()
+	delete(freshInviteCache, chatID)
+	freshInviteMu.Unlock()
+}
+
+func createFreshGroupInviteLinkTD(bot *td.Client, chatID int64) string {
+	if bot == nil || chatID >= 0 {
+		return ""
+	}
+	if link, err := bot.CreateChatInviteLink(chatID, nil); err == nil && link != nil {
+		fresh := strings.TrimSpace(link.InviteLink)
+		if fresh != "" {
+			freshInviteMu.Lock()
+			freshInviteCache[chatID] = fresh
+			freshInviteMu.Unlock()
+			return fresh
+		}
+	}
+	return ""
+}
+
 func resolveGroupInviteOrUsername(bot *td.Client, chatID int64) string {
 	if bot == nil || chatID >= 0 {
 		return ""
@@ -187,6 +216,17 @@ func resolveGroupInviteOrUsername(bot *td.Client, chatID int64) string {
 					return "https://t.me/" + username
 				}
 			}
+		}
+	}
+	freshInviteMu.Lock()
+	cached := freshInviteCache[chatID]
+	freshInviteMu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	if chatID < -1000000000000 {
+		rawID := -chatID - 1000000000000
+		if rawID > 0 {
 			if fullInfo, err := bot.GetSupergroupFullInfo(rawID); err == nil && fullInfo != nil && fullInfo.InviteLink != nil {
 				if link := strings.TrimSpace(fullInfo.InviteLink.InviteLink); link != "" {
 					return link
@@ -194,10 +234,52 @@ func resolveGroupInviteOrUsername(bot *td.Client, chatID int64) string {
 			}
 		}
 	}
-	if link, err := bot.CreateChatInviteLink(chatID, nil); err == nil && link != nil {
-		return strings.TrimSpace(link.InviteLink)
+	return createFreshGroupInviteLinkTD(bot, chatID)
+}
+
+func isInviteRetryableError(err error) bool {
+	if err == nil {
+		return false
 	}
-	return ""
+	upper := strings.ToUpper(err.Error())
+	for _, token := range []string{
+		"INVITE_HASH_EXPIRED",
+		"INVITE_HASH_INVALID",
+		"USER_NOT_PARTICIPANT",
+		"CHANNEL_INVALID",
+		"PEER_ID_INVALID",
+	} {
+		if strings.Contains(upper, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assistant.Pool, req assistant.PlayRequest) (*assistant.AssistantAccount, error) {
+	if req.InviteLink == "" && groupInviteResolver != nil {
+		req.InviteLink = groupInviteResolver(bot, req.ChatID)
+	}
+	acc, playErr := pool.PlayWithFailover(ctx, req, nil)
+	if playErr == nil || !isInviteRetryableError(playErr) {
+		return acc, playErr
+	}
+
+	invalidateGroupInviteCache(req.ChatID)
+	slog.Warn("[VCJoin] VC join/invite failed; requesting fresh invite link", "chat_id", req.ChatID, "track_id", req.TrackID, "error", playErr)
+
+	var freshLink string
+	if groupInviteCreator != nil {
+		freshLink = strings.TrimSpace(groupInviteCreator(bot, req.ChatID))
+	}
+	if freshLink == "" || freshLink == req.InviteLink {
+		slog.Warn("[VCJoin] Unable to obtain fresh invite link for retry (bot may lack invite permission)", "chat_id", req.ChatID)
+		return acc, playErr
+	}
+
+	slog.Info("[VCJoin] Retrying VC playback with freshly created invite link", "chat_id", req.ChatID, "track_id", req.TrackID)
+	req.InviteLink = freshLink
+	return pool.PlayWithFailover(ctx, req, nil)
 }
 
 func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
@@ -539,14 +621,13 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		return nil, assistant.ErrBridgeNotConfigured
 	}
 
-	acc, playErr := pool.PlayWithFailover(ctx, assistant.PlayRequest{
-		ChatID:     chatID,
-		TrackID:    songCopy.TrackID,
-		Title:      songCopy.Name,
-		FilePath:   songCopy.FilePath,
-		Duration:   songCopy.Duration,
-		InviteLink: resolveGroupInviteOrUsername(bot, chatID),
-	}, nil)
+	acc, playErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
+		ChatID:   chatID,
+		TrackID:  songCopy.TrackID,
+		Title:    songCopy.Name,
+		FilePath: songCopy.FilePath,
+		Duration: songCopy.Duration,
+	})
 	if playErr != nil {
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "error", playErr)
 		return nil, playErr

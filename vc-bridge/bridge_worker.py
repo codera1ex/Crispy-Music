@@ -278,72 +278,87 @@ class BridgeWorker:
             await entry.client.resolve_peer(chat_id)
         await entry.client.get_chat(chat_id)
 
-    async def _ensure_group_joined(self, entry: AssistantEntry, chat_id: int, invite_link: str = "") -> None:
+    async def _ensure_group_joined(
+        self,
+        entry: AssistantEntry,
+        chat_id: int,
+        invite_link: str = "",
+        force_invite: bool = False,
+    ) -> None:
         if entry.client is None:
             return
         cache_key = (entry.id, chat_id)
-        if cache_key in self._verified_chats:
+        if not force_invite and cache_key in self._verified_chats:
+            logger.info("[VCJoin] Assistant already verified in chat_id=%s session_id=%s", chat_id, entry.id)
             return
-        try:
-            await self._resolve_and_get_chat(entry, chat_id)
-            self._verified_chats.add(cache_key)
-            return
-        except Exception as exc:
-            if _is_peer_cache_miss(exc):
-                logger.info(
-                    "Peer cache miss for chat_id=%s session_id=%s (%s); warming dialogs cache",
-                    chat_id,
-                    entry.id,
-                    exc,
-                )
-                await self.pool.warm_peer_cache(entry, target_chat_id=chat_id, limit=200)
-                try:
-                    await self._resolve_and_get_chat(entry, chat_id)
-                    self._verified_chats.add(cache_key)
-                    return
-                except Exception as retry_exc:
-                    exc = retry_exc
+        if not force_invite:
+            try:
+                await self._resolve_and_get_chat(entry, chat_id)
+                self._verified_chats.add(cache_key)
+                logger.info("[VCJoin] Assistant already in chat_id=%s session_id=%s (resolved without invite)", chat_id, entry.id)
+                return
+            except Exception as exc:
+                if _is_peer_cache_miss(exc):
+                    logger.info(
+                        "[VCJoin] Peer cache miss for chat_id=%s session_id=%s (%s); warming dialogs cache",
+                        chat_id,
+                        entry.id,
+                        exc,
+                    )
+                    await self.pool.warm_peer_cache(entry, target_chat_id=chat_id, limit=500)
+                    try:
+                        await self._resolve_and_get_chat(entry, chat_id)
+                        self._verified_chats.add(cache_key)
+                        logger.info("[VCJoin] Assistant resolved chat_id=%s session_id=%s after dialog warm", chat_id, entry.id)
+                        return
+                    except Exception as retry_exc:
+                        exc = retry_exc
+        else:
+            exc = BridgeError("USER_NOT_PARTICIPANT", f"assistant not participant in {chat_id}", status_code=400)
 
-            if invite_link:
-                try:
-                    await entry.client.join_chat(invite_link)
-                except Exception as join_exc:
-                    if "USER_ALREADY_PARTICIPANT" not in str(join_exc).upper():
-                        classified = classify_telegram_error(join_exc)
-                        logger.error(
-                            "Failed joining chat_id=%s session_id=%s via invite: code=%s error=%s",
-                            chat_id,
-                            entry.id,
-                            classified.code,
-                            classified.message,
-                        )
-                        raise classified from join_exc
-                try:
-                    await self._resolve_and_get_chat(entry, chat_id)
-                    self._verified_chats.add(cache_key)
-                    return
-                except Exception as post_join_exc:
-                    exc = post_join_exc
+        if invite_link:
+            try:
+                await entry.client.join_chat(invite_link)
+                logger.info("[VCJoin] Assistant joined chat_id=%s session_id=%s via invite link", chat_id, entry.id)
+            except Exception as join_exc:
+                if "USER_ALREADY_PARTICIPANT" in str(join_exc).upper():
+                    logger.info("[VCJoin] Assistant already participant in chat_id=%s session_id=%s", chat_id, entry.id)
+                else:
+                    classified = classify_telegram_error(join_exc)
+                    logger.warning(
+                        "[VCJoin] Failed joining chat_id=%s session_id=%s via invite: code=%s error=%s",
+                        chat_id,
+                        entry.id,
+                        classified.code,
+                        classified.message,
+                    )
+                    raise classified from join_exc
+            try:
+                await self._resolve_and_get_chat(entry, chat_id)
+                self._verified_chats.add(cache_key)
+                return
+            except Exception as post_join_exc:
+                exc = post_join_exc
 
-            classified = classify_telegram_error(exc)
-            if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID"):
-                classified = BridgeError(
-                    classified.code,
-                    (
-                        f"assistant session '{entry.id}' cannot resolve chat {chat_id} "
-                        f"(may not be a member of this group or lacks access_hash/invite access): {classified.message}"
-                    ),
-                    status_code=400,
-                    group_restricted=False,
-                )
-            logger.error(
-                "Group access failed chat_id=%s session_id=%s: code=%s error=%s",
-                chat_id,
-                entry.id,
+        classified = classify_telegram_error(exc)
+        if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID"):
+            classified = BridgeError(
                 classified.code,
-                classified.message,
+                (
+                    f"assistant session '{entry.id}' cannot resolve chat {chat_id} "
+                    f"(may not be a member of this group or lacks access_hash/invite access): {classified.message}"
+                ),
+                status_code=400,
+                group_restricted=False,
             )
-            raise classified from exc
+        logger.error(
+            "[VCJoin] Group access failed chat_id=%s session_id=%s: code=%s error=%s",
+            chat_id,
+            entry.id,
+            classified.code,
+            classified.message,
+        )
+        raise classified from exc
 
     async def play(self, req: dict[str, Any]) -> dict[str, Any]:
         chat_id = int(req["chatId"])
@@ -361,7 +376,22 @@ class BridgeWorker:
 
             pos = float(req.get("positionSec") or 0.0)
             media = _build_media_stream(source, position_sec=pos)
-            await _call_maybe_async(entry.calls.play, chat_id, media)
+            try:
+                await _call_maybe_async(entry.calls.play, chat_id, media)
+            except Exception as play_exc:
+                play_classified = classify_telegram_error(play_exc)
+                if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
+                    self._verified_chats.discard((entry.id, chat_id))
+                    logger.info(
+                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; joining via invite link and retrying",
+                        play_classified.code,
+                        chat_id,
+                        entry.id,
+                    )
+                    await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
+                    await _call_maybe_async(entry.calls.play, chat_id, media)
+                else:
+                    raise
         except BridgeError as be:
             if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))

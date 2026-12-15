@@ -565,14 +565,13 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	if currentEngine == session.EngineVCAssistant {
 		pool := assistant.DefaultPool()
 		vcCtx, cancelVC := context.WithTimeout(context.Background(), 20*time.Second)
-		acc, vcErr := pool.PlayWithFailover(vcCtx, assistant.PlayRequest{
-			ChatID:     chatID,
-			TrackID:    song.TrackID,
-			Title:      song.Name,
-			FilePath:   song.FilePath,
-			Duration:   song.Duration,
-			InviteLink: resolveGroupInviteOrUsername(bot, chatID),
-		}, nil)
+		acc, vcErr := playVCWithInviteRecovery(vcCtx, bot, pool, assistant.PlayRequest{
+			ChatID:   chatID,
+			TrackID:  song.TrackID,
+			Title:    song.Name,
+			FilePath: song.FilePath,
+			Duration: song.Duration,
+		})
 		cancelVC()
 		if vcErr != nil {
 			if reply != nil && reply.Id != 0 {

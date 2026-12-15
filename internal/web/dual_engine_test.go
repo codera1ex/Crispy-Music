@@ -36,15 +36,19 @@ type mockVCDriver struct {
 	stopCalls   int
 	leaveCalls  int
 	playErr     error
+	playFn      func(assistant.PlayRequest) error
 }
 
 func (m *mockVCDriver) Play(_ context.Context, req assistant.PlayRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.playCalls = append(m.playCalls, req)
+	if m.playFn != nil {
+		return m.playFn(req)
+	}
 	if m.playErr != nil {
 		return m.playErr
 	}
-	m.playCalls = append(m.playCalls, req)
 	return nil
 }
 
@@ -564,5 +568,101 @@ func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
 	}
 	if state.Playback.Status != "playing" {
 		t.Fatalf("expected playback status playing after auto-unmute, got %q", state.Playback.Status)
+	}
+}
+
+func TestPlayVCWithInviteRecoveryOnExpiredHash(t *testing.T) {
+	chatID := int64(-1002899628782)
+	invalidateGroupInviteCache(chatID)
+	defer invalidateGroupInviteCache(chatID)
+
+	drv := &mockVCDriver{
+		playFn: func(req assistant.PlayRequest) error {
+			if req.InviteLink == "https://t.me/+expired123" {
+				return &assistant.BridgeError{
+					Code:       "INVITE_HASH_EXPIRED",
+					Message:    "InviteHashExpired: The invite link is no longer valid",
+					StatusCode: 400,
+				}
+			}
+			if req.InviteLink != "https://t.me/+fresh456" {
+				t.Fatalf("unexpected retry invite link %q", req.InviteLink)
+			}
+			return nil
+		},
+	}
+
+	pool := assistant.NewPool([]assistant.AssistantAccount{
+		{ID: "assistant-1", SessionString: "sess-1"},
+	}, drv)
+
+	prevResolver := groupInviteResolver
+	prevCreator := groupInviteCreator
+	creatorCalls := 0
+	groupInviteResolver = func(_ *td.Client, _ int64) string {
+		return "https://t.me/+expired123"
+	}
+	groupInviteCreator = func(_ *td.Client, _ int64) string {
+		creatorCalls++
+		return "https://t.me/+fresh456"
+	}
+	defer func() {
+		groupInviteResolver = prevResolver
+		groupInviteCreator = prevCreator
+	}()
+
+	acc, err := playVCWithInviteRecovery(context.Background(), nil, pool, assistant.PlayRequest{
+		ChatID:  chatID,
+		TrackID: "b8VXFul_Tzs",
+		Title:   "Test Track",
+	})
+	if err != nil {
+		t.Fatalf("expected invite recovery to succeed, got err=%v", err)
+	}
+	if acc == nil || acc.ID != "assistant-1" {
+		t.Fatalf("expected assistant-1, got %+v", acc)
+	}
+	if creatorCalls != 1 {
+		t.Fatalf("expected 1 fresh invite link creation call, got %d", creatorCalls)
+	}
+	drv.mu.Lock()
+	defer drv.mu.Unlock()
+	if len(drv.playCalls) != 2 {
+		t.Fatalf("expected 2 Play calls (stale + fresh retry), got %d", len(drv.playCalls))
+	}
+}
+
+func TestPlayVCAlreadyJoinedSkipsFreshInvite(t *testing.T) {
+	chatID := int64(-1002899628783)
+	drv := &mockVCDriver{}
+	pool := assistant.NewPool([]assistant.AssistantAccount{
+		{ID: "assistant-1", SessionString: "sess-1"},
+	}, drv)
+
+	prevResolver := groupInviteResolver
+	prevCreator := groupInviteCreator
+	creatorCalls := 0
+	groupInviteResolver = func(_ *td.Client, _ int64) string {
+		return "https://t.me/+cached_ok"
+	}
+	groupInviteCreator = func(_ *td.Client, _ int64) string {
+		creatorCalls++
+		return "https://t.me/+unused"
+	}
+	defer func() {
+		groupInviteResolver = prevResolver
+		groupInviteCreator = prevCreator
+	}()
+
+	_, err := playVCWithInviteRecovery(context.Background(), nil, pool, assistant.PlayRequest{
+		ChatID:  chatID,
+		TrackID: "trk-ok",
+		Title:   "Already Joined",
+	})
+	if err != nil {
+		t.Fatalf("expected immediate success for already-joined chat, got err=%v", err)
+	}
+	if creatorCalls != 0 {
+		t.Fatalf("expected 0 fresh invite calls when already joined, got %d", creatorCalls)
 	}
 }
