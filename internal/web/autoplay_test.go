@@ -240,3 +240,81 @@ func TestDuplicateTrackEndRaceDoesNotDoubleAdvance(t *testing.T) {
 		t.Fatalf("expected duplicate track_end race to advance strictly once to trk-2, got %+v", playing)
 	}
 }
+
+func TestRoomStateDoesNotReportPlayingWhenVCStreamInactive(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, _ := setupDualTestEnv(t, drv)
+	chatID := int64(-100944555666)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ghost", Title: "Ghost"})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ghost", Name: "Ghost", FilePath: "/tmp/g.m4a", Duration: 120})
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineVCAssistant
+	activeRoom.leaseHandle = h
+	activeRoom.currentTrackID = "trk-ghost"
+	activeRoom.Status = "playing"
+	activeRoom.vcStreamActive = false
+	activeRoom.mu.Unlock()
+
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.Playback.Status == "playing" {
+		t.Fatalf("expected room_state NOT to report playing while vcStreamActive is false, got %q", state.Playback.Status)
+	}
+}
+
+func TestVCAssistantAutoplayAdvancesEvenIfLocalEngineUnset(t *testing.T) {
+	drv := &mockVCDriver{}
+	mgr, pool := setupDualTestEnv(t, drv)
+	chatID := int64(-100955666777)
+	t.Cleanup(func() {
+		room.ChatCache.ClearChat(chatID)
+		Manager.Stop(nil, chatID)
+	})
+
+	audioFile := filepath.Join(t.TempDir(), "auto_recover.m4a")
+	if err := os.WriteFile(audioFile, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recs := []utils.GetUrlTrack{
+		{Id: "vc-rec-1", Title: "Recovered Auto", Url: "https://www.youtube.com/watch?v=rec1", Duration: 180, Platform: utils.YouTube},
+	}
+	setupAutoplayTestHooks(t, recs, audioFile)
+
+	ctx := context.Background()
+	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
+	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "seed-rec", Title: "Seed Rec"})
+	pool.MarkActive("vc-1", chatID)
+
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "seed-rec", Name: "Seed Rec", FilePath: audioFile, Duration: 180, Platform: utils.YouTube})
+	room.ChatCache.SetAutoplay(chatID, true)
+
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	activeRoom.activeEngine = session.EngineNone
+	activeRoom.currentTrackID = "seed-rec"
+	activeRoom.Status = "playing"
+	activeRoom.mu.Unlock()
+
+	if err := playNextForTrack(nil, chatID, "seed-rec"); err != nil {
+		t.Fatalf("playNextForTrack failed: %v", err)
+	}
+
+	drv.mu.Lock()
+	played := len(drv.playCalls)
+	drv.mu.Unlock()
+	if played != 1 {
+		t.Fatalf("expected VC driver Play to be called once after session engine lookup, got %d", played)
+	}
+	state := Manager.GetRoomStateData(nil, chatID)
+	if state.Playback.Status != "playing" || state.ActiveEngine != string(session.EngineVCAssistant) {
+		t.Fatalf("expected active vc_assistant playing state, got engine=%q status=%q", state.ActiveEngine, state.Playback.Status)
+	}
+}

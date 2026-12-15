@@ -149,7 +149,7 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	}
 
 	if nextSong := activeRoom.nextQueuedOrPrepared(chatID); nextSong != nil {
-		activeRoom.startNextLocked(nextSong)
+		activeRoom.prepareNextLocked(nextSong)
 		activeRoom.mu.Unlock()
 		return playTrack(bot, chatID, nextSong)
 	}
@@ -278,6 +278,15 @@ func (r *RoomState) clearUpNext(chatID int64) {
 	r.nextTracks = nil
 }
 
+func (r *RoomState) prepareNextLocked(next *utils.PlayerCache) {
+	r.currentTrackID = next.TrackID
+	r.Status = "loading"
+	r.vcStreamActive = false
+	r.Position = 0
+	r.ServerTime = time.Now().UnixMilli()
+	r.isTransitioning = false
+}
+
 func (r *RoomState) startNextLocked(next *utils.PlayerCache) {
 	r.currentTrackID = next.TrackID
 	r.Status = "playing"
@@ -395,7 +404,7 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 		}
 	}
 	if next := activeRoom.nextQueuedOrPrepared(chatID); next != nil {
-		activeRoom.startNextLocked(next)
+		activeRoom.prepareNextLocked(next)
 		activeRoom.mu.Unlock()
 		return playTrack(bot, chatID, next)
 	}
@@ -438,12 +447,12 @@ func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 		return nil
 	}
 	var reply *td.Message
-	var err error
 	if bot != nil {
-		reply, err = bot.SendMessage(chatID, fmt.Sprintf("<blockquote>✦ <b>MELODY MUSIC</b> · <code>SYNCING</code><br/>🎵 <b>%s</b><br/><i>Preparing room &amp; audio stream…</i></blockquote>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+		var err error
+		reply, err = bot.SendMessage(chatID, fmt.Sprintf("<blockquote>✦ <b>ᴍᴇʟᴏᴅʏ ᴍᴜsɪᴄ</b> · <code>SYNCING</code>\n🎵 <b>%s</b>\nPreparing room &amp; audio stream…</blockquote>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
 		if err != nil {
-			slog.Info("[PlayTrack] Failed to send message", "error", err)
-			return err
+			slog.Warn("[PlayTrack] Failed to send syncing message; continuing playback", "chat_id", chatID, "error", err)
+			reply = nil
 		}
 	}
 
@@ -472,10 +481,26 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.currentTrackID = song.TrackID
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.Status = "loading"
+	activeRoom.vcStreamActive = false
 	activeRoom.Position = 0
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.isTransitioning = false
 	activeRoom.mu.Unlock()
+
+	if currentEngine != session.EngineVCAssistant {
+		if eff, doc := activeEngineForChat(chatID); eff == session.EngineVCAssistant {
+			currentEngine = eff
+			if currentAssistant == "" && doc != nil {
+				currentAssistant = doc.AssistantID
+			}
+			activeRoom.mu.Lock()
+			activeRoom.activeEngine = session.EngineVCAssistant
+			if activeRoom.assistantID == "" {
+				activeRoom.assistantID = currentAssistant
+			}
+			activeRoom.mu.Unlock()
+		}
+	}
 
 	var webHandle *session.LeaseHandle
 	var webNeedCommit bool
@@ -569,6 +594,10 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			activeRoom.assistantID = acc.ID
 			activeRoom.mu.Unlock()
 		}
+		activeRoom.mu.Lock()
+		activeRoom.vcStreamActive = true
+		activeRoom.vcMuted = false
+		activeRoom.mu.Unlock()
 	} else {
 		commitCtx, cancelCommit := context.WithTimeout(context.Background(), 3*time.Second)
 		if webNeedCommit {

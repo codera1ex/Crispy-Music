@@ -86,10 +86,11 @@ type RoomState struct {
 	autoplaySeed    *utils.PlayerCache
 	autoplayCancel  context.CancelFunc
 	leaseHandle     *session.LeaseHandle
-	activeEngine    session.EngineType
-	assistantID     string
-	vcMuted         bool
-	heartbeatCancel context.CancelFunc
+	activeEngine        session.EngineType
+	assistantID         string
+	vcMuted             bool
+	vcStreamActive      bool
+	heartbeatCancel     context.CancelFunc
 }
 
 type RoomPlayerManager struct {
@@ -365,6 +366,7 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""
 	activeRoom.vcMuted = false
+	activeRoom.vcStreamActive = false
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
@@ -433,6 +435,7 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	pos := activeRoom.Position
 	sTime := activeRoom.ServerTime
 	vcMuted := activeRoom.vcMuted
+	vcStreamActive := activeRoom.vcStreamActive
 	autoplaySeed := activeRoom.autoplaySeed
 	preparedTracks := append([]*utils.PlayerCache(nil), activeRoom.nextTracks...)
 	autoplayState := room.ChatCache.GetAutoplay(chatID)
@@ -506,7 +509,11 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	effEngine, sessionDoc := activeEngineForChat(chatID)
 	var vcSession *VCSessionInfo
 	if effEngine == session.EngineVCAssistant {
-		if playingTrack == nil && !vcMuted && status == "stopped" {
+		if !vcStreamActive && status == "playing" {
+			status = "stopped"
+			pos = 0
+		}
+		if playingTrack == nil && !vcMuted && vcStreamActive && status == "stopped" {
 			activeRoom.mu.Lock()
 			if activeRoom.Status == "playing" {
 				status = "playing"

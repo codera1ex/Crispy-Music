@@ -369,6 +369,7 @@ func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64) 
 	activeRoom.leaseHandle = nil
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""
+	activeRoom.vcStreamActive = false
 	disk.SetPlaying(chatID, "")
 	activeRoom.isTransitioning = false
 	activeRoom.transitionID++
@@ -568,6 +569,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.leaseHandle = handle
 	activeRoom.assistantID = acc.ID
 	activeRoom.vcMuted = false
+	activeRoom.vcStreamActive = true
 	activeRoom.startLeaseHeartbeatLocked(bot, handle, acc.ID)
 	activeRoom.mu.Unlock()
 
