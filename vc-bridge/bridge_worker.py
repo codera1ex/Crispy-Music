@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -189,11 +190,11 @@ class WebhookEmitter:
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
     is_remote = source.startswith("http://") or source.startswith("https://")
     if is_remote:
-        # Smooth network buffering + single-threaded decode so jitter does not cause audio glitches.
-        ffmpeg_params = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 -analyzeduration 2000000 -probesize 131072 -threads 1"
+        # Smooth network buffering + input queue + single-threaded decode to prevent jitter glitches.
+        ffmpeg_params = "-thread_queue_size 1024 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 -analyzeduration 2000000 -probesize 131072 -threads 1"
     else:
-        # Local files read directly from disk; avoid +nobuffer/low_delay which can cause packet starvation.
-        ffmpeg_params = "-threads 1"
+        # Local files read from disk with a 512-packet input queue and 1 decode thread.
+        ffmpeg_params = "-thread_queue_size 512 -threads 1"
     if position_sec > 0:
         ffmpeg_params = f"-ss {int(position_sec)} {ffmpeg_params}"
     try:
@@ -376,12 +377,15 @@ class BridgeWorker:
 
         entry = self._resolve_entry(assistant_id, session_string=session_string)
         invite_link = str(req.get("inviteLink") or req.get("chat_invite_link") or req.get("invite_link") or "").strip()
+        t_start = time.monotonic()
+        t_play_ms = 0.0
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             await self._ensure_group_joined(entry, chat_id, invite_link)
 
             pos = float(req.get("positionSec") or 0.0)
             media = _build_media_stream(source, position_sec=pos)
+            t_calls = time.monotonic()
             try:
                 await _call_maybe_async(entry.calls.play, chat_id, media)
             except Exception as play_exc:
@@ -398,6 +402,7 @@ class BridgeWorker:
                     await _call_maybe_async(entry.calls.play, chat_id, media)
                 else:
                     raise
+            t_play_ms = (time.monotonic() - t_calls) * 1000.0
         except BridgeError as be:
             if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))
@@ -434,11 +439,24 @@ class BridgeWorker:
             paused=False,
         )
 
-        try:
-            count = await self._count_human_participants(entry, chat_id)
-            await self.webhook.emit_participants(chat_id, entry.id, count)
-        except Exception:
-            pass
+        total_ms = (time.monotonic() - t_start) * 1000.0
+        logger.info(
+            "[VCTiming] chat_id=%s session_id=%s track_id=%s total_ms=%.1f calls_play_ms=%.1f",
+            chat_id,
+            entry.id,
+            req.get("trackId") or "",
+            total_ms,
+            t_play_ms,
+        )
+
+        async def _emit_participants_bg() -> None:
+            try:
+                count = await self._count_human_participants(entry, chat_id)
+                await self.webhook.emit_participants(chat_id, entry.id, count)
+            except Exception:
+                pass
+
+        asyncio.create_task(_emit_participants_bg())
 
         return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
 

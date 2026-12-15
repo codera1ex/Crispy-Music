@@ -296,7 +296,16 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	}
 
 	if saveCache.FilePath == "" {
-		dlResult, err := stream.DlCachedTrack(&saveCache, c, nil)
+		pool := assistant.DefaultPool()
+		var (
+			dlResult string
+			err      error
+		)
+		if chatId < 0 && pool.HasAssistants() && pool.Driver() != nil {
+			dlResult, err = stream.DlCachedTrackForVC(&saveCache, c, nil)
+		} else {
+			dlResult, err = stream.DlCachedTrack(&saveCache, c, nil)
+		}
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
 			room.ChatCache.RemoveCurrentSong(chatId)

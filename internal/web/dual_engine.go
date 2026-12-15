@@ -743,12 +743,24 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 }
 
 func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.PlayerCache) {
+	prewarmDL := trackDownloader
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	isVC := activeRoom.activeEngine == session.EngineVCAssistant
+	activeRoom.mu.Unlock()
+	if isVC {
+		prewarmDL = vcTrackDownloader
+	}
+
 	queue := room.ChatCache.GetQueue(chatID)
 	if len(queue) >= 2 && queue[1] != nil {
 		nextTrack := *queue[1]
 		if nextTrack.TrackID != "" && nextTrack.FilePath == "" {
 			go func() {
-				dlPath, err := trackDownloader(&nextTrack, bot)
+				if isVC {
+					time.Sleep(1500 * time.Millisecond)
+				}
+				dlPath, err := prewarmDL(&nextTrack, bot)
 				if err != nil || dlPath == "" {
 					return
 				}
@@ -813,7 +825,10 @@ func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.Play
 		}
 
 		if nextTrack != nil && nextTrack.TrackID != "" && nextTrack.FilePath == "" {
-			dlPath, err := trackDownloader(nextTrack, bot)
+			if isVC {
+				time.Sleep(1500 * time.Millisecond)
+			}
+			dlPath, err := prewarmDL(nextTrack, bot)
 			if err != nil || dlPath == "" {
 				return
 			}
