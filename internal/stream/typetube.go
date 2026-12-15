@@ -248,6 +248,9 @@ func (c *httpTypeTubeClient) DownloadAudio(ctx context.Context, videoIDOrURL, de
 	}
 	req.Header.Set("X-API-Key", config.TypeTubeAPIKey)
 	req.Header.Set("Authorization", "Bearer "+config.TypeTubeAPIKey)
+	if cluster := strings.TrimSpace(config.TypeTubeCluster); cluster != "" {
+		req.Header.Set("X-TypeTube-Cluster", cluster)
+	}
 
 	resp, err := c.dlClient.Do(req)
 	if err != nil {
