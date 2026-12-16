@@ -50,16 +50,22 @@ var (
 		{R: 45, G: 212, B: 191, A: 115},  // soft teal
 	}
 
-	parsedGridFontOnce sync.Once
-	parsedGridFont     *opentype.Font
-	parsedGridFontErr  error
+	parsedGridFontMu sync.Mutex
+	parsedGridFont   *opentype.Font
 )
 
 func loadGridFont() (*opentype.Font, error) {
-	parsedGridFontOnce.Do(func() {
-		parsedGridFont, parsedGridFontErr = opentype.Parse(gobold.TTF)
-	})
-	return parsedGridFont, parsedGridFontErr
+	parsedGridFontMu.Lock()
+	defer parsedGridFontMu.Unlock()
+	if parsedGridFont != nil {
+		return parsedGridFont, nil
+	}
+	f, err := opentype.Parse(gobold.TTF)
+	if err != nil {
+		return nil, err
+	}
+	parsedGridFont = f
+	return parsedGridFont, nil
 }
 
 // RenderWordGridPNG renders the 8x8 Word Grid board as a crisp 960x960 PNG image
@@ -119,6 +125,14 @@ func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 	}
 
 	// Draw anti-aliased uppercase letters on top of grid lines and pastel capsules.
+	// Use 'H' cap-height midpoint so letters with descenders (like 'Q') stay aligned on the same baseline.
+	var refMidY fixed.Int26_6
+	hasRefMidY := false
+	if hBounds, _, ok := face.GlyphBounds('H'); ok {
+		refMidY = (hBounds.Min.Y + hBounds.Max.Y) / 2
+		hasRefMidY = true
+	}
+
 	drawer := &font.Drawer{
 		Dst:  img,
 		Src:  image.NewUniform(gridLetterColor),
@@ -138,9 +152,13 @@ func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 					Y: fixed.I(int(math.Round(cy))) + fixed.I(16),
 				}
 			} else {
+				midY := (bounds.Min.Y + bounds.Max.Y) / 2
+				if hasRefMidY {
+					midY = refMidY
+				}
 				drawer.Dot = fixed.Point26_6{
 					X: fixed.I(int(math.Round(cx))) - (bounds.Min.X+bounds.Max.X)/2,
-					Y: fixed.I(int(math.Round(cy))) - (bounds.Min.Y+bounds.Max.Y)/2,
+					Y: fixed.I(int(math.Round(cy))) - midY,
 				}
 			}
 			drawer.DrawString(string(ch))
@@ -166,11 +184,11 @@ func drawGridLinesAndRoundedBorder(img *image.RGBA) {
 	x1 := gridOuterMargin + gridBoardSpan
 	y1 := gridOuterMargin + gridBoardSpan
 
-	// Internal 2px vertical & horizontal grid lines clipped to the rounded rectangle.
+	// Internal symmetric 2px vertical & horizontal grid lines clipped to the rounded rectangle.
 	for i := 1; i < GridSize; i++ {
 		gx := x0 + i*gridCellSize
 		for y := y0 + 2; y < y1-1; y++ {
-			for dx := 0; dx < 2; dx++ {
+			for dx := -1; dx <= 0; dx++ {
 				if insideRoundedRect(gx+dx, y, x0, y0, x1, y1, gridCornerRad) {
 					img.Set(gx+dx, y, gridLineColor)
 				}
@@ -178,7 +196,7 @@ func drawGridLinesAndRoundedBorder(img *image.RGBA) {
 		}
 		gy := y0 + i*gridCellSize
 		for x := x0 + 2; x < x1-1; x++ {
-			for dy := 0; dy < 2; dy++ {
+			for dy := -1; dy <= 0; dy++ {
 				if insideRoundedRect(x, gy+dy, x0, y0, x1, y1, gridCornerRad) {
 					img.Set(x, gy+dy, gridLineColor)
 				}

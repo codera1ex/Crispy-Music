@@ -141,6 +141,13 @@ func TestIsQuickWordCandidateAndManagerDebounceTimeout(t *testing.T) {
 	if _, dupErr := mgr.StartGame(-100999, nil); dupErr != ErrGameAlreadyActive {
 		t.Fatalf("expected ErrGameAlreadyActive, got %v", dupErr)
 	}
+	if mgr.HasActiveGame(-100999) {
+		t.Fatal("expected HasActiveGame=false before board message is ready")
+	}
+	mgr.SetBoardMessageID(-100999, 1001)
+	if !mgr.HasActiveGame(-100999) {
+		t.Fatal("expected HasActiveGame=true after SetBoardMessageID")
+	}
 
 	// Three rapid guesses fire 1 immediate edit and coalesce the remaining two into 1 trailing edit.
 	var edits atomic.Int32
@@ -239,21 +246,54 @@ func TestCategoriesStarterFeedbackTrackingAndCooldown(t *testing.T) {
 		if cat.Name == "" || len(cat.Words) < 20 {
 			t.Fatalf("category %q invalid (words=%d)", cat.Name, len(cat.Words))
 		}
+		seen := make(map[string]*PlacedWord, len(cat.Words))
+		for _, w := range cat.Words {
+			if w != strings.ToUpper(w) || !IsQuickWordCandidate(w) {
+				t.Fatalf("category %q has invalid word %q", cat.Name, w)
+			}
+			if hasSubstringConflict(w, seen) {
+				t.Fatalf("category %q has duplicate/substring/reverse conflict on %q", cat.Name, w)
+			}
+			seen[w] = &PlacedWord{Word: w}
+		}
 	}
 
 	mgr := NewGameManagerWithCooldown(time.Minute, 10*time.Millisecond, 30*time.Second)
+
+	// AbortGame must not trigger the 30s post-round cooldown.
+	if _, err := mgr.StartGame(-100321, nil); err != nil {
+		t.Fatalf("StartGame for abort failed: %v", err)
+	}
+	mgr.AbortGame(-100321)
+
 	g, err := mgr.StartGame(-100321, nil)
 	if err != nil {
-		t.Fatalf("StartGame failed: %v", err)
+		t.Fatalf("StartGame after AbortGame failed: %v", err)
 	}
 	if g.Category == "" {
 		t.Fatal("expected non-empty Category on WordGridGame")
+	}
+	mgr.SetBoardMessage(-100321, 1002, true)
+	if !g.BoardIsText {
+		t.Fatal("expected BoardIsText=true after SetBoardMessage(..., true)")
 	}
 
 	// Starter tracking (open /new, starter or admin /endgame).
 	mgr.SetStarter(-100321, 4242)
 	if !mgr.IsStarter(-100321, 4242) || mgr.IsStarter(-100321, 9999) {
 		t.Fatal("starter tracking mismatch")
+	}
+
+	// TryAcquireMediaRefresh cooldown + RefundMediaRefresh.
+	if sum, rem, ok := mgr.TryAcquireMediaRefresh(-100321, 50*time.Millisecond); !ok || rem != 0 || sum == nil {
+		t.Fatalf("expected initial TryAcquireMediaRefresh to succeed, got ok=%v rem=%v", ok, rem)
+	}
+	if _, rem, ok := mgr.TryAcquireMediaRefresh(-100321, 50*time.Millisecond); ok || rem <= 0 {
+		t.Fatalf("expected second TryAcquireMediaRefresh to be throttled, got ok=%v rem=%v", ok, rem)
+	}
+	mgr.RefundMediaRefresh(-100321)
+	if _, _, ok := mgr.TryAcquireMediaRefresh(-100321, 50*time.Millisecond); !ok {
+		t.Fatal("expected TryAcquireMediaRefresh to succeed after RefundMediaRefresh")
 	}
 
 	// LastFeedbackMsgID swap tracking.
@@ -271,11 +311,29 @@ func TestCategoriesStarterFeedbackTrackingAndCooldown(t *testing.T) {
 	if summary.Category != g.Category || summary.LastFeedbackMsgID != 202 {
 		t.Fatalf("unexpected summary metadata: category=%q feedback=%d", summary.Category, summary.LastFeedbackMsgID)
 	}
+	if prev := mgr.SwapFeedbackMessageID(-100321, 303); prev != 0 {
+		t.Fatalf("expected SwapFeedbackMessageID after EndGame to return 0, got %d", prev)
+	}
+	if _, _, ok := mgr.TryAcquireMediaRefresh(-100321, 50*time.Millisecond); ok {
+		t.Fatal("expected TryAcquireMediaRefresh after EndGame to return false")
+	}
 
 	// 30s per-chat cooldown blocks immediate restart.
 	_, cdErr := mgr.StartGame(-100321, nil)
 	var cooldown *CooldownError
 	if !errors.As(cdErr, &cooldown) || cooldown.Remaining <= 0 {
 		t.Fatalf("expected CooldownError after EndGame, got %v", cdErr)
+	}
+}
+
+func TestWordGridNilGuardsAndPNGError(t *testing.T) {
+	if (*RoundSummary)(nil).FormatMaskedHints() != "" {
+		t.Fatal("expected empty masked hints for nil RoundSummary")
+	}
+	if (*WordGridGame)(nil).FormatMaskedHints() != "" || (*WordGridGame)(nil).FormatGrid() != "" {
+		t.Fatal("expected empty output for nil WordGridGame")
+	}
+	if _, err := RenderWordGridPNG(nil); err == nil {
+		t.Fatal("expected RenderWordGridPNG(nil) to return an error")
 	}
 }

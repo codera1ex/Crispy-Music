@@ -88,7 +88,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	stream.RegisterCookieExpiryNotifier(func(cookieFile, reason string) { sendCookieExpiryAlert(c, cookieFile, reason) })
 
 	c.AddUpdateNewMessageHandlerGroup(recordIncomingMessageActivity, nil, -1)
-	c.AddUpdateNewMessageHandlerGroup(handleWordGridGuess, nil, -1)
+	c.AddUpdateNewMessageHandlerGroup(handleWordGridGuess, nil, 0)
 	c.AddUpdateMessageContentHandlerGroup(syncUpdatedCacheChannelMessage, nil, -1)
 	c.AddUpdateNewCallbackQueryHandlerGroup(recordTelegramChatContext, nil, -1)
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))

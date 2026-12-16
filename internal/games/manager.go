@@ -49,15 +49,16 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 	}
 }
 
-// HasActiveGame returns true in O(1) if chatID currently has an active Word Grid round.
+// HasActiveGame returns true in O(1) if chatID currently has a ready, active Word Grid round.
 func (m *GameManager) HasActiveGame(chatID int64) bool {
-	if m == nil || chatID == 0 {
+	g := m.getGame(chatID)
+	if g == nil {
 		return false
 	}
-	m.mu.RLock()
-	g := m.games[chatID]
-	m.mu.RUnlock()
-	return g != nil
+	g.mu.Lock()
+	active := !g.Ended && g.Ready
+	g.mu.Unlock()
+	return active
 }
 
 func (m *GameManager) getGame(chatID int64) *WordGridGame {
@@ -99,11 +100,22 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		m.mu.Unlock()
 		return nil, ErrGameAlreadyActive
 	}
-	if m.newGameCooldown > 0 && !m.lastEndedAt[chatID].IsZero() {
-		if elapsed := time.Since(m.lastEndedAt[chatID]); elapsed < m.newGameCooldown {
-			rem := m.newGameCooldown - elapsed
-			m.mu.Unlock()
-			return nil, &CooldownError{Remaining: rem}
+	if m.newGameCooldown > 0 {
+		if endedAt := m.lastEndedAt[chatID]; !endedAt.IsZero() {
+			if elapsed := time.Since(endedAt); elapsed < m.newGameCooldown {
+				rem := m.newGameCooldown - elapsed
+				m.mu.Unlock()
+				return nil, &CooldownError{Remaining: rem}
+			}
+		}
+		delete(m.lastEndedAt, chatID)
+		if len(m.lastEndedAt) > 256 {
+			now := time.Now()
+			for cid, ts := range m.lastEndedAt {
+				if now.Sub(ts) >= m.newGameCooldown {
+					delete(m.lastEndedAt, cid)
+				}
+			}
 		}
 	}
 	m.games[chatID] = game
@@ -123,7 +135,9 @@ func (m *GameManager) SetStarter(chatID, userID int64) {
 		return
 	}
 	g.mu.Lock()
-	g.StartedBy = userID
+	if !g.Ended {
+		g.StartedBy = userID
+	}
 	g.mu.Unlock()
 }
 
@@ -158,14 +172,25 @@ func (m *GameManager) SwapFeedbackMessageID(chatID, newMsgID int64) int64 {
 	return prev
 }
 
-// SetBoardMessageID records the Telegram message ID of the posted grid board.
+// SetBoardMessageID records the Telegram message ID of the posted photo grid board and marks the game ready.
 func (m *GameManager) SetBoardMessageID(chatID, msgID int64) {
+	m.SetBoardMessage(chatID, msgID, false)
+}
+
+// SetBoardMessage records the Telegram message ID and type (photo vs text fallback) and marks the game ready.
+func (m *GameManager) SetBoardMessage(chatID, msgID int64, isText bool) {
 	g := m.getGame(chatID)
-	if g == nil || msgID == 0 {
+	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	g.BoardMessageID = msgID
+	if !g.Ended {
+		if msgID != 0 {
+			g.BoardMessageID = msgID
+		}
+		g.BoardIsText = isText
+		g.Ready = true
+	}
 	g.mu.Unlock()
 }
 
@@ -193,14 +218,60 @@ func (m *GameManager) TryAcquireMediaRefresh(chatID int64, cooldown time.Duratio
 	if g.Ended {
 		return nil, 0, false
 	}
-	if cooldown > 0 && !g.lastMediaRefresh.IsZero() {
-		elapsed := time.Since(g.lastMediaRefresh)
+	if cooldown > 0 && !g.lastPhotoEdit.IsZero() {
+		elapsed := time.Since(g.lastPhotoEdit)
 		if elapsed < cooldown {
 			return nil, cooldown - elapsed, false
 		}
 	}
-	g.lastMediaRefresh = time.Now()
+	g.lastMediaRefresh = g.lastPhotoEdit
+	g.lastPhotoEdit = time.Now()
+	g.editSeq++
 	return g.SummaryLocked(false), 0, true
+}
+
+// RefundMediaRefresh restores the previous photo-edit timestamp when a manual refresh fails.
+func (m *GameManager) RefundMediaRefresh(chatID int64) {
+	g := m.getGame(chatID)
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if !g.Ended {
+		g.lastPhotoEdit = g.lastMediaRefresh
+	}
+	g.mu.Unlock()
+}
+
+// IsBoardEditCurrent returns true if chatID still has an active, unended round at editSeq.
+func (m *GameManager) IsBoardEditCurrent(chatID int64, editSeq uint64) bool {
+	g := m.getGame(chatID)
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	ok := !g.Ended && g.Ready && g.editSeq == editSeq
+	g.mu.Unlock()
+	return ok
+}
+
+// AbortGame removes an unposted/failed game without triggering the post-round cooldown.
+func (m *GameManager) AbortGame(chatID int64) {
+	m.mu.Lock()
+	g := m.games[chatID]
+	if g != nil {
+		delete(m.games, chatID)
+	}
+	m.mu.Unlock()
+
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.Ended = true
+	g.editSeq++
+	stopTimersLocked(g)
+	g.mu.Unlock()
 }
 
 // EndGame terminates an active round early and returns its final RoundSummary.
@@ -223,6 +294,7 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 		return nil, false
 	}
 	g.Ended = true
+	g.editSeq++
 	stopTimersLocked(g)
 	summary := g.SummaryLocked(false)
 	g.mu.Unlock()
@@ -244,7 +316,7 @@ func (m *GameManager) ProcessGuess(
 	}
 
 	g.mu.Lock()
-	if g.Ended {
+	if g.Ended || !g.Ready {
 		g.mu.Unlock()
 		return GuessOutcome{Result: GuessInvalid}, nil
 	}
@@ -259,6 +331,7 @@ func (m *GameManager) ProcessGuess(
 
 	if outcome.Completed {
 		g.Ended = true
+		g.editSeq++
 		stopTimersLocked(g)
 		summary := g.SummaryLocked(false)
 		g.mu.Unlock()
@@ -317,6 +390,7 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 		return
 	}
 	target.Ended = true
+	target.editSeq++
 	stopTimersLocked(target)
 	summary := target.SummaryLocked(true)
 	cb := target.onTimeout
@@ -331,13 +405,14 @@ func (m *GameManager) scheduleBoardEditLocked(g *WordGridGame, onBoardEdit func(
 	if onBoardEdit == nil {
 		return
 	}
-	if g.lastBoardEdit.IsZero() || time.Since(g.lastBoardEdit) >= m.editInterval {
+	if g.lastPhotoEdit.IsZero() || time.Since(g.lastPhotoEdit) >= m.editInterval {
 		if g.boardEditTimer != nil {
 			g.boardEditTimer.Stop()
 			g.boardEditTimer = nil
 		}
 		g.dirtyBoard = false
-		g.lastBoardEdit = time.Now()
+		g.lastPhotoEdit = time.Now()
+		g.editSeq++
 		summary := g.SummaryLocked(false)
 		go onBoardEdit(summary)
 		return
@@ -345,7 +420,7 @@ func (m *GameManager) scheduleBoardEditLocked(g *WordGridGame, onBoardEdit func(
 	if g.boardEditTimer != nil {
 		return
 	}
-	delay := m.editInterval - time.Since(g.lastBoardEdit)
+	delay := m.editInterval - time.Since(g.lastPhotoEdit)
 	if delay <= 0 {
 		delay = m.editInterval
 	}
@@ -357,7 +432,8 @@ func (m *GameManager) scheduleBoardEditLocked(g *WordGridGame, onBoardEdit func(
 			return
 		}
 		g.dirtyBoard = false
-		g.lastBoardEdit = time.Now()
+		g.lastPhotoEdit = time.Now()
+		g.editSeq++
 		summary := g.SummaryLocked(false)
 		g.mu.Unlock()
 

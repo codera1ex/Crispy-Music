@@ -104,11 +104,14 @@ type WordGridGame struct {
 	TargetsFoundCount int
 	BonusFoundCount   int
 	Scores            map[int64]*PlayerScore
+	Ready             bool
+	BoardIsText       bool
 	Ended             bool
 
 	boardEditTimer   *time.Timer
-	lastBoardEdit    time.Time
+	lastPhotoEdit    time.Time
 	lastMediaRefresh time.Time
+	editSeq          uint64
 	dirtyBoard       bool
 	inactivityTimer  *time.Timer
 	onTimeout        func(chatID int64, summary *RoundSummary)
@@ -119,6 +122,8 @@ type RoundSummary struct {
 	ChatID            int64
 	Category          string
 	BoardMessageID    int64
+	BoardIsText       bool
+	EditSeq           uint64
 	LastFeedbackMsgID int64
 	Grid              [GridSize][GridSize]rune
 	GridText       string
@@ -185,7 +190,7 @@ var curatedWordCategories = []WordCategory{
 	{
 		Name: "🌿 Nature & Weather",
 		Words: []string{
-			"RAIN", "SNOW", "WIND", "STORM", "CLOUD", "FROST", "THUNDER", "BREEZE",
+			"HAIL", "SNOW", "WIND", "STORM", "CLOUD", "FROST", "THUNDER", "BREEZE",
 			"RIVER", "OCEAN", "FOREST", "JUNGLE", "MEADOW", "LEAF", "BLOOM", "PETAL",
 			"ROOT", "CEDAR", "MAPLE", "WILLOW", "FERN", "MOSS", "PEBBLE", "GLACIER",
 			"SUNSET", "DAWN", "RAINBOW", "MIST",
@@ -483,6 +488,9 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 }
 
 func recordPlayerScore(game *WordGridGame, userID int64, name string, points int) {
+	if userID <= 0 {
+		return
+	}
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("User %d", userID)
 	}
@@ -499,6 +507,15 @@ func recordPlayerScore(game *WordGridGame, userID int64, name string, points int
 
 // FormatGrid returns a clean monospace 8x8 representation of the board.
 func (g *WordGridGame) FormatGrid() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.formatGridLocked()
+}
+
+func (g *WordGridGame) formatGridLocked() string {
 	var b strings.Builder
 	for r := 0; r < GridSize; r++ {
 		if r > 0 {
@@ -582,9 +599,11 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		ChatID:            g.ChatID,
 		Category:          g.Category,
 		BoardMessageID:    g.BoardMessageID,
+		BoardIsText:       g.BoardIsText,
+		EditSeq:           g.editSeq,
 		LastFeedbackMsgID: g.LastFeedbackMsgID,
 		Grid:              g.Grid,
-		GridText:       g.FormatGrid(),
+		GridText:          g.formatGridLocked(),
 		TargetsFound:   g.TargetsFoundCount,
 		TotalTargets:   len(g.TargetWords),
 		BonusFound:     g.BonusFoundCount,
