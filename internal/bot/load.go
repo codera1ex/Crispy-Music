@@ -82,6 +82,15 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("endgame", endWordGridHandler)
 	register("gridquiet", toggleWordGridQuietHandler)
 	register("wgquiet", toggleWordGridQuietHandler)
+	register("balance", balanceHandler)
+	register("coins", balanceHandler)
+	register("wallet", balanceHandler)
+	register("topcoins", topCoinsHandler)
+	register("rich", topCoinsHandler)
+	register("eco_inspect", ecoInspectHandler)
+	register("eco_freeze", ecoFreezeHandler)
+	register("eco_unfreeze", ecoUnfreezeHandler)
+	register("eco_adjust", ecoAdjustHandler)
 
 	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
@@ -115,6 +124,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	c.OnUpdateNewChosenInlineResult(chosenInlineResultHandler, nil)
 	c.OnUpdateNewInlineCallbackQuery(inlineCallbackHandler, nil)
 
+	initEconomy(c)
 	initWordGridPersistenceAndNotify(c)
 	c.Logger.Debug("Handlers loaded successfully")
 }

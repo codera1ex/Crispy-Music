@@ -12,20 +12,24 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
-// StateStore persists active Word Grid chats across restarts and per-chat quiet-mode settings.
+// StateStore persists active Word Grid chats across restarts, quiet-mode settings, and group coin cooldowns.
 type StateStore interface {
 	AddActiveChat(chatID int64)
 	RemoveActiveChat(chatID int64)
 	PopAllActiveChats() []int64
 	GetQuietInvalid(chatID int64) (bool, bool)
 	SetQuietInvalid(chatID int64, quiet bool)
+	GetGroupCoinCooldownAt(chatID int64) (time.Time, bool)
+	SetGroupCoinCooldownAt(chatID int64, ts time.Time)
 }
 
 type persistedState struct {
-	ActiveChats []int64        `json:"activeChats"`
-	QuietChats  map[int64]bool `json:"quietChats,omitempty"`
+	ActiveChats       []int64              `json:"activeChats"`
+	QuietChats        map[int64]bool       `json:"quietChats,omitempty"`
+	GroupCoinCooldown map[int64]time.Time  `json:"groupCoinCooldown,omitempty"`
 }
 
 // FileStateStore is a thread-safe, atomic-write JSON persistence store for Word Grid state.
@@ -41,7 +45,8 @@ func NewFileStateStore(path string) *FileStateStore {
 	s := &FileStateStore{
 		path: path,
 		state: persistedState{
-			QuietChats: make(map[int64]bool),
+			QuietChats:        make(map[int64]bool),
+			GroupCoinCooldown: make(map[int64]time.Time),
 		},
 	}
 	s.load()
@@ -66,6 +71,9 @@ func (s *FileStateStore) load() {
 	}
 	if parsed.QuietChats == nil {
 		parsed.QuietChats = make(map[int64]bool)
+	}
+	if parsed.GroupCoinCooldown == nil {
+		parsed.GroupCoinCooldown = make(map[int64]time.Time)
 	}
 	s.state = parsed
 }
@@ -117,6 +125,29 @@ func (s *FileStateStore) AddActiveChat(chatID int64) {
 		}
 	}
 	s.state.ActiveChats = append(s.state.ActiveChats, chatID)
+	s.saveLocked()
+}
+
+func (s *FileStateStore) GetGroupCoinCooldownAt(chatID int64) (time.Time, bool) {
+	if s == nil || chatID == 0 {
+		return time.Time{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts, ok := s.state.GroupCoinCooldown[chatID]
+	return ts, ok
+}
+
+func (s *FileStateStore) SetGroupCoinCooldownAt(chatID int64, ts time.Time) {
+	if s == nil || chatID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.GroupCoinCooldown == nil {
+		s.state.GroupCoinCooldown = make(map[int64]time.Time)
+	}
+	s.state.GroupCoinCooldown[chatID] = ts
 	s.saveLocked()
 }
 
@@ -183,5 +214,28 @@ func (s *FileStateStore) SetQuietInvalid(chatID int64, quiet bool) {
 	} else {
 		s.state.QuietChats[chatID] = true
 	}
+	s.saveLocked()
+}
+
+func (s *FileStateStore) GetGroupCoinCooldownAt(chatID int64) (time.Time, bool) {
+	if s == nil || chatID == 0 {
+		return time.Time{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts, ok := s.state.GroupCoinCooldown[chatID]
+	return ts, ok
+}
+
+func (s *FileStateStore) SetGroupCoinCooldownAt(chatID int64, ts time.Time) {
+	if s == nil || chatID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.GroupCoinCooldown == nil {
+		s.state.GroupCoinCooldown = make(map[int64]time.Time)
+	}
+	s.state.GroupCoinCooldown[chatID] = ts
 	s.saveLocked()
 }

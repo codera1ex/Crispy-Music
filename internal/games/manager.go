@@ -28,9 +28,10 @@ type GameManager struct {
 	finalClueWindow  time.Duration
 	editInterval     time.Duration
 	newGameCooldown  time.Duration
-	onFinalClue      map[int64]func(summary *RoundSummary)
-	quietInvalid     map[int64]bool
-	stateStore       StateStore
+	onFinalClue       map[int64]func(summary *RoundSummary)
+	quietInvalid      map[int64]bool
+	groupCoinCooldown map[int64]time.Time
+	stateStore        StateStore
 }
 
 // DefaultManager is the global Word Grid game manager.
@@ -65,8 +66,9 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 		finalClueWindow:  clueWindow,
 		editInterval:     editInterval,
 		newGameCooldown:  newGameCooldown,
-		onFinalClue:      make(map[int64]func(summary *RoundSummary)),
-		quietInvalid:     make(map[int64]bool),
+		onFinalClue:       make(map[int64]func(summary *RoundSummary)),
+		quietInvalid:      make(map[int64]bool),
+		groupCoinCooldown: make(map[int64]time.Time),
 	}
 }
 
@@ -273,6 +275,76 @@ func (m *GameManager) recordChatHistoryLocked(chatID int64, g *WordGridGame) {
 		words = words[len(words)-maxRecentWordsPerChat:]
 	}
 	m.recentWords[chatID] = words
+}
+
+// SetMemberCount records the group's member count on the active round for coin eligibility checks.
+func (m *GameManager) SetMemberCount(chatID int64, count int) {
+	g := m.getGame(chatID)
+	if g == nil || count <= 0 {
+		return
+	}
+	g.mu.Lock()
+	if !g.Ended {
+		g.MemberCount = count
+	}
+	g.mu.Unlock()
+}
+
+// CheckGroupCoinCooldown returns remaining cooldown if chatID is within cooldown, or (0, true) if eligible.
+func (m *GameManager) CheckGroupCoinCooldown(chatID int64, cooldown time.Duration) (time.Duration, bool) {
+	if m == nil || chatID == 0 || cooldown <= 0 {
+		return 0, true
+	}
+	m.mu.RLock()
+	last, ok := m.groupCoinCooldown[chatID]
+	store := m.stateStore
+	m.mu.RUnlock()
+
+	if !ok && store != nil {
+		if persisted, found := store.GetGroupCoinCooldownAt(chatID); found {
+			last = persisted
+			ok = true
+			m.mu.Lock()
+			m.groupCoinCooldown[chatID] = persisted
+			m.mu.Unlock()
+		}
+	}
+	if ok && !last.IsZero() {
+		if elapsed := time.Since(last); elapsed < cooldown {
+			return cooldown - elapsed, false
+		}
+	}
+	return 0, true
+}
+
+// TryClaimGroupCoinCooldown atomically checks and claims the per-group coin cooldown.
+func (m *GameManager) TryClaimGroupCoinCooldown(chatID int64, cooldown time.Duration) (time.Duration, bool) {
+	if m == nil || chatID == 0 || cooldown <= 0 {
+		return 0, true
+	}
+	m.mu.Lock()
+	last, ok := m.groupCoinCooldown[chatID]
+	store := m.stateStore
+	if !ok && store != nil {
+		if persisted, found := store.GetGroupCoinCooldownAt(chatID); found {
+			last = persisted
+			ok = true
+		}
+	}
+	if ok && !last.IsZero() {
+		if elapsed := time.Since(last); elapsed < cooldown {
+			rem := cooldown - elapsed
+			m.mu.Unlock()
+			return rem, false
+		}
+	}
+	now := time.Now()
+	m.groupCoinCooldown[chatID] = now
+	m.mu.Unlock()
+	if store != nil {
+		store.SetGroupCoinCooldownAt(chatID, now)
+	}
+	return 0, true
 }
 
 // SetStarter records the Telegram user ID who started the active round.

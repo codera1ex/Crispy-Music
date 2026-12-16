@@ -1,0 +1,533 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package bot
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/codera1ex/crispy-music/internal/economy"
+	"github.com/codera1ex/crispy-music/internal/games"
+	"github.com/codera1ex/crispy-music/internal/store"
+
+	"github.com/AshokShau/gotdbot"
+)
+
+const (
+	ecoSettleTimeout = 3 * time.Second
+	ecoMaxRetries    = 5
+)
+
+var (
+	ecoMu         sync.RWMutex
+	ecoStore      *economy.Store
+	ecoCfg        = economy.LoadConfigFromEnv()
+	ecoRetryOnce  sync.Once
+	ecoRetryQueue = make(chan economy.CreditRequest, 128)
+)
+
+func initEconomy(_ *gotdbot.Client) {
+	cfg := economy.LoadConfigFromEnv()
+	ecoMu.Lock()
+	ecoCfg = cfg
+	if store.Instance != nil && store.Instance.DB != nil {
+		ecoStore = economy.NewStore(store.Instance.DB, cfg)
+	} else {
+		ecoStore = nil
+	}
+	s := ecoStore
+	ecoMu.Unlock()
+
+	if s != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.EnsureIndexes(ctx); err != nil {
+				slog.Warn("[Economy] Failed to ensure MongoDB indexes", "error", err)
+			}
+		}()
+		ecoRetryOnce.Do(func() {
+			go runEconomyRetryWorker()
+		})
+	}
+}
+
+func getEconomyStoreAndCfg() (*economy.Store, economy.Config) {
+	ecoMu.RLock()
+	s := ecoStore
+	cfg := ecoCfg
+	ecoMu.RUnlock()
+	return s, cfg
+}
+
+func runEconomyRetryWorker() {
+	backoffs := []time.Duration{
+		2 * time.Second,
+		5 * time.Second,
+		15 * time.Second,
+		30 * time.Second,
+		60 * time.Second,
+	}
+	for req := range ecoRetryQueue {
+		s, _ := getEconomyStoreAndCfg()
+		if s == nil {
+			continue
+		}
+		var settled bool
+		for attempt := 0; attempt < ecoMaxRetries; attempt++ {
+			time.Sleep(backoffs[attempt])
+			ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+			res, err := s.CreditRoundReward(ctx, req)
+			cancel()
+			if err == nil {
+				slog.Info("[Economy][Retry] Settled round reward",
+					"reward_id", req.RewardID,
+					"user_id", req.UserID,
+					"credited", res.Credited,
+					"already_credited", res.AlreadyCredited,
+				)
+				settled = true
+				break
+			}
+			slog.Warn("[Economy][Retry] Credit attempt failed",
+				"reward_id", req.RewardID,
+				"attempt", attempt+1,
+				"error", err,
+			)
+		}
+		if !settled {
+			slog.Error("[Economy][Retry] Dropped settlement after max retries", "reward_id", req.RewardID, "user_id", req.UserID)
+		}
+	}
+}
+
+// settleWordGridRound evaluates anti-farming gates and credits (or dry-run logs) round coins
+// within a 3-second budget so scorecard delivery is never blocked.
+func settleWordGridRound(summary *games.RoundSummary) string {
+	if summary == nil {
+		return ""
+	}
+	s, cfg := getEconomyStoreAndCfg()
+
+	elig := games.CalculateRoundCoinPayouts(summary, games.CoinRules{
+		PointsPerCoin:       cfg.PointsPerCoin,
+		RoundCoinCap:        cfg.RoundCoinCap,
+		MinRewardPlayers:    cfg.MinRewardPlayers,
+		MinPlayerBasePoints: cfg.MinPlayerBasePoints,
+		MinGroupMembers:     cfg.MinGroupMembers,
+	})
+	if !elig.Eligible {
+		return "ℹ️ " + elig.Reason
+	}
+
+	if !cfg.CoinsEnabled {
+		if _, ok := games.DefaultManager.CheckGroupCoinCooldown(summary.ChatID, cfg.GroupCoinCooldown); !ok {
+			return "🧪 Coins in preview mode (group cooldown)"
+		}
+		for _, p := range elig.Payouts {
+			slog.Info("[Economy][DryRun]",
+				"game_id", summary.GameID,
+				"chat_id", summary.ChatID,
+				"user_id", p.UserID,
+				"base_points", p.BasePoints,
+				"would_credit_coins", p.Coins,
+			)
+		}
+		return "🧪 Coins in preview mode"
+	}
+
+	if s == nil {
+		return "ℹ️ Coins off"
+	}
+
+	if _, ok := games.DefaultManager.TryClaimGroupCoinCooldown(summary.ChatID, cfg.GroupCoinCooldown); !ok {
+		return "⏳ Group coin cooldown active"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+
+	var totalCredited int64
+	var pending bool
+	for _, p := range elig.Payouts {
+		req := economy.CreditRequest{
+			RewardID:       fmt.Sprintf("wg:%s:%d", summary.GameID, p.UserID),
+			UserID:         p.UserID,
+			ChatID:         summary.ChatID,
+			GameID:         summary.GameID,
+			RequestedCoins: p.Coins,
+			Reason:         "wordgrid_round_reward",
+			Meta: map[string]any{
+				"base_points":       p.BasePoints,
+				"words_found":       p.WordsFound,
+				"bonus_words_found": p.BonusWordsFound,
+				"player_count":      len(summary.Leaderboard),
+			},
+		}
+		res, err := s.CreditRoundReward(ctx, req)
+		if err != nil {
+			pending = true
+			slog.Warn("[Economy] Settlement timed out or failed; enqueuing retry",
+				"reward_id", req.RewardID,
+				"user_id", p.UserID,
+				"error", err,
+			)
+			select {
+			case ecoRetryQueue <- req:
+			default:
+				slog.Error("[Economy] Retry queue full; dropping", "reward_id", req.RewardID)
+			}
+			continue
+		}
+		totalCredited += res.Credited
+	}
+
+	if pending {
+		return "⏳ Coins pending (syncing in background)"
+	}
+	if totalCredited > 0 {
+		return fmt.Sprintf("🪙 +%d coins credited to qualified players!", totalCredited)
+	}
+	return "ℹ️ Daily/chat coin cap reached"
+}
+
+func resolveTargetUserID(m *gotdbot.Message, arg string) int64 {
+	if arg != "" {
+		if uid, err := strconv.ParseInt(strings.TrimSpace(arg), 10, 64); err == nil && uid > 0 {
+			return uid
+		}
+	}
+	if m != nil && m.ReplyToMessageID() != 0 {
+		if replied, err := m.GetRepliedMessage(nil); err == nil && replied != nil && replied.SenderID() > 0 {
+			return replied.SenderID()
+		}
+	}
+	return 0
+}
+
+func economyDisplayName(c *gotdbot.Client, userID int64) string {
+	if c != nil && userID > 0 {
+		if u, err := c.GetUser(userID); err == nil && u != nil && strings.TrimSpace(u.FirstName) != "" {
+			return strings.TrimSpace(u.FirstName)
+		}
+	}
+	return fmt.Sprintf("User %d", userID)
+}
+
+func balanceHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	s, cfg := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>Coins System</b> is currently offline (database unavailable).", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+
+	uid := m.SenderID()
+	if uid <= 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	w, err := s.GetWallet(ctx, uid)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load your wallet right now. Please try again.", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return sendErr
+	}
+	entries, _ := s.GetLedger(ctx, uid, 3)
+
+	name := firstName(c, m)
+	var b strings.Builder
+	fmt.Fprintf(&b, "🪙 <b>%s's Wallet</b>\n\n", html.EscapeString(name))
+	fmt.Fprintf(&b, "🪙 <b>Balance:</b> <code>%d</code>\n", w.Balance)
+	fmt.Fprintf(&b, "📈 <b>Lifetime Earned:</b> <code>%d</code>\n", w.LifetimeEarned)
+	fmt.Fprintf(&b, "💸 <b>Lifetime Spent:</b> <code>%d</code>\n", w.LifetimeSpent)
+	fmt.Fprintf(&b, "📅 <b>Today's Progress:</b> <code>%d / %d</code> 🪙\n", w.DailyEarned, cfg.DailyCoinCap)
+	if w.Frozen {
+		fmt.Fprintf(&b, "🧊 <b>Status:</b> <code>FROZEN</code> (%s)\n", html.EscapeString(w.FreezeReason))
+	}
+
+	if len(entries) > 0 {
+		b.WriteString("\n<b>Recent Activity:</b>\n<blockquote>")
+		for i, e := range entries {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			sign := "+"
+			if e.Type == "debit" {
+				sign = "-"
+			}
+			fmt.Fprintf(&b, "%s%d 🪙 · <code>%s</code> · %s", sign, e.Amount, html.EscapeString(e.Reason), e.CreatedAt.UTC().Format("2006-01-02"))
+		}
+		b.WriteString("</blockquote>")
+	}
+
+	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
+}
+
+func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>Coins System</b> is currently offline.", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	wallets, err := s.TopWallets(ctx, 10)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load top coin holders right now.", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return sendErr
+	}
+
+	if len(wallets) == 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "🪙 <b>Global Coin Leaderboard</b>\n\n<blockquote>No coin balances recorded yet. Play Word Grid with <code>/new</code>!</blockquote>", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return sendErr
+	}
+
+	medals := [3]string{"🥇", "🥈", "🥉"}
+	var b strings.Builder
+	b.WriteString("🏆 <b>Global Top Coin Holders</b>\n\n<blockquote>")
+	for i, w := range wallets {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		prefix := fmt.Sprintf("<b>#%d</b>", i+1)
+		if i < 3 {
+			prefix = medals[i]
+		}
+		name := economyDisplayName(c, w.UserID)
+		fmt.Fprintf(&b, "%s %s — <b>%d</b> 🪙", prefix, html.EscapeString(name), w.Balance)
+	}
+	b.WriteString("</blockquote>")
+
+	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
+}
+
+func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if !isDev(c, m) {
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		return err
+	}
+	s, cfg := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	args := strings.Fields(Args(m))
+	arg := ""
+	if len(args) > 0 {
+		arg = args[0]
+	}
+	uid := resolveTargetUserID(m, arg)
+	if uid <= 0 && m.ReplyToMessageID() != 0 {
+		if replied, err := getRepliedMessage(c, m); err == nil && replied != nil {
+			uid = replied.SenderID()
+		}
+	}
+	if uid <= 0 {
+		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_inspect &lt;user_id&gt;</code> (or reply to a user).", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	w, err := s.GetWallet(ctx, uid)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Inspect failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	entries, _ := s.GetLedger(ctx, uid, 10)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "🔍 <b>Wallet Inspect</b> · <code>%d</code>\n\n", uid)
+	fmt.Fprintf(&b, "🪙 <b>Balance:</b> <code>%d</code>\n", w.Balance)
+	fmt.Fprintf(&b, "📈 <b>Earned:</b> <code>%d</code> · 💸 <b>Spent:</b> <code>%d</code>\n", w.LifetimeEarned, w.LifetimeSpent)
+	fmt.Fprintf(&b, "📅 <b>Daily (%s):</b> <code>%d / %d</code>\n", html.EscapeString(w.DailyDate), w.DailyEarned, cfg.DailyCoinCap)
+	fmt.Fprintf(&b, "🧊 <b>Frozen:</b> <code>%v</code> (%s)\n", w.Frozen, html.EscapeString(w.FreezeReason))
+
+	if len(entries) > 0 {
+		b.WriteString("\n<b>Last 10 Ledger Entries:</b>\n<blockquote>")
+		for i, e := range entries {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			sign := "+"
+			if e.Type == "debit" {
+				sign = "-"
+			}
+			fmt.Fprintf(&b, "%s%d · <code>%s</code> · %s", sign, e.Amount, html.EscapeString(e.Reason), e.CreatedAt.UTC().Format("01-02 15:04"))
+		}
+		b.WriteString("</blockquote>")
+	}
+
+	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
+}
+
+func ecoFreezeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if !isDev(c, m) {
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		return err
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	parts := strings.Fields(Args(m))
+	if len(parts) < 1 {
+		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_freeze &lt;user_id&gt; &lt;reason&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	uid, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || uid <= 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	reason := strings.TrimSpace(strings.Join(parts[1:], " "))
+	if reason == "" {
+		reason = "admin_freeze"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := s.FreezeWallet(ctx, uid, reason); err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Freeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("🧊 Frozen wallet for <code>%d</code> (%s).", uid, html.EscapeString(reason)), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	return err
+}
+
+func ecoUnfreezeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if !isDev(c, m) {
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		return err
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	parts := strings.Fields(Args(m))
+	if len(parts) < 1 {
+		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_unfreeze &lt;user_id&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	uid, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || uid <= 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := s.UnfreezeWallet(ctx, uid); err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Unfreeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ Unfrozen wallet for <code>%d</code>.", uid), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	return err
+}
+
+func ecoAdjustHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if !isDev(c, m) {
+		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		return err
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	parts := strings.Fields(Args(m))
+	if len(parts) < 2 {
+		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_adjust &lt;user_id&gt; &lt;+/-amount&gt; [reason]</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	uid, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || uid <= 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	delta, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || delta == 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid non-zero <code>amount</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	reason := strings.TrimSpace(strings.Join(parts[2:], " "))
+	if reason == "" {
+		reason = "admin_adjust"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	newBal, err := s.AdminAdjust(ctx, uid, delta, reason)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Adjust failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ Adjusted <code>%d</code> by <code>%+d</code> 🪙 (%s). New balance: <code>%d</code> 🪙.", uid, delta, html.EscapeString(reason), newBal), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	return err
+}

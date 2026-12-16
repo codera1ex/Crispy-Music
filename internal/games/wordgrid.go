@@ -96,6 +96,7 @@ type PlacedWord struct {
 type PlayerScore struct {
 	UserID          int64
 	Name            string
+	BasePoints      int
 	Points          int
 	WordsFound      int
 	BonusWordsFound int
@@ -105,6 +106,8 @@ type PlayerScore struct {
 type WordGridGame struct {
 	mu                sync.Mutex
 	ChatID            int64
+	GameID            string
+	MemberCount       int
 	Category          string
 	StartedBy         int64
 	StartedAt         time.Time
@@ -138,6 +141,8 @@ type WordGridGame struct {
 // RoundSummary is an immutable snapshot used for final scorecards and board rendering.
 type RoundSummary struct {
 	ChatID            int64
+	GameID            string
+	MemberCount       int
 	Category          string
 	BoardMessageID    int64
 	BoardIsText       bool
@@ -501,10 +506,12 @@ func NewWordGridGameWithHistory(
 			}
 		}
 
+		now := time.Now()
 		return &WordGridGame{
 			ChatID:      chatID,
+			GameID:      fmt.Sprintf("%d-%d", chatID, now.UnixNano()),
 			Category:    cat.Name,
-			StartedAt:   time.Now(),
+			StartedAt:   now,
 			Grid:        grid,
 			TargetWords: targets,
 			TargetOrder: targetOrder,
@@ -634,7 +641,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		streakCount, streakBonus := advanceStreakLocked(game, playerID)
 		totalPts := basePts + fbBonus + streakBonus
 		pw.Points = totalPts
-		recordPlayerScore(game, playerID, playerName, totalPts, false)
+		recordPlayerScore(game, playerID, playerName, basePts, totalPts, false)
 		playerPts, playerRank := playerStatsLocked(game, playerID)
 
 		return GuessOutcome{
@@ -675,7 +682,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		streakCount, streakBonus := advanceStreakLocked(game, playerID)
 		totalPts := basePts + fbBonus + streakBonus
 		pw.Points = totalPts
-		recordPlayerScore(game, playerID, playerName, totalPts, true)
+		recordPlayerScore(game, playerID, playerName, basePts, totalPts, true)
 		playerPts, playerRank := playerStatsLocked(game, playerID)
 
 		return GuessOutcome{
@@ -718,7 +725,7 @@ func advanceStreakLocked(game *WordGridGame, playerID int64) (streakCount, bonus
 	return game.CurrentStreak, 0
 }
 
-func recordPlayerScore(game *WordGridGame, userID int64, name string, points int, isBonus bool) {
+func recordPlayerScore(game *WordGridGame, userID int64, name string, basePoints, totalPoints int, isBonus bool) {
 	if userID <= 0 {
 		return
 	}
@@ -732,7 +739,8 @@ func recordPlayerScore(game *WordGridGame, userID int64, name string, points int
 	} else if name != "" {
 		entry.Name = name
 	}
-	entry.Points += points
+	entry.BasePoints += basePoints
+	entry.Points += totalPoints
 	if isBonus {
 		entry.BonusWordsFound++
 	} else {
@@ -852,6 +860,8 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 
 	return &RoundSummary{
 		ChatID:            g.ChatID,
+		GameID:            g.GameID,
+		MemberCount:       g.MemberCount,
 		Category:          g.Category,
 		BoardMessageID:    g.BoardMessageID,
 		BoardIsText:       g.BoardIsText,
@@ -925,4 +935,102 @@ func (g *WordGridGame) FormatMaskedHints() string {
 	summary := g.SummaryLocked(false)
 	g.mu.Unlock()
 	return summary.FormatMaskedHints()
+}
+
+// CoinRules configures anti-farming gates and BasePoints->Coin conversion.
+type CoinRules struct {
+	PointsPerCoin       int64
+	RoundCoinCap        int64
+	MinRewardPlayers    int
+	MinPlayerBasePoints int
+	MinGroupMembers     int
+}
+
+// PlayerCoinPayout represents a qualified player's calculated coin reward for a round.
+type PlayerCoinPayout struct {
+	UserID          int64
+	Name            string
+	BasePoints      int
+	WordsFound      int
+	BonusWordsFound int
+	Coins           int64
+}
+
+// CoinEligibility reports whether a round passes anti-farming gates and each qualified player's coin payout.
+type CoinEligibility struct {
+	Eligible         bool
+	Reason           string
+	QualifiedPlayers int
+	Payouts          []PlayerCoinPayout
+}
+
+// CalculateRoundCoinPayouts evaluates anti-farming gates (group size, qualified players >= MinPlayerBasePoints,
+// and BasePoints-only conversion excluding FirstBlood and Streak bonuses).
+func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligibility {
+	if summary == nil {
+		return CoinEligibility{Reason: "no round summary"}
+	}
+	if rules.PointsPerCoin <= 0 {
+		rules.PointsPerCoin = 5
+	}
+	if rules.RoundCoinCap <= 0 {
+		rules.RoundCoinCap = 10
+	}
+	if rules.MinRewardPlayers <= 0 {
+		rules.MinRewardPlayers = 2
+	}
+	if rules.MinPlayerBasePoints <= 0 {
+		rules.MinPlayerBasePoints = 5
+	}
+	if rules.MinGroupMembers <= 0 {
+		rules.MinGroupMembers = 5
+	}
+
+	if summary.MemberCount > 0 && summary.MemberCount < rules.MinGroupMembers {
+		return CoinEligibility{
+			Reason: fmt.Sprintf("Coins require %d+ group members", rules.MinGroupMembers),
+		}
+	}
+
+	var payouts []PlayerCoinPayout
+	qualified := 0
+	for _, ps := range summary.Leaderboard {
+		if ps.UserID <= 0 || ps.BasePoints < rules.MinPlayerBasePoints {
+			continue
+		}
+		qualified++
+		coins := int64(ps.BasePoints) / rules.PointsPerCoin
+		if coins > rules.RoundCoinCap {
+			coins = rules.RoundCoinCap
+		}
+		if coins <= 0 {
+			continue
+		}
+		payouts = append(payouts, PlayerCoinPayout{
+			UserID:          ps.UserID,
+			Name:            ps.Name,
+			BasePoints:      ps.BasePoints,
+			WordsFound:      ps.WordsFound,
+			BonusWordsFound: ps.BonusWordsFound,
+			Coins:           coins,
+		})
+	}
+
+	if qualified < rules.MinRewardPlayers {
+		return CoinEligibility{
+			QualifiedPlayers: qualified,
+			Reason:           fmt.Sprintf("Coins require %d+ players with %d+ base pts", rules.MinRewardPlayers, rules.MinPlayerBasePoints),
+		}
+	}
+	if len(payouts) == 0 {
+		return CoinEligibility{
+			QualifiedPlayers: qualified,
+			Reason:           "No coins earned this round",
+		}
+	}
+	return CoinEligibility{
+		Eligible:         true,
+		QualifiedPlayers: qualified,
+		Payouts:          payouts,
+	}
 }

@@ -514,3 +514,63 @@ func TestQuietModeAndActiveChatPersistenceLifecycle(t *testing.T) {
 		t.Fatal("expected quietInvalid=false after toggle off")
 	}
 }
+
+func TestCoinEligibilityAntiFarmingAndBasePointsSeparation(t *testing.T) {
+	rules := CoinRules{
+		PointsPerCoin:       5,
+		RoundCoinCap:        10,
+		MinRewardPlayers:    2,
+		MinPlayerBasePoints: 5,
+		MinGroupMembers:     5,
+	}
+
+	// 1. Group < 5 members blocks coin minting.
+	smallGroup := &RoundSummary{
+		ChatID:      -100111,
+		MemberCount: 3,
+		Leaderboard: []PlayerScore{
+			{UserID: 1, Name: "A", BasePoints: 20, Points: 30},
+			{UserID: 2, Name: "B", BasePoints: 10, Points: 10},
+		},
+	}
+	if elig := CalculateRoundCoinPayouts(smallGroup, rules); elig.Eligible {
+		t.Fatalf("expected small group (<5 members) to be ineligible, got %+v", elig)
+	}
+
+	// 2. 2-account alt-farming block: Player B has only 2 base pts (< 5).
+	altFarm := &RoundSummary{
+		ChatID:      -100111,
+		MemberCount: 25,
+		Leaderboard: []PlayerScore{
+			{UserID: 1, Name: "A", BasePoints: 30, Points: 40},
+			{UserID: 2, Name: "B", BasePoints: 2, Points: 2},
+		},
+	}
+	if elig := CalculateRoundCoinPayouts(altFarm, rules); elig.Eligible || len(elig.Payouts) != 0 {
+		t.Fatalf("expected alt-farm (<2 qualified players) to be ineligible, got %+v", elig)
+	}
+
+	// 3. FirstBlood (+5) and Streak (+5) excluded from coin calculation:
+	// Player A has BasePoints=10 (Points=20 with FirstBlood+Streak) -> 10/5 = 2 coins (NOT 4).
+	validRound := &RoundSummary{
+		ChatID:      -100111,
+		MemberCount: 25,
+		Leaderboard: []PlayerScore{
+			{UserID: 1, Name: "A", BasePoints: 10, Points: 20},
+			{UserID: 2, Name: "B", BasePoints: 5, Points: 5},
+		},
+	}
+	elig := CalculateRoundCoinPayouts(validRound, rules)
+	if !elig.Eligible || len(elig.Payouts) != 2 || elig.Payouts[0].Coins != 2 || elig.Payouts[1].Coins != 1 {
+		t.Fatalf("unexpected payout calculation: %+v", elig)
+	}
+
+	// 4. 5-minute group coin cooldown blocks immediate consecutive minting.
+	mgr := NewGameManager(time.Minute, 10*time.Millisecond)
+	if rem, ok := mgr.TryClaimGroupCoinCooldown(-100111, 5*time.Minute); !ok || rem != 0 {
+		t.Fatalf("expected initial group coin cooldown claim to succeed, got ok=%v rem=%v", ok, rem)
+	}
+	if rem, ok := mgr.TryClaimGroupCoinCooldown(-100111, 5*time.Minute); ok || rem <= 0 {
+		t.Fatalf("expected second group coin cooldown claim to be blocked, got ok=%v rem=%v", ok, rem)
+	}
+}

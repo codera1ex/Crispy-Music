@@ -207,7 +207,37 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 	}
 
 	games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
+	go func(cid int64) {
+		if count := fetchWordGridGroupMemberCount(c, cid); count > 0 {
+			games.DefaultManager.SetMemberCount(cid, count)
+		}
+	}(chatID)
 	return nil
+}
+
+func fetchWordGridGroupMemberCount(c *gotdbot.Client, chatID int64) int {
+	if c == nil || chatID >= 0 {
+		return 0
+	}
+	chat, err := c.GetChat(chatID)
+	if err != nil || chat == nil || chat.Type == nil {
+		return 0
+	}
+	switch t := chat.Type.(type) {
+	case *gotdbot.ChatTypeSupergroup:
+		if t != nil && t.SupergroupId != 0 {
+			if info, err := c.GetSupergroupFullInfo(t.SupergroupId); err == nil && info != nil {
+				return int(info.MemberCount)
+			}
+		}
+	case *gotdbot.ChatTypeBasicGroup:
+		if t != nil && t.BasicGroupId != 0 {
+			if info, err := c.GetBasicGroupFullInfo(t.BasicGroupId); err == nil && info != nil {
+				return int(info.MemberCount)
+			}
+		}
+	}
+	return 0
 }
 
 func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -515,7 +545,11 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	if c == nil || summary == nil || summary.ChatID == 0 {
 		return
 	}
-	_, _ = c.SendMessage(summary.ChatID, formatWordGridSummaryHTML(summary), &gotdbot.SendMessageOpts{
+	text := formatWordGridSummaryHTML(summary)
+	if coinNote := settleWordGridRound(summary); coinNote != "" {
+		text += "\n\n" + html.EscapeString(coinNote)
+	}
+	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           playAgainKeyboard(),
