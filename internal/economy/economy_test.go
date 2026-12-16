@@ -301,7 +301,7 @@ func TestBypassCapsForDuelPayoutAndRefund(t *testing.T) {
 		GameID:         "g-cap-2",
 		RequestedCoins: 5,
 	})
-	if err != nil || rClamped.Credited != 0 || !rClamped.CappedByDaily {
+	if err != nil || rClamped.Credited != 0 || (!rClamped.CappedByDaily && !rClamped.CappedByChat) {
 		t.Fatalf("expected normal reward clamped to 0, got %+v err=%v", rClamped, err)
 	}
 

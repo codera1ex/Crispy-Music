@@ -609,6 +609,7 @@ func generateGridForDifficulty(
 
 		now := time.Now()
 		return &WordGridGame{
+			PlayerHints: make(map[int64]int),
 			ChatID:      chatID,
 			GameID:      fmt.Sprintf("%d-%d", chatID, now.UnixNano()),
 			Difficulty:  diff,
