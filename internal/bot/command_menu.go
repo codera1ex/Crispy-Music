@@ -22,7 +22,25 @@ var privateCommands = []gotdbot.BotCommand{
 	{Command: "myplaylists", Description: "Show your playlists"},
 	{Command: "balance", Description: "Check your Word Grid coin wallet"},
 	{Command: "topcoins", Description: "View the global coin leaderboard"},
+	{Command: "mystats", Description: "View your Word Grid stats"},
+	{Command: "define", Description: "Look up a Word Grid word definition"},
 	{Command: "privacy", Description: "Read the privacy policy"},
+}
+
+var groupMemberCommands = []gotdbot.BotCommand{
+	{Command: "play", Description: "Search for and play a song"},
+	{Command: "fplay", Description: "Play a song immediately"},
+	{Command: "player", Description: "Open the Web Player"},
+	{Command: "queue", Description: "Show the playback queue"},
+	{Command: "new", Description: "Start a Word Grid round"},
+	{Command: "endgame", Description: "Stop the active Word Grid round"},
+	{Command: "hint", Description: "Buy a private hint with coins"},
+	{Command: "mystats", Description: "View your Word Grid stats"},
+	{Command: "scorecard", Description: "Show the last Word Grid scorecard"},
+	{Command: "define", Description: "Look up a Word Grid word definition"},
+	{Command: "balance", Description: "Check your Word Grid coin wallet"},
+	{Command: "topcoins", Description: "View the global coin leaderboard"},
+	{Command: "help", Description: "Show commands and help"},
 }
 
 var groupAdminCommands = []gotdbot.BotCommand{
@@ -44,9 +62,14 @@ var groupAdminCommands = []gotdbot.BotCommand{
 	{Command: "reload", Description: "Refresh the administrator cache"},
 	{Command: "new", Description: "Start a Word Grid round"},
 	{Command: "endgame", Description: "Stop the active Word Grid round"},
-	{Command: "wgsettings", Description: "Configure Word Grid group settings"},
+	{Command: "hint", Description: "Buy a private hint with coins"},
+	{Command: "mystats", Description: "View your Word Grid stats"},
+	{Command: "scorecard", Description: "Show the last Word Grid scorecard"},
+	{Command: "define", Description: "Look up a Word Grid word definition"},
 	{Command: "balance", Description: "Check your Word Grid coin wallet"},
 	{Command: "topcoins", Description: "View the global coin leaderboard"},
+	{Command: "wgsettings", Description: "Configure Word Grid group settings"},
+	{Command: "gridquiet", Description: "Toggle invalid-guess alerts"},
 	{Command: "help", Description: "Show commands and help"},
 }
 
@@ -56,10 +79,10 @@ func ConfigureCommandMenus(c *gotdbot.Client) error {
 	}); err != nil {
 		return fmt.Errorf("set private commands: %w", err)
 	}
-	if err := c.DeleteCommands(&gotdbot.DeleteCommandsOpts{
+	if err := c.SetCommands(groupMemberCommands, &gotdbot.SetCommandsOpts{
 		Scope: &gotdbot.BotCommandScopeAllGroupChats{},
 	}); err != nil {
-		return fmt.Errorf("clear group commands: %w", err)
+		return fmt.Errorf("set group commands: %w", err)
 	}
 	if err := c.DeleteCommands(&gotdbot.DeleteCommandsOpts{
 		Scope: &gotdbot.BotCommandScopeAllChatAdministrators{},

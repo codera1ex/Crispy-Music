@@ -27,12 +27,17 @@ const (
 	BoardEditInterval      = 1500 * time.Millisecond
 	DefaultNewGameCooldown = 30 * time.Second
 
-	BonusWordPoints = 15
-	FirstBloodBonus = 5
-	StreakBonus     = 5
+	BonusWordPoints   = 15
+	FirstBloodBonus   = 5
+	StreakBonus       = 5
+	MaxHintsPerPlayer = 2
 )
 
-var ErrGameAlreadyActive = errors.New("word grid round already active")
+var (
+	ErrGameAlreadyActive = errors.New("word grid round already active")
+	ErrMaxHintsReached   = errors.New("maximum hints per round reached")
+	ErrNoUnfoundWords    = errors.New("no unfound target words remaining")
+)
 
 // CooldownError indicates a new game cannot start until the per-chat cooldown expires.
 type CooldownError struct {
@@ -100,6 +105,7 @@ type PlayerScore struct {
 	Points          int
 	WordsFound      int
 	BonusWordsFound int
+	BestStreak      int
 }
 
 // WordGridGame holds the per-chat state for an active Word Grid round.
@@ -127,6 +133,7 @@ type WordGridGame struct {
 	CurrentStreak     int
 	FinalMinuteClue   bool
 	Scores            map[int64]*PlayerScore
+	PlayerHints       map[int64]int
 	Ready             bool
 	BoardIsText       bool
 	Ended             bool
@@ -836,6 +843,9 @@ func recordPlayerScore(game *WordGridGame, userID int64, name string, basePoints
 	}
 	entry.BasePoints += basePoints
 	entry.Points += totalPoints
+	if game.CurrentStreak > entry.BestStreak {
+		entry.BestStreak = game.CurrentStreak
+	}
 	if isBonus {
 		entry.BonusWordsFound++
 	} else {

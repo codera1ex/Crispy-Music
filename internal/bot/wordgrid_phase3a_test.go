@@ -17,15 +17,20 @@ import (
 
 func TestWordGridBoardKeyboardRulesDeepLinkAndHTML(t *testing.T) {
 	kb := wordGridBoardKeyboard("melody_test_bot")
-	if kb == nil || len(kb.Rows) != 1 || len(kb.Rows[0]) != 2 {
-		t.Fatalf("expected 1 row with 2 buttons, got %+v", kb)
+	if kb == nil || len(kb.Rows) != 1 || len(kb.Rows[0]) != 3 {
+		t.Fatalf("expected 1 row with 3 buttons, got %+v", kb)
 	}
-	rulesBtn := kb.Rows[0][0]
+	hintBtn := kb.Rows[0][0]
+	hintCb, ok := hintBtn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	if !ok || string(hintCb.Data) != "wg_hint" {
+		t.Fatalf("unexpected Hint button callback: %+v", hintBtn.Type)
+	}
+	rulesBtn := kb.Rows[0][1]
 	urlType, ok := rulesBtn.Type.(*gotdbot.InlineKeyboardButtonTypeUrl)
 	if !ok || urlType.Url != "https://t.me/melody_test_bot?start=wordgrid_rules" {
 		t.Fatalf("unexpected Rules button URL: %+v", rulesBtn.Type)
 	}
-	endBtn := kb.Rows[0][1]
+	endBtn := kb.Rows[0][2]
 	cbType, ok := endBtn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
 	if !ok || string(cbType.Data) != "wg_end" {
 		t.Fatalf("unexpected End Round button callback: %+v", endBtn.Type)

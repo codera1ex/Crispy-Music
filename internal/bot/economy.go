@@ -200,9 +200,46 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 		return "⏳ Coins pending (syncing in background)"
 	}
 	if totalCredited > 0 {
+		if tel := games.DefaultManager.Telemetry(); tel != nil {
+			tel.Emit(games.EventCoinsMinted, summary.ChatID, 0, totalCredited)
+		}
 		return strings.Join(earnerLines, "\n")
 	}
 	return "ℹ️ Daily/chat coin cap reached"
+}
+
+func spendWordGridHintCoins(chatID, userID int64, gameID string, hintNum int) (int64, error) {
+	s, cfg := getEconomyStoreAndCfg()
+	cost := cfg.HintCost
+	if cost <= 0 {
+		cost = 5
+	}
+	if s == nil {
+		return cost, economy.ErrInsufficientBalance
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+
+	res, err := s.Spend(ctx, economy.SpendRequest{
+		RewardID: fmt.Sprintf("hint:%s:%d:%d", gameID, userID, hintNum),
+		UserID:   userID,
+		ChatID:   chatID,
+		Amount:   cost,
+		Reason:   "wordgrid_hint",
+		Meta: map[string]any{
+			"game_id":  gameID,
+			"hint_num": hintNum,
+		},
+	})
+	if err != nil {
+		return cost, err
+	}
+	if !res.AlreadyApplied && res.Debited > 0 {
+		if tel := games.DefaultManager.Telemetry(); tel != nil {
+			tel.Emit(games.EventCoinsSpent, chatID, userID, res.Debited)
+		}
+	}
+	return cost, nil
 }
 
 func resolveTargetUserID(m *gotdbot.Message, arg string) int64 {

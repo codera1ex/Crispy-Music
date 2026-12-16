@@ -222,3 +222,53 @@ func TestSpendIdempotencyInsufficientBalanceAndFrozen(t *testing.T) {
 
 	_ = time.Second // keep time imported cleanly if extended
 }
+
+func TestHintSpendIdempotencyAndInsufficientBalance(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.HintCost = 5
+	store := NewStore(nil, cfg)
+
+	// Credit 7 coins so 1 hint (5 coins) succeeds and a 2nd distinct hint fails with ErrInsufficientBalance.
+	if _, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "hint-seed-credit",
+		UserID:         701,
+		ChatID:         -100555,
+		GameID:         "g-hint-1",
+		RequestedCoins: 7,
+	}); err != nil {
+		t.Fatalf("CreditRoundReward failed: %v", err)
+	}
+
+	res1, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:1",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	})
+	if err != nil || res1.AlreadyApplied || res1.BalanceAfter != 2 {
+		t.Fatalf("unexpected first hint spend result: %+v err=%v", res1, err)
+	}
+
+	// Double-tap with the same deterministic key must be idempotent and not charge again.
+	resDup, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:1",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	})
+	if err != nil || !resDup.AlreadyApplied || resDup.BalanceAfter != 2 {
+		t.Fatalf("unexpected duplicate hint spend result: %+v err=%v", resDup, err)
+	}
+
+	// Second hint with only 2 coins left must fail with ErrInsufficientBalance.
+	if _, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:2",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	}); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("expected ErrInsufficientBalance, got %v", err)
+	}
+}

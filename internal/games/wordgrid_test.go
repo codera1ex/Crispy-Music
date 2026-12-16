@@ -726,3 +726,124 @@ func TestGenerator5000SeedsAllDifficulties(t *testing.T) {
 		})
 	}
 }
+
+func TestAcquireHintCapRollbackAndCompletion(t *testing.T) {
+	mgr := NewGameManager(5*time.Minute, 0, nil)
+	chatID := int64(-100777888)
+	game, err := mgr.StartGame(chatID, nil)
+	if err != nil {
+		t.Fatalf("StartGame failed: %v", err)
+	}
+	mgr.SetBoardMessageID(chatID, 123456)
+
+	// 1. Failed debit rolls back hint slot (player still has 0 used).
+	debitErr := errors.New("insufficient balance")
+	if _, _, err := mgr.AcquireHint(chatID, 42, func(gameID string, hintNum int) error {
+		if gameID != game.GameID || hintNum != 1 {
+			t.Fatalf("unexpected debit args: gameID=%q hintNum=%d", gameID, hintNum)
+		}
+		return debitErr
+	}); !errors.Is(err, debitErr) {
+		t.Fatalf("expected debit error, got %v", err)
+	}
+
+	// 2. Successful 1st and 2nd hints.
+	pw1, n1, err := mgr.AcquireHint(chatID, 42, func(gameID string, hintNum int) error {
+		if hintNum != 1 {
+			t.Fatalf("expected hintNum=1 after rollback, got %d", hintNum)
+		}
+		return nil
+	})
+	if err != nil || n1 != 1 || pw1.Word == "" {
+		t.Fatalf("first AcquireHint failed: pw=%+v n=%d err=%v", pw1, n1, err)
+	}
+
+	pw2, n2, err := mgr.AcquireHint(chatID, 42, func(gameID string, hintNum int) error {
+		if hintNum != 2 {
+			t.Fatalf("expected hintNum=2, got %d", hintNum)
+		}
+		return nil
+	})
+	if err != nil || n2 != 2 || pw2.Word == "" {
+		t.Fatalf("second AcquireHint failed: pw=%+v n=%d err=%v", pw2, n2, err)
+	}
+
+	// 3. Third hint for same player is blocked by ErrMaxHintsReached without calling debitFn.
+	called := false
+	if _, _, err := mgr.AcquireHint(chatID, 42, func(string, int) error {
+		called = true
+		return nil
+	}); !errors.Is(err, ErrMaxHintsReached) {
+		t.Fatalf("expected ErrMaxHintsReached, got %v", err)
+	}
+	if called {
+		t.Fatal("debitFn must not be called when ErrMaxHintsReached")
+	}
+
+	// 4. Complete all target words; another player requesting a hint gets ErrNoUnfoundWords.
+	for _, w := range game.TargetOrder {
+		_, _ = mgr.ProcessGuess(chatID, w, 99, "Solver", nil, nil)
+	}
+	if _, _, err := mgr.AcquireHint(chatID, 77, nil); !errors.Is(err, ErrNoUnfoundWords) {
+		t.Fatalf("expected ErrNoUnfoundWords after round ends, got %v", err)
+	}
+}
+
+func TestDictionaryCoversAllWordCategories(t *testing.T) {
+	if DictionarySize() == 0 {
+		t.Fatal("expected embedded dictionary to be non-empty")
+	}
+	var missing []string
+	for _, cat := range WordCategories {
+		for _, w := range cat.Words {
+			def, ok := LookupDefinition(w)
+			if !ok || strings.TrimSpace(def) == "" {
+				missing = append(missing, fmt.Sprintf("%s:%s", cat.Name, w))
+			}
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("missing definitions for %d category words (first 10: %v)", len(missing), missing[:min(10, len(missing))])
+	}
+}
+
+func TestStatsStoreAndTelemetryTracker(t *testing.T) {
+	ctx := context.Background()
+	ss := NewStatsStore(nil)
+	summary := &RoundSummary{
+		ChatID:       -100999111,
+		GameID:       "g-stats-1",
+		TargetsFound: 10,
+		TotalTargets: 10,
+		BonusFound:   2,
+		Leaderboard: []PlayerScore{
+			{UserID: 101, Name: "Alice", TargetsFound: 7, BonusFound: 2, Points: 28, BestStreak: 4},
+			{UserID: 102, Name: "Bob", TargetsFound: 3, BonusFound: 0, Points: 9, BestStreak: 2},
+		},
+	}
+	ss.RecordRoundResult(ctx, summary)
+
+	alice := ss.GetPlayerStats(ctx, 101)
+	if alice == nil || alice.RoundsPlayed != 1 || alice.RoundsWon != 1 || alice.TargetsFound != 7 || alice.BonusFound != 2 || alice.BestStreak != 4 || alice.WeeklyPoints != 28 {
+		t.Fatalf("unexpected Alice stats: %+v", alice)
+	}
+	bob := ss.GetPlayerStats(ctx, 102)
+	if bob == nil || bob.RoundsPlayed != 1 || bob.RoundsWon != 0 || bob.TargetsFound != 3 || bob.WeeklyPoints != 9 {
+		t.Fatalf("unexpected Bob stats: %+v", bob)
+	}
+	sc := ss.GetLastScorecard(-100999111)
+	if sc == nil || sc.GameID != "g-stats-1" {
+		t.Fatalf("unexpected last scorecard: %+v", sc)
+	}
+
+	tel := NewTelemetryTracker(nil)
+	tel.Emit(EventRoundStarted, -100999111, 101, 1)
+	tel.Emit(EventCoinsSpent, -100999111, 101, 5)
+	today := time.Now().UTC().Format("2006-01-02")
+	if got := tel.GetDailyCount(ctx, today, EventRoundStarted); got != 1 {
+		t.Fatalf("expected EventRoundStarted=1, got %d", got)
+	}
+	if got := tel.GetDailyCount(ctx, today, EventCoinsSpent); got != 5 {
+		t.Fatalf("expected EventCoinsSpent=5, got %d", got)
+	}
+}

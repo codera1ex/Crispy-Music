@@ -24,6 +24,7 @@ type Config struct {
 	MinRewardPlayers    int
 	MinPlayerBasePoints int
 	MinGroupMembers     int
+	HintCost            int64
 }
 
 // DefaultConfig returns the safe baseline economy configuration (Observation Mode by default).
@@ -38,6 +39,7 @@ func DefaultConfig() Config {
 		MinRewardPlayers:    2,
 		MinPlayerBasePoints: 5,
 		MinGroupMembers:     5,
+		HintCost:            5,
 	}
 }
 
@@ -75,6 +77,9 @@ func LoadConfigFromEnv() Config {
 	}
 	if v := parsePositiveInt("WORDGRID_MIN_GROUP_MEMBERS"); v > 0 {
 		cfg.MinGroupMembers = v
+	}
+	if v := parsePositiveInt64("WORDGRID_HINT_COST"); v > 0 {
+		cfg.HintCost = v
 	}
 
 	return cfg

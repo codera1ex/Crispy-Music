@@ -36,6 +36,8 @@ type GameManager struct {
 	stateStore        StateStore
 	activeStore       *ActiveGameStore
 	settingsStore     *ChatSettingsStore
+	statsStore        *StatsStore
+	telemetry         *TelemetryTracker
 }
 
 // DefaultManager is the global Word Grid game manager.
@@ -115,6 +117,107 @@ func (m *GameManager) SettingsStore() *ChatSettingsStore {
 	s := m.settingsStore
 	m.mu.RUnlock()
 	return s
+}
+
+// AttachStatsStore configures player stats and last-scorecard storage.
+func (m *GameManager) AttachStatsStore(store *StatsStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.statsStore = store
+	m.mu.Unlock()
+}
+
+// StatsStore returns the attached StatsStore (may be nil).
+func (m *GameManager) StatsStore() *StatsStore {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	s := m.statsStore
+	m.mu.RUnlock()
+	return s
+}
+
+// AttachTelemetry configures structured Word Grid telemetry tracking.
+func (m *GameManager) AttachTelemetry(t *TelemetryTracker) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.telemetry = t
+	m.mu.Unlock()
+}
+
+// Telemetry returns the attached TelemetryTracker (may be nil).
+func (m *GameManager) Telemetry() *TelemetryTracker {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	t := m.telemetry
+	m.mu.RUnlock()
+	return t
+}
+
+// AcquireHint reserves one of the player's 2 per-round hints, runs debitFn outside the game mutex,
+// and rolls back the hint slot if debitFn fails.
+func (m *GameManager) AcquireHint(
+	chatID, userID int64,
+	debitFn func(gameID string, hintNum int) error,
+) (PlacedWord, int, error) {
+	if userID <= 0 {
+		return PlacedWord{}, 0, ErrGameAlreadyActive
+	}
+	g := m.getGame(chatID)
+	if g == nil {
+		return PlacedWord{}, 0, ErrNoUnfoundWords
+	}
+
+	g.mu.Lock()
+	if g.Ended || !g.Ready {
+		g.mu.Unlock()
+		return PlacedWord{}, 0, ErrNoUnfoundWords
+	}
+	if g.PlayerHints == nil {
+		g.PlayerHints = make(map[int64]int)
+	}
+	used := g.PlayerHints[userID]
+	if used >= MaxHintsPerPlayer {
+		g.mu.Unlock()
+		return PlacedWord{}, 0, ErrMaxHintsReached
+	}
+
+	var chosen *PlacedWord
+	for _, w := range g.TargetOrder {
+		if pw := g.TargetWords[w]; pw != nil && !pw.Found {
+			cp := *pw
+			chosen = &cp
+			break
+		}
+	}
+	if chosen == nil {
+		g.mu.Unlock()
+		return PlacedWord{}, 0, ErrNoUnfoundWords
+	}
+
+	hintNum := used + 1
+	g.PlayerHints[userID] = hintNum
+	gameID := g.GameID
+	g.mu.Unlock()
+
+	if debitFn != nil {
+		if err := debitFn(gameID, hintNum); err != nil {
+			g.mu.Lock()
+			if !g.Ended && g.PlayerHints[userID] == hintNum {
+				g.PlayerHints[userID] = used
+			}
+			g.mu.Unlock()
+			return PlacedWord{}, 0, err
+		}
+	}
+	return *chosen, hintNum, nil
 }
 
 // PopInterruptedChats returns and clears any chat IDs that had active games before a restart.
@@ -601,6 +704,7 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 	stopTimersLocked(g)
 	summary := g.SummaryLocked(false)
 	g.mu.Unlock()
+	m.onRoundFinished(summary)
 	return summary, true
 }
 
@@ -651,6 +755,7 @@ func (m *GameManager) ProcessGuess(
 			store.RemoveActiveChat(chatID)
 		}
 		m.deleteSnapshotAsync(chatID)
+		m.onRoundFinished(summary)
 		return outcome, summary
 	}
 
@@ -764,8 +869,29 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 	cb := target.onTimeout
 	target.mu.Unlock()
 
+	m.onRoundFinished(summary)
 	if cb != nil {
 		cb(chatID, summary)
+	}
+}
+
+func (m *GameManager) onRoundFinished(summary *RoundSummary) {
+	if m == nil || summary == nil {
+		return
+	}
+	m.mu.RLock()
+	ss := m.statsStore
+	tel := m.telemetry
+	m.mu.RUnlock()
+	if tel != nil {
+		tel.Emit(EventRoundFinished, summary.ChatID, 0, int64(summary.TargetsFound))
+	}
+	if ss != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			ss.RecordRoundResult(ctx, summary)
+		}()
 	}
 }
 
