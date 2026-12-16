@@ -1173,17 +1173,20 @@ func myStatsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	text := fmt.Sprintf(
-		"📊 <b>%s</b>\n\n"+
-			"🎮 <b>Rounds:</b> <code>%d</code>  ·  👑 <b>Wins:</b> <code>%d</code>\n"+
-			"🧩 <b>Words:</b> <code>%d</code>  ·  ✨ <b>Bonus:</b> <code>%d</code>\n"+
-			"🔥 <b>Best Streak:</b> <code>%d</code>  ·  📅 <b>Weekly:</b> <code>%d pts</code>",
+		"📊 <b>Stats for - %s</b>\n\n"+
+			"<blockquote>🏆 Total Score: <b>%d</b>\n"+
+			"🎮 Games Played: <b>%d</b>\n"+
+			"✍️ Words Found: <b>%d</b></blockquote>\n"+
+			"┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"+
+			"<blockquote>👑 Rounds Won: <b>%d</b>\n"+
+			"🔥 Best Streak: <b>%d</b>  ·  📅 Daily: <b>%dd</b></blockquote>",
 		html.EscapeString(targetName),
+		st.TotalPoints,
 		st.RoundsPlayed,
+		st.TargetsFound+st.BonusFound,
 		st.RoundsWon,
-		st.TargetsFound,
-		st.BonusFound,
 		st.BestStreak,
-		st.WeeklyPoints,
+		st.DailyStreak,
 	)
 	_, err = c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
@@ -1197,30 +1200,76 @@ func scorecardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if c == nil || m == nil {
 		return nil
 	}
-	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
-		return err
-	}
 	ss := games.DefaultManager.StatsStore()
 	if ss == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ No completed Word Grid round recorded in this chat yet.", &gotdbot.SendMessageOpts{
+		_, err := c.SendMessage(m.ChatId, "ℹ️ Word Grid scorecard is currently unavailable.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
-	last := ss.GetLastScorecard(m.ChatId)
-	if last == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ No completed Word Grid round recorded in this chat yet.", &gotdbot.SendMessageOpts{
+
+	targetID := m.SenderID()
+	targetName := firstName(c, m)
+	if m.ReplyToMessageID() != 0 {
+		if replied, err := getRepliedMessage(c, m); err == nil && replied != nil && replied.SenderID() > 0 {
+			targetID = replied.SenderID()
+			targetName = firstName(c, replied)
+		}
+	}
+	if targetID <= 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	st, err := ss.GetPlayerStats(ctx, targetID)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load scorecard right now.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
-		return err
+		return sendErr
 	}
-	_, err := c.SendMessage(m.ChatId, formatWordGridSummaryHTML(last), &gotdbot.SendMessageOpts{
-		ParseMode:             "HTML",
-		DisableWebPagePreview: true,
-		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	if strings.TrimSpace(st.Name) != "" {
+		targetName = st.Name
+	}
+
+	globalRank := 0
+	if topList, lbErr := ss.GetGlobalLeaderboard(ctx, "alltime", 500); lbErr == nil {
+		for _, entry := range topList {
+			if entry.UserID == targetID {
+				globalRank = entry.Rank
+				break
+			}
+		}
+	}
+
+	pngBytes, pngErr := games.RenderScorecardPNG(games.ScorecardRenderData{
+		UserID:      targetID,
+		PlayerName:  targetName,
+		TotalScore:  st.TotalPoints,
+		GlobalRank:  globalRank,
+		GamesPlayed: st.RoundsPlayed,
+		WordsFound:  st.TargetsFound + st.BonusFound,
+		BadgeCount:  len(st.UnlockedBadges),
+	})
+	if pngErr == nil && len(pngBytes) > 0 {
+		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("wg_scorecard_%d_%d.png", targetID, time.Now().UnixNano()))
+		if writeErr := os.WriteFile(tmpPath, pngBytes, 0o600); writeErr == nil {
+			defer os.Remove(tmpPath)
+			_, sendErr := c.SendPhoto(m.ChatId, &gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
+				Caption:   fmt.Sprintf("🪪 <b>%s</b>!", html.EscapeString(targetName)),
+				ParseMode: "HTML",
+				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			})
+			return sendErr
+		}
+	}
+
+	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("🪪 <b>%s</b> · Score: <b>%d</b> · Rank: <b>#%d</b>", html.EscapeString(targetName), st.TotalPoints, globalRank), &gotdbot.SendMessageOpts{
+		ParseMode: "HTML",
+		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
 	return err
 }
@@ -1316,26 +1365,19 @@ func goToGridKeyboard(chatID, boardMsgID int64) *gotdbot.ReplyMarkupInlineKeyboa
 }
 
 func formatWordUnlockedHTML(playerName string, outcome games.GuessOutcome, isBonus bool) string {
-	var extras []string
-	extras = append(extras, fmt.Sprintf("+%d pts", outcome.Points))
-	if outcome.StreakCount >= 2 && outcome.StreakBonus > 0 {
-		extras = append(extras, fmt.Sprintf("%dx streak", outcome.StreakCount))
-	}
-	if outcome.FirstBlood && outcome.FirstBloodBonus > 0 {
-		extras = append(extras, "first blood")
-	}
-	prefix := "✅"
+	var b strings.Builder
+	b.WriteString("💎 <b>ᴡᴏʀᴅ ᴜɴʟᴏᴄᴋᴇᴅ!</b>\n\n")
+	fmt.Fprintf(&b, "👤 <b>%s</b>\n\n", html.EscapeString(playerName))
+	fmt.Fprintf(&b, "<b>WORD:</b> <code>%s</code>\n", html.EscapeString(outcome.Word))
+	fmt.Fprintf(&b, "<b>POINTS:</b> +%d 💎", outcome.Points)
 	if isBonus {
-		prefix = "✨"
+		b.WriteString(" <i>(Bonus)</i>")
 	}
-	return fmt.Sprintf("%s <b>%s</b> (%s · %s) — %d/%d found",
-		prefix,
-		html.EscapeString(outcome.Word),
-		html.EscapeString(playerName),
-		strings.Join(extras, " · "),
-		outcome.TargetsFound,
-		outcome.TotalTargets,
-	)
+	if outcome.StreakCount >= 2 && outcome.StreakBonus > 0 {
+		fmt.Fprintf(&b, " · 🔥 %dx", outcome.StreakCount)
+	}
+	fmt.Fprintf(&b, "\n<i>Found: %d/%d</i>", outcome.TargetsFound, outcome.TotalTargets)
+	return b.String()
 }
 
 func formatTimeLeft(deadline time.Time) string {
@@ -1375,7 +1417,7 @@ func formatProgressBar(found, total int) string {
 
 func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	if summary == nil {
-		return "🎯 <b>Word Grid</b>"
+		return "🧩 <b>ᴡᴏʀᴅ ɢʀɪᴅ</b>"
 	}
 	diff := strings.ToUpper(strings.TrimSpace(summary.Difficulty))
 	if diff == "" {
@@ -1383,28 +1425,35 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	}
 
 	var b strings.Builder
+	fmt.Fprintf(&b, "🧩 <b>ᴡᴏʀᴅ ɢʀɪᴅ · %s</b>", html.EscapeString(diff))
 	if summary.Category != "" {
-		fmt.Fprintf(&b, "🎯 <b>Word Grid</b> · <code>%s</code>  <code>%s</code>\n", html.EscapeString(summary.Category), html.EscapeString(diff))
-	} else {
-		fmt.Fprintf(&b, "🎯 <b>Word Grid</b>  <code>%s</code>\n", html.EscapeString(diff))
+		fmt.Fprintf(&b, "  ·  <code>%s</code>", html.EscapeString(summary.Category))
 	}
-
-	fmt.Fprintf(&b, "<code>%s</code> <b>%d/%d</b>  ·  ⏳ <b>%s</b>",
-		formatProgressBar(summary.TargetsFound, summary.TotalTargets),
-		summary.TargetsFound,
-		summary.TotalTargets,
-		formatTimeLeft(summary.Deadline),
-	)
-	if summary.BonusFound > 0 {
-		fmt.Fprintf(&b, "  ·  ✨ <b>%d</b> bonus", summary.BonusFound)
-	}
+	fmt.Fprintf(&b, "\n⏳ <b>%s</b>  ·  <b>%d/%d</b> found", formatTimeLeft(summary.Deadline), summary.TargetsFound, summary.TotalTargets)
 	if summary.FinalMinuteClue {
-		b.WriteString("  ·  💡 Clue active")
+		b.WriteString("  ·  💡 Clue")
 	}
 
-	if hints := summary.FormatMaskedHints(); hints != "" {
-		b.WriteString("\n\n")
+	b.WriteString("\n\n<b>Find these words:</b>\n")
+	if len(summary.TargetWords) > 0 {
+		for _, pw := range summary.TargetWords {
+			if pw == nil {
+				continue
+			}
+			if pw.Found {
+				fmt.Fprintf(&b, "✅ <code>%s</code>\n", html.EscapeString(pw.Word))
+			} else {
+				runes := []rune(pw.Word)
+				mask := strings.Repeat("•", len(runes))
+				if len(runes) >= 2 {
+					mask = string(runes[0]) + strings.Repeat("•", len(runes)-2) + string(runes[len(runes)-1])
+				}
+				fmt.Fprintf(&b, "▫️ <code>%s</code> (%d)\n", html.EscapeString(mask), len(runes))
+			}
+		}
+	} else if hints := summary.FormatMaskedHints(); hints != "" {
 		b.WriteString(html.EscapeString(hints))
+		b.WriteByte('\n')
 	}
 
 	if len(summary.Leaderboard) > 0 {
@@ -1416,14 +1465,12 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 		parts := make([]string, 0, limit)
 		for i := 0; i < limit; i++ {
 			ps := summary.Leaderboard[i]
-			parts = append(parts, fmt.Sprintf("%s %s · <b>%d</b>", medals[i], html.EscapeString(ps.Name), ps.Points))
+			parts = append(parts, fmt.Sprintf("%s %s — <b>%d</b>", medals[i], html.EscapeString(ps.Name), ps.Points))
 		}
-		b.WriteString("\n\n")
-		b.WriteString(strings.Join(parts, "  |  "))
+		b.WriteString("\n")
+		b.WriteString(strings.Join(parts, "  ·  "))
 	}
-
-	b.WriteString("\n\n💬 Type any word in chat to solve")
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func formatRoundDuration(d time.Duration) string {
@@ -1435,8 +1482,8 @@ func formatRoundDuration(d time.Duration) string {
 		return fmt.Sprintf("%ds", secs)
 	}
 	mins := secs / 60
-	rem := secs % 60
-	return fmt.Sprintf("%dm %ds", mins, rem)
+	remSecs := secs % 60
+	return fmt.Sprintf("%dm %ds", mins, remSecs)
 }
 
 func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
@@ -1446,38 +1493,33 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 	var b strings.Builder
 	switch {
 	case summary.TargetsFound >= summary.TotalTargets:
-		b.WriteString("🏆 <b>Round Complete</b>")
+		b.WriteString("🧩 <b>ʀᴏᴜɴᴅ ᴄᴏᴍᴘʟᴇᴛᴇ</b> 🧩")
 	case summary.TimedOut:
-		b.WriteString("⏳ <b>Time's Up</b>")
+		b.WriteString("⏳ <b>ᴛɪᴍᴇ's ᴜᴘ</b>")
 	default:
-		b.WriteString("🛑 <b>Round Ended</b>")
-	}
-	if summary.Category != "" {
-		fmt.Fprintf(&b, " · <code>%s</code>", html.EscapeString(summary.Category))
+		b.WriteString("🛑 <b>ʀᴏᴜɴᴅ ᴇɴᴅᴇᴅ</b>")
 	}
 	if summary.RoundDuration > 0 {
-		fmt.Fprintf(&b, "  (%s)", formatRoundDuration(summary.RoundDuration))
+		fmt.Fprintf(&b, "  <i>(%s)</i>", formatRoundDuration(summary.RoundDuration))
 	}
 	b.WriteString("\n\n")
 
 	if len(summary.Leaderboard) == 0 {
-		b.WriteString("No words were found this round.\n")
+		b.WriteString("<blockquote>No words were found this round.</blockquote>\n")
 	} else {
-		mvp := summary.Leaderboard[0]
-		fmt.Fprintf(&b, "👑 <b>MVP:</b> %s (<b>%d pts</b>)\n\n", html.EscapeString(mvp.Name), mvp.Points)
+		b.WriteString("<b>ᴍᴠᴘ ᴏꜰ ᴛʜᴇ ʀᴏᴜɴᴅ</b>\n<blockquote>")
 		medals := [3]string{"🥇", "🥈", "🥉"}
 		for i, ps := range summary.Leaderboard {
 			prefix := "•"
 			if i < 3 {
 				prefix = medals[i]
 			}
-			line := fmt.Sprintf("%s <b>%s</b> — %d pts (%d words", prefix, html.EscapeString(ps.Name), ps.Points, ps.WordsFound)
-			if ps.BonusWordsFound > 0 {
-				line += fmt.Sprintf(", ✨ +%d bonus", ps.BonusWordsFound)
+			fmt.Fprintf(&b, "%s <b>%s</b> — %d pts", prefix, html.EscapeString(ps.Name), ps.Points)
+			if i < len(summary.Leaderboard)-1 {
+				b.WriteByte('\n')
 			}
-			line += ")\n"
-			b.WriteString(line)
 		}
+		b.WriteString("</blockquote>\n")
 	}
 
 	if len(summary.UnfoundTargets) > 0 {
@@ -1490,17 +1532,6 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 		b.WriteByte('\n')
 	}
 
-	if len(summary.FoundBonus)+len(summary.UnfoundBonus) > 0 {
-		allBonus := make([]string, 0, len(summary.FoundBonus)+len(summary.UnfoundBonus))
-		for _, pw := range summary.FoundBonus {
-			allBonus = append(allBonus, "<code>"+html.EscapeString(pw.Word)+"</code>✓")
-		}
-		for _, w := range summary.UnfoundBonus {
-			allBonus = append(allBonus, "<code>"+html.EscapeString(w)+"</code>")
-		}
-		b.WriteString("<b>Bonus:</b> ")
-		b.WriteString(strings.Join(allBonus, ", "))
-	}
-
-	return strings.TrimRight(b.String(), "\n")
+	b.WriteString("\n✨ <i>GG everyone! Start another game with /new.</i>")
+	return b.String()
 }

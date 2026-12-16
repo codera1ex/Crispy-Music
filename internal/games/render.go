@@ -32,45 +32,98 @@ const (
 	gridImageSize      = 960
 	gridLeftMargin     = 64
 	gridTopMargin      = 64
-	gridCellSize       = 104                     // (960 - 2*64) / 8 = 104px
-	gridBoardSpan      = gridCellSize * GridSize // 832px
-	gridCornerRad      = 20
+	gridCellSize       = 104 // (960 - 2*64) / 8 = 104px
+	gridBoardSpan      = gridCellSize * GridSize
+	gridCornerRad      = 18
 	capsuleRadius      = 30.0
 	gridFontSizePt     = 42.0
-	headerFontSizePt   = 22.0
-	footerFontSizePt   = 20.0
+	headerFontSizePt   = 20.0
+	footerFontSizePt   = 19.0
 	renderAcquireLimit = 5 * time.Second
 )
 
-var (
-	gridBgColor       = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	gridLineColor     = color.NRGBA{R: 216, G: 222, B: 233, A: 255} // #D8DEE9
-	gridBorderColor   = color.NRGBA{R: 203, G: 213, B: 225, A: 255}
-	gridLetterColor   = color.NRGBA{R: 30, G: 41, B: 59, A: 255}    // #1E293B
-	gridCoordColor    = color.NRGBA{R: 100, G: 116, B: 139, A: 255} // #64748B
-	gridPillBgColor   = color.NRGBA{R: 241, G: 245, B: 249, A: 255} // #F1F5F9
-	gridPillTextColor = color.NRGBA{R: 51, G: 65, B: 85, A: 255}    // #334155
-	missedHighlight   = color.NRGBA{R: 251, G: 113, B: 133, A: 95}  // subtle coral/rose for missed words
+type boardThemePalette struct {
+	bg       color.NRGBA
+	line     color.NRGBA
+	border   color.NRGBA
+	letter   color.NRGBA
+	coord    color.NRGBA
+	pillBg   color.NRGBA
+	pillText color.NRGBA
+	missed   color.NRGBA
+	capsules []color.NRGBA
+}
 
-	// Rotating semi-transparent pastel palette for found word capsules (alpha ~115).
-	pastelHighlightPalette = []color.NRGBA{
-		{R: 45, G: 212, B: 191, A: 115},  // soft teal
-		{R: 74, G: 222, B: 128, A: 115},  // soft emerald
-		{R: 251, G: 146, B: 60, A: 115},  // soft amber/orange
-		{R: 96, G: 165, B: 250, A: 115},  // soft blue
-		{R: 244, G: 114, B: 182, A: 115}, // soft pink
-		{R: 167, G: 139, B: 250, A: 115}, // soft purple
+var (
+	lightBoardPalette = boardThemePalette{
+		bg:       color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		line:     color.NRGBA{R: 216, G: 222, B: 233, A: 255},
+		border:   color.NRGBA{R: 203, G: 213, B: 225, A: 255},
+		letter:   color.NRGBA{R: 15, G: 23, B: 42, A: 255},
+		coord:    color.NRGBA{R: 100, G: 116, B: 139, A: 255},
+		pillBg:   color.NRGBA{R: 241, G: 245, B: 249, A: 255},
+		pillText: color.NRGBA{R: 51, G: 65, B: 85, A: 255},
+		missed:   color.NRGBA{R: 251, G: 113, B: 133, A: 95},
+		capsules: []color.NRGBA{
+			{R: 45, G: 212, B: 191, A: 115},
+			{R: 74, G: 222, B: 128, A: 115},
+			{R: 251, G: 146, B: 60, A: 115},
+			{R: 96, G: 165, B: 250, A: 115},
+			{R: 244, G: 114, B: 182, A: 115},
+			{R: 167, G: 139, B: 250, A: 115},
+		},
 	}
 
-	// Bounded semaphore limiting concurrent board PNG renders across all groups.
+	darkBoardPalette = boardThemePalette{
+		bg:       color.NRGBA{R: 0, G: 0, B: 0, A: 255},
+		line:     color.NRGBA{R: 38, G: 43, B: 54, A: 255},
+		border:   color.NRGBA{R: 55, G: 65, B: 81, A: 255},
+		letter:   color.NRGBA{R: 248, G: 250, B: 252, A: 255},
+		coord:    color.NRGBA{R: 148, G: 163, B: 184, A: 255},
+		pillBg:   color.NRGBA{R: 17, G: 24, B: 39, A: 255},
+		pillText: color.NRGBA{R: 226, G: 232, B: 240, A: 255},
+		missed:   color.NRGBA{R: 225, G: 29, B: 72, A: 105},
+		capsules: []color.NRGBA{
+			{R: 129, G: 102, B: 178, A: 135}, // muted purple
+			{R: 59, G: 112, B: 179, A: 135},  // slate blue
+			{R: 56, G: 142, B: 142, A: 135},  // deep teal
+			{R: 72, G: 145, B: 92, A: 135},   // forest green
+			{R: 176, G: 118, B: 58, A: 135},  // warm amber
+			{R: 179, G: 72, B: 86, A: 135},   // muted crimson
+			{R: 172, G: 162, B: 64, A: 135},  // olive gold
+		},
+	}
+
 	renderSem = make(chan struct{}, 2)
 
 	parsedGridFontMu sync.Mutex
 	parsedGridFont   *opentype.Font
 
-	baseGridOnce sync.Once
-	baseGridImg  *image.RGBA
+	baseGridOnceLight sync.Once
+	baseGridImgLight  *image.RGBA
+	baseGridOnceDark  sync.Once
+	baseGridImgDark   *image.RGBA
 )
+
+// ResolveBoardTheme returns "light" (06:00-18:59 IST) or "dark" (19:00-05:59 IST) when pref is "auto".
+func ResolveBoardTheme(pref string, now time.Time) string {
+	switch strings.ToLower(strings.TrimSpace(pref)) {
+	case BoardThemeLight:
+		return BoardThemeLight
+	case BoardThemeDark:
+		return BoardThemeDark
+	default:
+		if now.IsZero() {
+			now = time.Now()
+		}
+		ist := now.In(time.FixedZone("IST", 5*3600+30*60))
+		h := ist.Hour()
+		if h >= 6 && h < 19 {
+			return BoardThemeLight
+		}
+		return BoardThemeDark
+	}
+}
 
 func loadGridFont() (*opentype.Font, error) {
 	parsedGridFontMu.Lock()
@@ -86,25 +139,31 @@ func loadGridFont() (*opentype.Font, error) {
 	return parsedGridFont, nil
 }
 
-func getBaseGridImage(otf *opentype.Font) *image.RGBA {
-	baseGridOnce.Do(func() {
-		img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
-		draw.Draw(img, img.Bounds(), &image.Uniform{C: gridBgColor}, image.Point{}, draw.Src)
-		drawGridLinesAndRoundedBorder(img)
-		drawCoordinateHeaders(img, otf)
-		baseGridImg = img
-	})
-	return baseGridImg
+func buildBaseGridImage(otf *opentype.Font, pal boardThemePalette) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
+	draw.Draw(img, img.Bounds(), &image.Uniform{C: pal.bg}, image.Point{}, draw.Src)
+	drawGridLinesAndRoundedBorder(img, pal)
+	drawCoordinateHeaders(img, otf, pal)
+	return img
 }
 
-// RenderWordGridPNG renders the 8x8 Word Grid board as a crisp 960x960 PNG image
-// using a bounded concurrency semaphore and cached base grid/font assets.
+func getBaseGridImage(otf *opentype.Font, theme string) (*image.RGBA, boardThemePalette) {
+	if theme == BoardThemeLight {
+		baseGridOnceLight.Do(func() {
+			baseGridImgLight = buildBaseGridImage(otf, lightBoardPalette)
+		})
+		return baseGridImgLight, lightBoardPalette
+	}
+	baseGridOnceDark.Do(func() {
+		baseGridImgDark = buildBaseGridImage(otf, darkBoardPalette)
+	})
+	return baseGridImgDark, darkBoardPalette
+}
+
 func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 	return RenderWordGridPNGContext(context.Background(), summary)
 }
 
-// RenderWordGridPNGContext renders the 8x8 Word Grid board with context cancellation and
-// bounded render-slot acquisition (max 2 concurrent renders, 5s queue timeout).
 func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byte, error) {
 	if summary == nil {
 		return nil, errors.New("nil round summary")
@@ -146,11 +205,11 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 	}
 	defer face.Close()
 
-	base := getBaseGridImage(otf)
+	theme := ResolveBoardTheme(summary.BoardTheme, time.Now())
+	base, pal := getBaseGridImage(otf, theme)
 	img := image.NewRGBA(base.Bounds())
 	copy(img.Pix, base.Pix)
 
-	// Collect all found words (targets + found bonus words) and draw capsules in deterministic order.
 	found := make([]*PlacedWord, 0, len(summary.FoundTargets)+len(summary.FoundBonus))
 	for _, pw := range summary.FoundTargets {
 		if pw != nil && pw.Found {
@@ -174,13 +233,12 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		if pw.FoundOrder > 0 {
 			colorIdx = pw.FoundOrder - 1
 		}
-		col := pastelHighlightPalette[colorIdx%len(pastelHighlightPalette)]
+		col := pal.capsules[colorIdx%len(pal.capsules)]
 		x1, y1 := cellCenter(pw.StartRow, pw.StartCol)
 		x2, y2 := cellCenter(pw.EndRow, pw.EndCol)
 		drawCapsule(img, x1, y1, x2, y2, capsuleRadius, col)
 	}
 
-	// On round/duel completion, reveal missed target words with a subtle coral/rose accent.
 	if summary.RevealAll {
 		for _, pw := range summary.TargetWords {
 			if pw == nil || pw.Found {
@@ -188,11 +246,10 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 			}
 			x1, y1 := cellCenter(pw.StartRow, pw.StartCol)
 			x2, y2 := cellCenter(pw.EndRow, pw.EndCol)
-			drawCapsule(img, x1, y1, x2, y2, capsuleRadius, missedHighlight)
+			drawCapsule(img, x1, y1, x2, y2, capsuleRadius, pal.missed)
 		}
 	}
 
-	// Draw anti-aliased uppercase letters on top of grid lines and pastel capsules.
 	var refMidY fixed.Int26_6
 	hasRefMidY := false
 	if hBounds, _, ok := face.GlyphBounds('H'); ok {
@@ -202,7 +259,7 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 
 	drawer := &font.Drawer{
 		Dst:  img,
-		Src:  image.NewUniform(gridLetterColor),
+		Src:  image.NewUniform(pal.letter),
 		Face: face,
 	}
 	for r := 0; r < GridSize; r++ {
@@ -232,8 +289,7 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		}
 	}
 
-	// Draw compact mode & progress footer strip below the board.
-	drawModeFooterStrip(img, otf, summary)
+	drawModeFooterStrip(img, otf, summary, pal)
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -242,7 +298,7 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 	return buf.Bytes(), nil
 }
 
-func drawCoordinateHeaders(img *image.RGBA, otf *opentype.Font) {
+func drawCoordinateHeaders(img *image.RGBA, otf *opentype.Font, pal boardThemePalette) {
 	if otf == nil {
 		return
 	}
@@ -258,32 +314,27 @@ func drawCoordinateHeaders(img *image.RGBA, otf *opentype.Font) {
 
 	drawer := &font.Drawer{
 		Dst:  img,
-		Src:  image.NewUniform(gridCoordColor),
+		Src:  image.NewUniform(pal.coord),
 		Face: face,
 	}
-
-	// A-H column headers centered above each column.
-	for c := 0; c < GridSize; c++ {
-		label := string(rune('A' + c))
-		cx, _ := cellCenter(0, c)
-		adv := drawer.MeasureString(label)
+	for i := 0; i < GridSize; i++ {
+		colLabel := string(rune('A' + i))
+		cx := gridLeftMargin + i*gridCellSize + gridCellSize/2
+		w := drawer.MeasureString(colLabel)
 		drawer.Dot = fixed.Point26_6{
-			X: fixed.I(int(math.Round(cx))) - adv/2,
+			X: fixed.I(cx) - w/2,
 			Y: fixed.I(gridTopMargin - 20),
 		}
-		drawer.DrawString(label)
-	}
+		drawer.DrawString(colLabel)
 
-	// 1-8 row headers centered left of each row.
-	for r := 0; r < GridSize; r++ {
-		label := string(rune('1' + r))
-		_, cy := cellCenter(r, 0)
-		adv := drawer.MeasureString(label)
+		rowLabel := fmt.Sprintf("%d", i+1)
+		cy := gridTopMargin + i*gridCellSize + gridCellSize/2 + 7
+		rw := drawer.MeasureString(rowLabel)
 		drawer.Dot = fixed.Point26_6{
-			X: fixed.I(gridLeftMargin/2) - adv/2,
-			Y: fixed.I(int(math.Round(cy))) + fixed.I(7),
+			X: fixed.I(gridLeftMargin-22) - rw/2,
+			Y: fixed.I(cy),
 		}
-		drawer.DrawString(label)
+		drawer.DrawString(rowLabel)
 	}
 }
 
@@ -304,7 +355,7 @@ func resolveModeBadgeText(summary *RoundSummary) string {
 	}
 }
 
-func drawModeFooterStrip(img *image.RGBA, otf *opentype.Font, summary *RoundSummary) {
+func drawModeFooterStrip(img *image.RGBA, otf *opentype.Font, summary *RoundSummary, pal boardThemePalette) {
 	if otf == nil || summary == nil {
 		return
 	}
@@ -330,11 +381,11 @@ func drawModeFooterStrip(img *image.RGBA, otf *opentype.Font, summary *RoundSumm
 	pillX := gridLeftMargin
 	pillW := gridBoardSpan
 
-	drawRoundedRectFill(img, pillX, pillY, pillX+pillW, pillY+pillH, 12, gridPillBgColor)
+	drawRoundedRectFill(img, pillX, pillY, pillX+pillW, pillY+pillH, 12, pal.pillBg)
 
 	drawer := &font.Drawer{
 		Dst:  img,
-		Src:  image.NewUniform(gridPillTextColor),
+		Src:  image.NewUniform(pal.pillText),
 		Face: face,
 	}
 	textY := fixed.I(pillY + 25)
@@ -369,19 +420,18 @@ func cellCenter(row, col int) (float64, float64) {
 	return cx, cy
 }
 
-func drawGridLinesAndRoundedBorder(img *image.RGBA) {
+func drawGridLinesAndRoundedBorder(img *image.RGBA, pal boardThemePalette) {
 	x0 := gridLeftMargin
 	y0 := gridTopMargin
 	x1 := gridLeftMargin + gridBoardSpan
 	y1 := gridTopMargin + gridBoardSpan
 
-	// Internal symmetric 2px vertical & horizontal grid lines clipped to the rounded rectangle.
 	for i := 1; i < GridSize; i++ {
 		gx := x0 + i*gridCellSize
 		for y := y0 + 2; y < y1-1; y++ {
 			for dx := -1; dx <= 0; dx++ {
 				if insideRoundedRect(gx+dx, y, x0, y0, x1, y1, gridCornerRad) {
-					img.Set(gx+dx, y, gridLineColor)
+					img.Set(gx+dx, y, pal.line)
 				}
 			}
 		}
@@ -389,20 +439,19 @@ func drawGridLinesAndRoundedBorder(img *image.RGBA) {
 		for x := x0 + 2; x < x1-1; x++ {
 			for dy := -1; dy <= 0; dy++ {
 				if insideRoundedRect(x, gy+dy, x0, y0, x1, y1, gridCornerRad) {
-					img.Set(x, gy+dy, gridLineColor)
+					img.Set(x, gy+dy, pal.line)
 				}
 			}
 		}
 	}
 
-	// Outer 2.5px anti-aliased rounded border.
 	for y := y0 - 3; y <= y1+3; y++ {
 		for x := x0 - 3; x <= x1+3; x++ {
 			d := roundedRectSignedDist(float64(x), float64(y), float64(x0), float64(y0), float64(x1), float64(y1), float64(gridCornerRad))
 			if d >= -1.5 && d <= 1.5 {
 				alpha := 1.0 - math.Abs(d)/1.5
 				if alpha > 0 {
-					c := gridBorderColor
+					c := pal.border
 					c.A = uint8(float64(c.A) * alpha)
 					blendPixel(img, x, y, c)
 				}

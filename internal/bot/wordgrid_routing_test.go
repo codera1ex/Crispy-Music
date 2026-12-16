@@ -373,10 +373,10 @@ func TestDailyStartResultSnapshotAndConcurrentGridMediaRace(t *testing.T) {
 
 func TestCanCloseWordGridCardAuthorization(t *testing.T) {
 	const (
-		dmChat   = int64(9001)
-		grpChat  = int64(-1009001)
-		ownerID  = int64(9001)
-		otherID  = int64(9002)
+		dmChat  = int64(9001)
+		grpChat = int64(-1009001)
+		ownerID = int64(9001)
+		otherID = int64(9002)
 	)
 
 	if !canCloseWordGridCard(nil, dmChat, ownerID, ownerID) {

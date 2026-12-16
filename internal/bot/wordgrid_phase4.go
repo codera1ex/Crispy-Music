@@ -480,33 +480,33 @@ func buildLeaderboardHTML(ctx context.Context, chatID int64, tab string) (string
 		isDaily = true
 		dm := getDailyManager()
 		dateIST := games.DailyDateIST(time.Now())
-		title = fmt.Sprintf("📅 <b>Daily Challenge Top 10 (%s IST)</b>", dateIST)
+		title = fmt.Sprintf("🏆 Leaderboard - Daily (%s IST) 🏆", dateIST)
 		if dm != nil {
-			entries, err = dm.GetDailyLeaderboard(ctx, dateIST, 10)
+			entries, err = dm.GetDailyLeaderboard(ctx, dateIST, 15)
 		}
 	case "global", "global alltime", "alltime global":
 		norm = "global"
-		title = "🌍 <b>Global Word Grid Top 10 (Weekly)</b>"
-		entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 10)
+		title = "🏆 Leaderboard - Global (Weekly) 🏆"
+		entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 15)
 	case "alltime", "all":
 		if chatID >= 0 {
 			norm = "global"
-			title = "🌍 <b>Global Word Grid Top 10 (All-Time)</b>"
-			entries, err = ss.GetGlobalLeaderboard(ctx, "alltime", 10)
+			title = "🏆 Leaderboard - Global (All Time) 🏆"
+			entries, err = ss.GetGlobalLeaderboard(ctx, "alltime", 15)
 		} else {
 			norm = "alltime"
-			title = "🏆 <b>Group Word Grid Top 10 (All-Time)</b>"
-			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "alltime", 10)
+			title = "🏆 Leaderboard - Current Chat (All Time) 🏆"
+			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "alltime", 15)
 		}
 	default:
 		if chatID >= 0 {
 			norm = "global"
-			title = "🌍 <b>Global Word Grid Top 10 (Weekly)</b>"
-			entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 10)
+			title = "🏆 Leaderboard - Global (Weekly) 🏆"
+			entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 15)
 		} else {
 			norm = "weekly"
-			title = "🏆 <b>Group Word Grid Top 10 (Weekly)</b>"
-			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "weekly", 10)
+			title = "🏆 Leaderboard - Current Chat (Weekly) 🏆"
+			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "weekly", 15)
 		}
 	}
 	if err != nil {
@@ -514,29 +514,28 @@ func buildLeaderboardHTML(ctx context.Context, chatID int64, tab string) (string
 	}
 
 	var b strings.Builder
-	b.WriteString(title)
-	b.WriteString("\n\n")
+	fmt.Fprintf(&b, "<blockquote>%s</blockquote>\n\n", title)
 	if len(entries) == 0 {
-		b.WriteString("<i>No entries recorded yet. Start a round with /new or /daily!</i>")
+		b.WriteString("<blockquote><i>No entries recorded yet. Start a round with /new or /daily!</i></blockquote>")
 	} else {
-		medals := [3]string{"🥇", "🥈", "🥉"}
-		for _, e := range entries {
-			rankStr := fmt.Sprintf("%d.", e.Rank)
-			if e.Rank >= 1 && e.Rank <= 3 {
-				rankStr = medals[e.Rank-1]
-			}
+		b.WriteString("<blockquote>")
+		for i, e := range entries {
 			displayName := html.EscapeString(e.Name)
 			if displayName == "" {
 				displayName = fmt.Sprintf("User %d", e.UserID)
 			}
 			if isDaily {
-				fmt.Fprintf(&b, "%s <b>%s</b> — <code>%d</code> pts · <code>%ds</code>\n", rankStr, displayName, e.Points, e.SolveSeconds)
+				fmt.Fprintf(&b, "%d. %s - <b>%d</b> (%ds)", e.Rank, displayName, e.Points, e.SolveSeconds)
 			} else {
-				fmt.Fprintf(&b, "%s <b>%s</b> — <code>%d</code> pts (%d words, %d wins)\n", rankStr, displayName, e.Points, e.WordsFound, e.RoundsWon)
+				fmt.Fprintf(&b, "%d. %s - <b>%d</b>", e.Rank, displayName, e.Points)
+			}
+			if i < len(entries)-1 {
+				b.WriteByte('\n')
 			}
 		}
+		b.WriteString("</blockquote>")
 	}
-	return strings.TrimRight(b.String(), "\n"), norm, nil
+	return b.String(), norm, nil
 }
 
 func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {

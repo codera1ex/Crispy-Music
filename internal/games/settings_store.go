@@ -27,6 +27,10 @@ const (
 	DifficultyEasy   = "easy"
 	DifficultyNormal = "normal"
 	DifficultyHard   = "hard"
+
+	BoardThemeAuto  = "auto"
+	BoardThemeDark  = "dark"
+	BoardThemeLight = "light"
 )
 
 // ChatSettings holds per-group Word Grid configuration. Changes apply to the next round.
@@ -35,6 +39,7 @@ type ChatSettings struct {
 	RoundDurationMinutes int       `bson:"round_duration_minutes" json:"round_duration_minutes"`
 	Difficulty           string    `bson:"difficulty" json:"difficulty"`
 	QuietInvalid         bool      `bson:"quiet_invalid" json:"quiet_invalid"`
+	BoardTheme           string    `bson:"board_theme,omitempty" json:"board_theme,omitempty"`
 	DisabledCategories   []string  `bson:"disabled_categories,omitempty" json:"disabled_categories,omitempty"`
 	UpdatedAt            time.Time `bson:"updated_at" json:"updated_at"`
 }
@@ -46,6 +51,7 @@ func DefaultChatSettings(chatID int64) ChatSettings {
 		RoundDurationMinutes: 15,
 		Difficulty:           DifficultyNormal,
 		QuietInvalid:         false,
+		BoardTheme:           BoardThemeAuto,
 	}
 }
 
@@ -67,6 +73,11 @@ func normalizeChatSettings(s ChatSettings) ChatSettings {
 	case DifficultyEasy, DifficultyNormal, DifficultyHard:
 	default:
 		s.Difficulty = DifficultyNormal
+	}
+	switch s.BoardTheme {
+	case BoardThemeAuto, BoardThemeDark, BoardThemeLight:
+	default:
+		s.BoardTheme = BoardThemeAuto
 	}
 	// Ensure at least MinEnabledCategories remain enabled.
 	validCats := make(map[string]struct{}, len(WordCategories))

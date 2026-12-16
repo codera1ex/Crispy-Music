@@ -182,6 +182,7 @@ type RoundSummary struct {
 	TimedOut          bool
 	RevealAll         bool
 	ModeLabel         string
+	BoardTheme        string
 	NewBadges         map[int64][]BadgeDefinition
 }
 
