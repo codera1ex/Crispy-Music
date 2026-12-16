@@ -17,23 +17,24 @@ import (
 
 func TestWordGridBoardKeyboardRulesDeepLinkAndHTML(t *testing.T) {
 	kb := wordGridBoardKeyboard("melody_test_bot")
-	if kb == nil || len(kb.Rows) != 1 || len(kb.Rows[0]) != 3 {
-		t.Fatalf("expected 1 row with 3 buttons, got %+v", kb)
+	if kb == nil || len(kb.Rows) != 2 || len(kb.Rows[0]) != 2 || len(kb.Rows[1]) != 2 {
+		t.Fatalf("expected 2 rows with 2 buttons each, got %+v", kb)
 	}
-	hintBtn := kb.Rows[0][0]
-	hintCb, ok := hintBtn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	hintCb, ok := kb.Rows[0][0].Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
 	if !ok || string(hintCb.Data) != "wg_hint" {
-		t.Fatalf("unexpected Hint button callback: %+v", hintBtn.Type)
+		t.Fatalf("unexpected Hint button callback: %+v", kb.Rows[0][0].Type)
 	}
-	rulesBtn := kb.Rows[0][1]
-	urlType, ok := rulesBtn.Type.(*gotdbot.InlineKeyboardButtonTypeUrl)
-	if !ok || urlType.Url != "https://t.me/melody_test_bot?start=wordgrid_rules" {
-		t.Fatalf("unexpected Rules button URL: %+v", rulesBtn.Type)
+	refreshCb, ok := kb.Rows[0][1].Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	if !ok || string(refreshCb.Data) != "wg_refresh" {
+		t.Fatalf("unexpected Refresh button callback: %+v", kb.Rows[0][1].Type)
 	}
-	endBtn := kb.Rows[0][2]
-	cbType, ok := endBtn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
-	if !ok || string(cbType.Data) != "wg_end" {
-		t.Fatalf("unexpected End Round button callback: %+v", endBtn.Type)
+	lbCb, ok := kb.Rows[1][0].Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	if !ok || string(lbCb.Data) != "wg_lb:weekly" {
+		t.Fatalf("unexpected Leaderboard button callback: %+v", kb.Rows[1][0].Type)
+	}
+	endCb, ok := kb.Rows[1][1].Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	if !ok || string(endCb.Data) != "wg_end" {
+		t.Fatalf("unexpected End Game button callback: %+v", kb.Rows[1][1].Type)
 	}
 
 	rulesHTML := buildWordGridRulesHTML()

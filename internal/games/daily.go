@@ -28,6 +28,7 @@ const (
 	dailyAttemptsCollectionName = "daily_attempts"
 	defaultDailySeedSalt        = "crispy-wordgrid-daily-v1"
 	DailyBonusCoins             = int64(15)
+	DailySessionIdleTimeout     = 15 * time.Minute
 )
 
 var (
@@ -52,58 +53,83 @@ type DailyAttempt struct {
 
 // DailySession holds an active in-progress personal Daily Challenge puzzle.
 type DailySession struct {
-	DateIST      string
-	UserID       int64
-	UserName     string
-	ChatID       int64
-	Game         *WordGridGame
-	FoundWords   map[string]bool
-	TargetsFound int
-	BonusFound   int
-	Score        int
-	StartedAt    time.Time
-	BoardMsgID   int64
-	Completed    bool
+	DateIST        string
+	UserID         int64
+	UserName       string
+	ChatID         int64
+	Game           *WordGridGame
+	FoundWords     map[string]bool
+	TargetsFound   int
+	BonusFound     int
+	Score          int
+	StartedAt      time.Time
+	LastActivityAt time.Time
+	BoardMsgID     int64
+	Completed      bool
 }
 
-// DailyStartResult is returned when a user runs /daily.
+// DailyStartResult is an immutable snapshot returned when a user runs /daily.
 type DailyStartResult struct {
 	AlreadyCompleted bool
 	Attempt          *DailyAttempt
 	Rank             int
 	Countdown        time.Duration
-	Session          *DailySession
+	DateIST          string
+	TargetsFound     int
+	TotalTargets     int
+	Score            int
+	MaxHints         int
+	HintsUsed        int
+	BoardMsgID       int64
+	ChatID           int64
+	StartedAt        time.Time
+	SolveSeconds     int
+	Resumed          bool
 	Game             *WordGridGame
 }
 
 // DailyGuessResult is returned when a user guesses a word in their active /daily session.
 type DailyGuessResult struct {
-	Matched      bool
-	AlreadyFound bool
-	IsBonus      bool
-	Word         string
-	Points       int
-	TargetsFound int
-	TotalTargets int
-	Score        int
-	Completed    bool
-	SolveSeconds int
-	DailyStreak  int
-	NewBadges    []BadgeDefinition
-	Attempt      *DailyAttempt
+	Matched          bool
+	AlreadyFound     bool
+	ExpiredYesterday bool
+	IsBonus          bool
+	Word             string
+	Points           int
+	TargetsFound     int
+	TotalTargets     int
+	Score            int
+	Completed        bool
+	SolveSeconds     int
+	DailyStreak      int
+	NewBadges        []BadgeDefinition
+	Attempt          *DailyAttempt
 }
 
 // DailyManager manages deterministic daily grids, single-attempt persistence, and active personal sessions.
 type DailyManager struct {
-	mu       sync.Mutex
-	db       *mongo.Database
-	coll     *mongo.Collection
-	salt     string
-	nowFn    func() time.Time
-	sessions map[string]*DailySession // key: dateIST:userID
-	memStore map[string]*DailyAttempt // fallback when db == nil, key: dateIST:userID
-	stats    *StatsStore
-	tel      *TelemetryTracker
+	mu             sync.Mutex
+	db             *mongo.Database
+	coll           *mongo.Collection
+	salt           string
+	nowFn          func() time.Time
+	sessions       map[string]*DailySession // key: dateIST:userID
+	completedToday map[string]DailyAttempt  // key: dateIST:userID
+	firstStartedAt map[string]time.Time     // key: dateIST:userID
+	memStore       map[string]*DailyAttempt // fallback when db == nil, key: dateIST:userID
+	stats          *StatsStore
+	tel            *TelemetryTracker
+	fileStore      *FileStateStore
+}
+
+// AttachStateStore configures FileStateStore persistence for offline /daily attempts and streaks.
+func (m *DailyManager) AttachStateStore(fs *FileStateStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.fileStore = fs
+	m.mu.Unlock()
 }
 
 // NewDailyManager creates a DailyManager backed by db (or in-memory when db == nil).
@@ -113,13 +139,15 @@ func NewDailyManager(db *mongo.Database, stats *StatsStore, tel *TelemetryTracke
 		salt = defaultDailySeedSalt
 	}
 	m := &DailyManager{
-		db:       db,
-		salt:     salt,
-		nowFn:    time.Now,
-		sessions: make(map[string]*DailySession),
-		memStore: make(map[string]*DailyAttempt),
-		stats:    stats,
-		tel:      tel,
+		db:             db,
+		salt:           salt,
+		nowFn:          time.Now,
+		sessions:       make(map[string]*DailySession),
+		completedToday: make(map[string]DailyAttempt),
+		firstStartedAt: make(map[string]time.Time),
+		memStore:       make(map[string]*DailyAttempt),
+		stats:          stats,
+		tel:            tel,
 	}
 	if db != nil {
 		m.coll = db.Collection(dailyAttemptsCollectionName)
@@ -221,12 +249,20 @@ func dailyAttemptKey(dateIST string, userID int64) string {
 
 func (m *DailyManager) getCompletedAttempt(ctx context.Context, dateIST string, userID int64) (*DailyAttempt, error) {
 	if m.coll == nil {
+		key := dailyAttemptKey(dateIST, userID)
 		m.mu.Lock()
-		att := m.memStore[dailyAttemptKey(dateIST, userID)]
+		att := m.memStore[key]
+		fs := m.fileStore
 		m.mu.Unlock()
 		if att != nil && att.Completed {
 			cp := *att
 			return &cp, nil
+		}
+		if fs != nil {
+			if persisted, ok := fs.GetDailyRecord(key); ok && persisted.Completed {
+				cp := persisted
+				return &cp, nil
+			}
 		}
 		return nil, nil
 	}
@@ -246,14 +282,25 @@ func (m *DailyManager) saveCompletedAttempt(ctx context.Context, att *DailyAttem
 		return nil
 	}
 	if m.coll == nil {
+		key := dailyAttemptKey(att.DateIST, att.UserID)
 		m.mu.Lock()
-		if prev := m.memStore[dailyAttemptKey(att.DateIST, att.UserID)]; prev != nil && prev.Completed {
+		fs := m.fileStore
+		if prev := m.memStore[key]; prev != nil && prev.Completed {
 			m.mu.Unlock()
 			return ErrDailyAlreadyCompleted
 		}
+		if fs != nil {
+			if persisted, ok := fs.GetDailyRecord(key); ok && persisted.Completed {
+				m.mu.Unlock()
+				return ErrDailyAlreadyCompleted
+			}
+		}
 		cp := *att
-		m.memStore[dailyAttemptKey(att.DateIST, att.UserID)] = &cp
+		m.memStore[key] = &cp
 		m.mu.Unlock()
+		if fs != nil {
+			fs.SaveDailyRecord(key, cp)
+		}
 		return nil
 	}
 	_, err := m.coll.InsertOne(ctx, att)
@@ -274,29 +321,60 @@ func (m *DailyManager) StartOrResumeDaily(ctx context.Context, userID int64, use
 	m.mu.Unlock()
 
 	dateIST := DailyDateIST(now)
+	key := dailyAttemptKey(dateIST, userID)
+
+	m.mu.Lock()
+	m.pruneStaleDatesLocked(dateIST)
+	cachedAtt, alreadyDone := m.completedToday[key]
+	m.mu.Unlock()
+
 	if existing, err := m.getCompletedAttempt(ctx, dateIST, userID); err == nil && existing != nil {
+		m.mu.Lock()
+		m.completedToday[key] = *existing
+		m.mu.Unlock()
 		rank := m.lookupDailyRank(ctx, dateIST, userID)
 		return &DailyStartResult{
 			AlreadyCompleted: true,
 			Attempt:          existing,
 			Rank:             rank,
 			Countdown:        DailyCountdownIST(now),
+			DateIST:          dateIST,
+			Score:            existing.Score,
+			SolveSeconds:     existing.SolveSeconds,
+		}, nil
+	} else if alreadyDone {
+		cp := cachedAtt
+		rank := m.lookupDailyRank(ctx, dateIST, userID)
+		return &DailyStartResult{
+			AlreadyCompleted: true,
+			Attempt:          &cp,
+			Rank:             rank,
+			Countdown:        DailyCountdownIST(now),
+			DateIST:          dateIST,
+			Score:            cp.Score,
+			SolveSeconds:     cp.SolveSeconds,
 		}, nil
 	}
 
-	key := dailyAttemptKey(dateIST, userID)
 	m.mu.Lock()
 	if sess := m.sessions[key]; sess != nil && !sess.Completed {
-		if userName != "" {
-			sess.UserName = userName
+		last := sess.LastActivityAt
+		if last.IsZero() {
+			last = sess.StartedAt
 		}
-		g := sess.Game
-		m.mu.Unlock()
-		return &DailyStartResult{
-			Session:   sess,
-			Game:      g,
-			Countdown: DailyCountdownIST(now),
-		}, nil
+		if !last.IsZero() && now.Sub(last) >= DailySessionIdleTimeout {
+			// Evict expired zombie session so a fresh session starts cleanly using preserved firstStartedAt.
+			delete(m.sessions, key)
+		} else {
+			if userName != "" {
+				sess.UserName = userName
+			}
+			sess.ChatID = chatID
+			sess.LastActivityAt = now
+			res := buildDailyStartResultLocked(sess, now, true)
+			m.mu.Unlock()
+			return res, nil
+		}
 	}
 	m.mu.Unlock()
 
@@ -304,53 +382,191 @@ func (m *DailyManager) StartOrResumeDaily(ctx context.Context, userID int64, use
 	if err != nil {
 		return nil, err
 	}
-	sess := &DailySession{
-		DateIST:    dateIST,
-		UserID:     userID,
-		UserName:   userName,
-		ChatID:     chatID,
-		Game:       game,
-		FoundWords: make(map[string]bool),
-		StartedAt:  now,
-	}
 
 	m.mu.Lock()
-	// Double-check under lock against concurrent /daily calls.
-	if prev := m.sessions[key]; prev != nil && !prev.Completed {
+	m.pruneStaleDatesLocked(dateIST)
+	if cached, done := m.completedToday[key]; done {
 		m.mu.Unlock()
+		cp := cached
 		return &DailyStartResult{
-			Session:   prev,
-			Game:      prev.Game,
-			Countdown: DailyCountdownIST(now),
+			AlreadyCompleted: true,
+			Attempt:          &cp,
+			Countdown:        DailyCountdownIST(now),
+			DateIST:          dateIST,
+			Score:            cp.Score,
+			SolveSeconds:     cp.SolveSeconds,
 		}, nil
 	}
-	// Clean up stale sessions from earlier IST dates.
+	// Double-check under lock against concurrent /daily calls.
+	if prev := m.sessions[key]; prev != nil && !prev.Completed {
+		prev.ChatID = chatID
+		prev.LastActivityAt = now
+		res := buildDailyStartResultLocked(prev, now, true)
+		m.mu.Unlock()
+		return res, nil
+	}
+
+	firstStart, hasFirst := m.firstStartedAt[key]
+	if !hasFirst || firstStart.IsZero() {
+		firstStart = now
+		m.firstStartedAt[key] = firstStart
+	}
+	sess := &DailySession{
+		DateIST:        dateIST,
+		UserID:         userID,
+		UserName:       userName,
+		ChatID:         chatID,
+		Game:           game,
+		FoundWords:     make(map[string]bool),
+		StartedAt:      firstStart,
+		LastActivityAt: now,
+	}
+	m.sessions[key] = sess
+	res := buildDailyStartResultLocked(sess, now, false)
+	m.mu.Unlock()
+
+	return res, nil
+}
+
+func buildDailyStartResultLocked(sess *DailySession, now time.Time, resumed bool) *DailyStartResult {
+	totalTargets := TargetWordCount
+	if sess.Game != nil && len(sess.Game.TargetOrder) > 0 {
+		totalTargets = len(sess.Game.TargetOrder)
+	}
+	return &DailyStartResult{
+		Countdown:    DailyCountdownIST(now),
+		DateIST:      sess.DateIST,
+		TargetsFound: sess.TargetsFound,
+		TotalTargets: totalTargets,
+		Score:        sess.Score,
+		BoardMsgID:   sess.BoardMsgID,
+		ChatID:       sess.ChatID,
+		StartedAt:    sess.StartedAt,
+		Resumed:      resumed,
+		Game:         sess.Game,
+	}
+}
+
+func (m *DailyManager) pruneStaleDatesLocked(dateIST string) {
+	prefix := dateIST + ":"
 	for k, v := range m.sessions {
 		if v == nil || v.DateIST != dateIST || v.Completed {
 			delete(m.sessions, k)
 		}
 	}
-	m.sessions[key] = sess
-	m.mu.Unlock()
-
-	return &DailyStartResult{
-		Session:   sess,
-		Game:      game,
-		Countdown: DailyCountdownIST(now),
-	}, nil
+	for k := range m.completedToday {
+		if !strings.HasPrefix(k, prefix) {
+			delete(m.completedToday, k)
+		}
+	}
+	for k := range m.firstStartedAt {
+		if !strings.HasPrefix(k, prefix) {
+			delete(m.firstStartedAt, k)
+		}
+	}
 }
 
-// HasActiveSession returns true if userID currently has an unfinished Daily Challenge session for today.
+// SetBoardMessageID safely records the posted Telegram board message ID under m.mu and returns the previous ID.
+func (m *DailyManager) SetBoardMessageID(userID, msgID int64) int64 {
+	if m == nil || userID <= 0 || msgID == 0 {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dateIST := DailyDateIST(m.nowFn())
+	if sess := m.sessions[dailyAttemptKey(dateIST, userID)]; sess != nil {
+		prev := sess.BoardMsgID
+		sess.BoardMsgID = msgID
+		return prev
+	}
+	return 0
+}
+
+// HasActiveSession returns true if userID currently has an unfinished, non-expired Daily Challenge session for today.
 func (m *DailyManager) HasActiveSession(userID int64) bool {
 	if m == nil || userID <= 0 {
 		return false
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.nowFn()
+	dateIST := DailyDateIST(now)
+	key := dailyAttemptKey(dateIST, userID)
+	sess := m.sessions[key]
+	if sess == nil || sess.Completed {
+		return false
+	}
+	last := sess.LastActivityAt
+	if last.IsZero() {
+		last = sess.StartedAt
+	}
+	if !last.IsZero() && now.Sub(last) >= DailySessionIdleTimeout {
+		delete(m.sessions, key)
+		return false
+	}
+	return true
+}
+
+// HasActiveSessionInChat returns true only when userID has an active, uncompleted Daily Challenge
+// session bound to chatID and idle for less than DailySessionIdleTimeout (15 minutes).
+func (m *DailyManager) HasActiveSessionInChat(userID, chatID int64, now time.Time) bool {
+	if m == nil || userID <= 0 || chatID == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now.IsZero() {
+		now = m.nowFn()
+	}
+	dateIST := DailyDateIST(now)
+	key := dailyAttemptKey(dateIST, userID)
+	sess := m.sessions[key]
+	if sess == nil || sess.Completed || sess.ChatID != chatID {
+		return false
+	}
+	last := sess.LastActivityAt
+	if last.IsZero() {
+		last = sess.StartedAt
+	}
+	if !last.IsZero() && now.Sub(last) >= DailySessionIdleTimeout {
+		delete(m.sessions, key)
+		return false
+	}
+	return true
+}
+
+// CancelSession removes userID's active uncompleted Daily Challenge session without completing today's attempt.
+func (m *DailyManager) CancelSession(userID int64) bool {
+	return m.CancelSessionInChat(userID, 0)
+}
+
+// CancelSessionInChat removes userID's active uncompleted Daily Challenge session (if chatID != 0, only when bound to chatID).
+func (m *DailyManager) CancelSessionInChat(userID, chatID int64) bool {
+	return m.CancelSessionInChatIfBoard(userID, chatID, 0)
+}
+
+// CancelSessionInChatIfBoard removes userID's active uncompleted Daily Challenge session when bound to chatID
+// and (if msgID > 0 and sess.BoardMsgID > 0) matching msgID.
+func (m *DailyManager) CancelSessionInChatIfBoard(userID, chatID, msgID int64) bool {
+	if m == nil || userID <= 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	dateIST := DailyDateIST(m.nowFn())
-	sess := m.sessions[dailyAttemptKey(dateIST, userID)]
-	active := sess != nil && !sess.Completed
-	m.mu.Unlock()
-	return active
+	key := dailyAttemptKey(dateIST, userID)
+	sess := m.sessions[key]
+	if sess == nil || sess.Completed {
+		return false
+	}
+	if chatID != 0 && sess.ChatID != chatID {
+		return false
+	}
+	if msgID > 0 && sess.BoardMsgID > 0 && sess.BoardMsgID != msgID {
+		return false
+	}
+	delete(m.sessions, key)
+	return true
 }
 
 // ProcessDailyGuess checks word against userID's active Daily Challenge session.
@@ -360,7 +576,7 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 		return DailyGuessResult{}, false
 	}
 	norm := strings.ToUpper(strings.TrimSpace(word))
-	if norm == "" {
+	if !IsQuickWordCandidate(norm) {
 		return DailyGuessResult{}, false
 	}
 
@@ -370,12 +586,21 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 	key := dailyAttemptKey(dateIST, userID)
 	sess := m.sessions[key]
 	if sess == nil || sess.Completed || sess.Game == nil {
+		// Check if user had an active session from yesterday that crossed IST midnight.
+		prevKey := dailyAttemptKey(PreviousDailyDateIST(dateIST), userID)
+		if prevSess := m.sessions[prevKey]; prevSess != nil && !prevSess.Completed {
+			m.pruneStaleDatesLocked(dateIST)
+			m.mu.Unlock()
+			return DailyGuessResult{ExpiredYesterday: true, Word: norm}, true
+		}
+		m.pruneStaleDatesLocked(dateIST)
 		m.mu.Unlock()
 		return DailyGuessResult{}, false
 	}
 	if userName != "" {
 		sess.UserName = userName
 	}
+	sess.LastActivityAt = now
 
 	if sess.FoundWords[norm] {
 		res := DailyGuessResult{
@@ -436,6 +661,7 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 			Completed:    true,
 			CompletedAt:  now.UTC(),
 		}
+		m.completedToday[key] = *att
 	}
 	m.mu.Unlock()
 
@@ -464,6 +690,15 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 			streak, badges := m.stats.RecordDailyCompletion(ctx, att)
 			res.DailyStreak = streak
 			res.NewBadges = badges
+		}
+		m.mu.Lock()
+		fs := m.fileStore
+		m.mu.Unlock()
+		if fs != nil {
+			fsStreak := fs.UpdateDailyStreak(att.UserID, att.DateIST, PreviousDailyDateIST(att.DateIST))
+			if fsStreak > res.DailyStreak {
+				res.DailyStreak = fsStreak
+			}
 		}
 		if m.tel != nil {
 			m.tel.Emit(EventDailyCompleted, att.ChatID, att.UserID, int64(att.Score))

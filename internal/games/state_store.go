@@ -26,10 +26,18 @@ type StateStore interface {
 	SetGroupCoinCooldownAt(chatID int64, ts time.Time)
 }
 
+// DailyStreakState persists a user's /daily solve streak in FileStateStore.
+type DailyStreakState struct {
+	Streak        int    `json:"streak"`
+	LastDailyDate string `json:"lastDailyDate"`
+}
+
 type persistedState struct {
-	ActiveChats       []int64             `json:"activeChats"`
-	QuietChats        map[int64]bool      `json:"quietChats,omitempty"`
-	GroupCoinCooldown map[int64]time.Time `json:"groupCoinCooldown,omitempty"`
+	ActiveChats       []int64                    `json:"activeChats"`
+	QuietChats        map[int64]bool             `json:"quietChats,omitempty"`
+	GroupCoinCooldown map[int64]time.Time        `json:"groupCoinCooldown,omitempty"`
+	DailyRecords      map[string]DailyAttempt    `json:"dailyRecords,omitempty"`
+	DailyStreaks      map[int64]DailyStreakState `json:"dailyStreaks,omitempty"`
 }
 
 // FileStateStore is a thread-safe, atomic-write JSON persistence store for Word Grid state.
@@ -47,6 +55,8 @@ func NewFileStateStore(path string) *FileStateStore {
 		state: persistedState{
 			QuietChats:        make(map[int64]bool),
 			GroupCoinCooldown: make(map[int64]time.Time),
+			DailyRecords:      make(map[string]DailyAttempt),
+			DailyStreaks:      make(map[int64]DailyStreakState),
 		},
 	}
 	s.load()
@@ -75,7 +85,97 @@ func (s *FileStateStore) load() {
 	if parsed.GroupCoinCooldown == nil {
 		parsed.GroupCoinCooldown = make(map[int64]time.Time)
 	}
+	if parsed.DailyRecords == nil {
+		parsed.DailyRecords = make(map[string]DailyAttempt)
+	}
+	if parsed.DailyStreaks == nil {
+		parsed.DailyStreaks = make(map[int64]DailyStreakState)
+	}
 	s.state = parsed
+}
+
+// GetDailyRecord returns a persisted completed DailyAttempt for dateIST:userID.
+func (s *FileStateStore) GetDailyRecord(key string) (DailyAttempt, bool) {
+	if s == nil || key == "" {
+		return DailyAttempt{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	att, ok := s.state.DailyRecords[key]
+	return att, ok
+}
+
+// SaveDailyRecord persists a completed DailyAttempt to FileStateStore (pruning records older than 14 days).
+func (s *FileStateStore) SaveDailyRecord(key string, att DailyAttempt) {
+	if s == nil || key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.DailyRecords == nil {
+		s.state.DailyRecords = make(map[string]DailyAttempt)
+	}
+	s.state.DailyRecords[key] = att
+	if len(s.state.DailyRecords) > 2048 {
+		cutoff := time.Now().AddDate(0, 0, -14).UTC()
+		for k, v := range s.state.DailyRecords {
+			if !v.CompletedAt.IsZero() && v.CompletedAt.Before(cutoff) {
+				delete(s.state.DailyRecords, k)
+			}
+		}
+	}
+	s.saveLocked()
+}
+
+// ListDailyRecordsByDate returns all persisted DailyAttempts for dateIST.
+func (s *FileStateStore) ListDailyRecordsByDate(dateIST string) []DailyAttempt {
+	if s == nil || dateIST == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []DailyAttempt
+	for _, att := range s.state.DailyRecords {
+		if att.Completed && att.DateIST == dateIST {
+			out = append(out, att)
+		}
+	}
+	return out
+}
+
+// GetDailyStreak returns the persisted DailyStreakState for userID.
+func (s *FileStateStore) GetDailyStreak(userID int64) (DailyStreakState, bool) {
+	if s == nil || userID <= 0 {
+		return DailyStreakState{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.state.DailyStreaks[userID]
+	return st, ok
+}
+
+// UpdateDailyStreak updates and persists the user's /daily streak for dateIST.
+func (s *FileStateStore) UpdateDailyStreak(userID int64, dateIST, prevDateIST string) int {
+	if s == nil || userID <= 0 || dateIST == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.DailyStreaks == nil {
+		s.state.DailyStreaks = make(map[int64]DailyStreakState)
+	}
+	cur := s.state.DailyStreaks[userID]
+	if cur.LastDailyDate != dateIST {
+		if cur.LastDailyDate != "" && cur.LastDailyDate == prevDateIST {
+			cur.Streak++
+		} else {
+			cur.Streak = 1
+		}
+		cur.LastDailyDate = dateIST
+		s.state.DailyStreaks[userID] = cur
+		s.saveLocked()
+	}
+	return cur.Streak
 }
 
 func (s *FileStateStore) saveLocked() {

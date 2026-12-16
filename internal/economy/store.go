@@ -33,7 +33,10 @@ var (
 	ErrInvalidRewardID     = errors.New("reward_id is required")
 	ErrWalletFrozen        = errors.New("wallet is frozen")
 	ErrInsufficientBalance = errors.New("insufficient coin balance")
+	ErrCoinsDisabled       = errors.New("coins are currently in observation mode")
 )
+
+var istZone = time.FixedZone("IST", 5*3600+30*60)
 
 // Wallet represents a user's coin wallet in MongoDB or in-memory fallback.
 type Wallet struct {
@@ -80,6 +83,7 @@ type CreditRequest struct {
 	RequestedCoins int64
 	Reason         string
 	Meta           map[string]any
+	BypassCaps     bool
 }
 
 // CreditResult reports the actual clamped outcome of CreditRoundReward.
@@ -221,7 +225,7 @@ func (s *Store) CreditRoundReward(ctx context.Context, req CreditRequest) (Credi
 }
 
 func todayUTC() string {
-	return time.Now().UTC().Format("2006-01-02")
+	return time.Now().In(istZone).Format("2006-01-02")
 }
 
 func (s *Store) creditMemory(req CreditRequest) CreditResult {
@@ -229,7 +233,7 @@ func (s *Store) creditMemory(req CreditRequest) CreditResult {
 	defer s.memMu.Unlock()
 
 	now := time.Now().UTC()
-	today := now.Format("2006-01-02")
+	today := todayUTC()
 
 	w := s.memWallets[req.UserID]
 	if w == nil {
@@ -239,66 +243,72 @@ func (s *Store) creditMemory(req CreditRequest) CreditResult {
 	if w.Frozen {
 		return CreditResult{Balance: w.Balance, DailyEarned: w.DailyEarned, DailyDate: w.DailyDate, Frozen: true}
 	}
+	if _, dup := s.memRewardSet[req.RewardID]; dup {
+		return CreditResult{Balance: w.Balance, DailyEarned: w.DailyEarned, DailyDate: w.DailyDate, AlreadyCredited: true}
+	}
 	for _, id := range w.AppliedRewardIDs {
 		if id == req.RewardID {
 			return CreditResult{Balance: w.Balance, DailyEarned: w.DailyEarned, DailyDate: w.DailyDate, AlreadyCredited: true}
 		}
 	}
 
-	// Enforce per-chat daily cap.
-	allowed := req.RequestedCoins
+	actualCredit := req.RequestedCoins
 	cappedByChat := false
-	if req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
-		cd := s.memChatDaily[req.ChatID]
-		if cd == nil {
-			cd = &ChatDaily{ChatID: req.ChatID, DailyDate: today}
-			s.memChatDaily[req.ChatID] = cd
-		}
-		if cd.DailyDate != today {
-			cd.DailyDate = today
-			cd.DailyEarned = 0
-		}
-		chatRem := s.cfg.ChatDailyCoinCap - cd.DailyEarned
-		if chatRem < 0 {
-			chatRem = 0
-		}
-		if allowed > chatRem {
-			allowed = chatRem
-			cappedByChat = true
-		}
-	}
-
-	// Enforce personal daily cap.
+	cappedByDaily := false
 	curDaily := w.DailyEarned
 	if w.DailyDate != today {
 		curDaily = 0
 	}
-	remDaily := s.cfg.DailyCoinCap - curDaily
-	if remDaily < 0 {
-		remDaily = 0
-	}
-	actualCredit := allowed
-	cappedByDaily := false
-	if actualCredit > remDaily {
-		actualCredit = remDaily
-		cappedByDaily = true
+
+	if !req.BypassCaps {
+		// Enforce per-chat daily cap.
+		allowed := req.RequestedCoins
+		if req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
+			cd := s.memChatDaily[req.ChatID]
+			if cd == nil {
+				cd = &ChatDaily{ChatID: req.ChatID, DailyDate: today}
+				s.memChatDaily[req.ChatID] = cd
+			}
+			if cd.DailyDate != today {
+				cd.DailyDate = today
+				cd.DailyEarned = 0
+			}
+			chatRem := s.cfg.ChatDailyCoinCap - cd.DailyEarned
+			if chatRem < 0 {
+				chatRem = 0
+			}
+			if allowed > chatRem {
+				allowed = chatRem
+				cappedByChat = true
+			}
+		}
+
+		// Enforce personal daily cap.
+		remDaily := s.cfg.DailyCoinCap - curDaily
+		if remDaily < 0 {
+			remDaily = 0
+		}
+		actualCredit = allowed
+		if actualCredit > remDaily {
+			actualCredit = remDaily
+			cappedByDaily = true
+		}
+		w.DailyEarned = curDaily + actualCredit
+		w.DailyDate = today
+		if req.ChatID != 0 && actualCredit > 0 {
+			cd := s.memChatDaily[req.ChatID]
+			cd.DailyEarned += actualCredit
+			cd.DailyDate = today
+		}
 	}
 
 	w.Balance += actualCredit
 	w.LifetimeEarned += actualCredit
-	w.DailyEarned = curDaily + actualCredit
-	w.DailyDate = today
 	w.AppliedRewardIDs = append(w.AppliedRewardIDs, req.RewardID)
 	if len(w.AppliedRewardIDs) > maxAppliedRewardIDs {
 		w.AppliedRewardIDs = w.AppliedRewardIDs[len(w.AppliedRewardIDs)-maxAppliedRewardIDs:]
 	}
 	w.UpdatedAt = now
-
-	if req.ChatID != 0 && actualCredit > 0 {
-		cd := s.memChatDaily[req.ChatID]
-		cd.DailyEarned += actualCredit
-		cd.DailyDate = today
-	}
 
 	if _, dup := s.memRewardSet[req.RewardID]; !dup {
 		s.memRewardSet[req.RewardID] = struct{}{}
@@ -416,7 +426,7 @@ func (s *Store) refundMongoChatDaily(ctx context.Context, chatID, unused int64, 
 
 func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResult, error) {
 	now := time.Now().UTC()
-	today := now.Format("2006-01-02")
+	today := todayUTC()
 
 	if err := s.ensureMongoWallet(ctx, req.UserID, now, today); err != nil {
 		return CreditResult{}, err
@@ -424,7 +434,7 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 
 	allowedCoins := req.RequestedCoins
 	cappedByChat := false
-	if req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
+	if !req.BypassCaps && req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
 		reserved, err := s.reserveMongoChatDaily(ctx, req.ChatID, req.RequestedCoins, today)
 		if err != nil {
 			return CreditResult{}, err
@@ -441,42 +451,63 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		"applied_reward_ids": bson.M{"$ne": req.RewardID},
 	}
 
-	currentDailyExpr := bson.M{
-		"$cond": bson.A{
-			bson.M{"$eq": bson.A{"$daily_date", today}},
-			bson.M{"$ifNull": bson.A{"$daily_earned", int64(0)}},
-			int64(0),
-		},
-	}
-	remainingQuotaExpr := bson.M{
-		"$max": bson.A{
-			int64(0),
-			bson.M{"$subtract": bson.A{s.cfg.DailyCoinCap, currentDailyExpr}},
-		},
-	}
-	actualCreditExpr := bson.M{"$min": bson.A{allowedCoins, remainingQuotaExpr}}
-
-	pipeline := bson.A{
-		bson.M{"$set": bson.M{"_cur_daily": currentDailyExpr}},
-		bson.M{"$set": bson.M{"_actual_credit": actualCreditExpr}},
-		bson.M{"$set": bson.M{
-			"balance":         bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$balance", int64(0)}}, "$_actual_credit"}},
-			"lifetime_earned": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$lifetime_earned", int64(0)}}, "$_actual_credit"}},
-			"daily_earned":    bson.M{"$add": bson.A{"$_cur_daily", "$_actual_credit"}},
-			"daily_date":      today,
-			"applied_reward_ids": bson.M{
-				"$slice": bson.A{
-					bson.M{"$concatArrays": bson.A{
-						bson.M{"$ifNull": bson.A{"$applied_reward_ids", bson.A{}}},
-						bson.A{req.RewardID},
-					}},
-					-maxAppliedRewardIDs,
+	var pipeline bson.A
+	if req.BypassCaps {
+		pipeline = bson.A{
+			bson.M{"$set": bson.M{
+				"balance":         bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$balance", int64(0)}}, allowedCoins}},
+				"lifetime_earned": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$lifetime_earned", int64(0)}}, allowedCoins}},
+				"applied_reward_ids": bson.M{
+					"$slice": bson.A{
+						bson.M{"$concatArrays": bson.A{
+							bson.M{"$ifNull": bson.A{"$applied_reward_ids", bson.A{}}},
+							bson.A{req.RewardID},
+						}},
+						-maxAppliedRewardIDs,
+					},
 				},
+				"last_credit": allowedCoins,
+				"updated_at":  now,
+			}},
+		}
+	} else {
+		currentDailyExpr := bson.M{
+			"$cond": bson.A{
+				bson.M{"$eq": bson.A{"$daily_date", today}},
+				bson.M{"$ifNull": bson.A{"$daily_earned", int64(0)}},
+				int64(0),
 			},
-			"last_credit": "$_actual_credit",
-			"updated_at":  now,
-		}},
-		bson.M{"$unset": bson.A{"_cur_daily", "_actual_credit"}},
+		}
+		remainingQuotaExpr := bson.M{
+			"$max": bson.A{
+				int64(0),
+				bson.M{"$subtract": bson.A{s.cfg.DailyCoinCap, currentDailyExpr}},
+			},
+		}
+		actualCreditExpr := bson.M{"$min": bson.A{allowedCoins, remainingQuotaExpr}}
+
+		pipeline = bson.A{
+			bson.M{"$set": bson.M{"_cur_daily": currentDailyExpr}},
+			bson.M{"$set": bson.M{"_actual_credit": actualCreditExpr}},
+			bson.M{"$set": bson.M{
+				"balance":         bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$balance", int64(0)}}, "$_actual_credit"}},
+				"lifetime_earned": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$lifetime_earned", int64(0)}}, "$_actual_credit"}},
+				"daily_earned":    bson.M{"$add": bson.A{"$_cur_daily", "$_actual_credit"}},
+				"daily_date":      today,
+				"applied_reward_ids": bson.M{
+					"$slice": bson.A{
+						bson.M{"$concatArrays": bson.A{
+							bson.M{"$ifNull": bson.A{"$applied_reward_ids", bson.A{}}},
+							bson.A{req.RewardID},
+						}},
+						-maxAppliedRewardIDs,
+					},
+				},
+				"last_credit": "$_actual_credit",
+				"updated_at":  now,
+			}},
+			bson.M{"$unset": bson.A{"_cur_daily", "_actual_credit"}},
+		}
 	}
 
 	var after Wallet
@@ -487,7 +518,7 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(&after)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		if req.ChatID != 0 && allowedCoins > 0 {
+		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
 		}
 		existing, getErr := s.GetWallet(ctx, req.UserID)
@@ -503,14 +534,14 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		return CreditResult{}, err
 	}
 	if err != nil {
-		if req.ChatID != 0 && allowedCoins > 0 {
+		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
 		}
 		return CreditResult{}, err
 	}
 
 	actualCredited := after.LastCredit
-	if req.ChatID != 0 && allowedCoins > actualCredited {
+	if !req.BypassCaps && req.ChatID != 0 && allowedCoins > actualCredited {
 		s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins-actualCredited, today)
 	}
 

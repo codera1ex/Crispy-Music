@@ -193,6 +193,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 	now := time.Now().UTC()
 	unlockedByUser := make(map[int64][]BadgeDefinition)
 	allSolved := summary.TotalTargets > 0 && summary.TargetsFound >= summary.TotalTargets
+	roundFinishedNaturally := allSolved || summary.TimedOut
 	solveSec := int(summary.RoundDuration.Seconds())
 
 	for idx, ps := range summary.Leaderboard {
@@ -200,8 +201,12 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			continue
 		}
 		won := 0
-		if idx == 0 && ps.Points > 0 {
+		if roundFinishedNaturally && idx == 0 && ps.Points > 0 {
 			won = 1
+		}
+		playedInc := 0
+		if roundFinishedNaturally {
+			playedInc = 1
 		}
 		bestRoundStreak := ps.BestStreak
 
@@ -215,7 +220,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			if ps.Name != "" {
 				st.Name = ps.Name
 			}
-			st.RoundsPlayed++
+			st.RoundsPlayed += playedInc
 			st.RoundsWon += won
 			st.TargetsFound += ps.WordsFound
 			st.BonusFound += ps.BonusWordsFound
@@ -239,7 +244,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			st.UpdatedAt = now
 
 			newBadges := EvaluateNewBadges(st, BadgeEvalContext{
-				RoundCompleted:    true,
+				RoundCompleted:    roundFinishedNaturally,
 				RoundBestStreak:   bestRoundStreak,
 				RoundSolveSeconds: solveSec,
 				AllTargetsSolved:  allSolved && len(summary.Leaderboard) == 1,
@@ -295,7 +300,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 		nextCurWinStreak := 0
 		sim := &PlayerStats{
 			UserID:       ps.UserID,
-			RoundsPlayed: 1,
+			RoundsPlayed: playedInc,
 			RoundsWon:    won,
 			TargetsFound: ps.WordsFound,
 			BonusFound:   ps.BonusWordsFound,
@@ -326,7 +331,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 		sim.BestStreak = nextBest
 
 		newBadges := EvaluateNewBadges(sim, BadgeEvalContext{
-			RoundCompleted:    true,
+			RoundCompleted:    roundFinishedNaturally,
 			RoundBestStreak:   bestRoundStreak,
 			RoundSolveSeconds: solveSec,
 			AllTargetsSolved:  allSolved && len(summary.Leaderboard) == 1,
@@ -347,7 +352,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 				"updated_at":     now,
 			},
 			"$inc": bson.M{
-				"rounds_played": 1,
+				"rounds_played": playedInc,
 				"rounds_won":    won,
 				"targets_found": ps.WordsFound,
 				"bonus_found":   ps.BonusWordsFound,

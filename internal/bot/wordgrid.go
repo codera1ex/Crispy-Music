@@ -30,8 +30,11 @@ import (
 const (
 	wordGridRefreshCooldown = 3 * time.Second
 	wordGridPrivateMsg      = "⚠️ <b>Word Grid</b> can only be played inside group chats. Add me to a group and send <code>/new</code>!"
+	wordGridAnonSenderMsg   = "ℹ Anonymous admins or channel senders cannot play Word Grid commands. Please send as your personal account."
 	wordGridRestartNotice   = "⚠️ Bot restarted — your active Word Grid round has ended. Send /new whenever you're ready for a fresh round!"
 )
+
+var errDuelConflictInChat = errors.New("a 1v1 duel is currently active in this chat")
 
 func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 	fileStore := games.NewFileStateStore(filepath.Join("data", "wordgrid_state.json"))
@@ -83,7 +86,7 @@ func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 			}
 		}()
 	}
-	initWordGridPhase4(db, statsStore, telemetry)
+	initWordGridPhase4(db, statsStore, telemetry, fileStore)
 
 	interrupted := games.DefaultManager.PopInterruptedChats()
 	if c == nil {
@@ -215,32 +218,24 @@ func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	return err
 }
 
+const wordGridLockShards = 256
+
 var (
-	wordGridChatLocksMu sync.Mutex
-	wordGridGuessLocks  = make(map[int64]*sync.Mutex)
-	wordGridMediaLocks  = make(map[int64]*sync.Mutex)
+	wordGridGuessLockPool [wordGridLockShards]sync.Mutex
+	wordGridMediaLockPool [wordGridLockShards]sync.Mutex
+	wordGridUserLockPool  [wordGridLockShards]sync.Mutex
 )
 
 func getWordGridGuessLock(chatID int64) *sync.Mutex {
-	wordGridChatLocksMu.Lock()
-	defer wordGridChatLocksMu.Unlock()
-	mu := wordGridGuessLocks[chatID]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		wordGridGuessLocks[chatID] = mu
-	}
-	return mu
+	return &wordGridGuessLockPool[uint64(chatID)&(wordGridLockShards-1)]
 }
 
 func getWordGridMediaLock(chatID int64) *sync.Mutex {
-	wordGridChatLocksMu.Lock()
-	defer wordGridChatLocksMu.Unlock()
-	mu := wordGridMediaLocks[chatID]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		wordGridMediaLocks[chatID] = mu
-	}
-	return mu
+	return &wordGridMediaLockPool[uint64(chatID)&(wordGridLockShards-1)]
+}
+
+func getWordGridUserLock(userID int64) *sync.Mutex {
+	return &wordGridUserLockPool[uint64(userID)&(wordGridLockShards-1)]
 }
 
 func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -251,9 +246,23 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
+	if m.SenderID() <= 0 {
+		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
 
 	err := startWordGridRound(c, m.ChatId, m.SenderID(), m.Id)
 	if err != nil {
+		if errors.Is(err, errDuelConflictInChat) {
+			_, sendErr := c.SendMessage(m.ChatId, "⚔️ A <b>1v1 Blitz Duel</b> is currently pending or active in this chat. Finish it before starting <code>/new</code>.", &gotdbot.SendMessageOpts{
+				ParseMode: "HTML",
+				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			})
+			return sendErr
+		}
 		if errors.Is(err, games.ErrGameAlreadyActive) {
 			_, sendErr := c.SendMessage(m.ChatId, "🧩 A <b>Word Grid</b> round is already running in this chat. Use <code>/endgame</code> to finish it.", &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
@@ -276,9 +285,84 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	return nil
 }
 
+const wordGridCommandCooldown = 15 * time.Second
+
+func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if m.ChatId >= 0 {
+		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	summary, oldBoardMsgID, acquiredAt, remaining, ok := games.DefaultManager.TryAcquireGridCommand(m.ChatId, wordGridCommandCooldown)
+	if !ok {
+		if remaining > 0 {
+			secs := int(remaining.Seconds()) + 1
+			_, err := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ Please wait <b>%ds</b> before re-posting the grid.", secs), &gotdbot.SendMessageOpts{
+				ParseMode: "HTML",
+				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			})
+			return err
+		}
+		_, err := c.SendMessage(m.ChatId, "ℹ No active <b>Word Grid</b> round in this chat. Start one with <code>/new</code>.", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+
+	go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
+		caption := formatWordGridBoardHTML(snap)
+		markup := wordGridBoardKeyboardForClient(c)
+		var (
+			msg         *gotdbot.Message
+			sendErr     error
+			boardIsText bool
+		)
+		if tmpPath, pngErr := writeWordGridTempPNG(snap); pngErr == nil {
+			defer os.Remove(tmpPath)
+			msg, sendErr = c.SendPhoto(chatID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
+				Caption:     caption,
+				ParseMode:   "HTML",
+				Width:       960,
+				Height:      960,
+				ReplyMarkup: markup,
+			})
+		} else {
+			sendErr = pngErr
+		}
+		if sendErr != nil {
+			boardIsText = true
+			msg, sendErr = c.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           markup,
+			})
+		}
+		if sendErr != nil || msg == nil || msg.Id == 0 {
+			games.DefaultManager.RefundGridCommand(chatID, acq)
+			return
+		}
+		// Keep network SendPhoto outside MediaLock and perform BoardMessageID swap + old keyboard strip under MediaLock.
+		mediaMu := getWordGridMediaLock(chatID)
+		mediaMu.Lock()
+		games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
+		if prevMsgID != 0 && prevMsgID != msg.Id {
+			_, _ = c.EditMessageReplyMarkup(chatID, prevMsgID, nil)
+		}
+		mediaMu.Unlock()
+	}(m.ChatId, oldBoardMsgID, acquiredAt, summary)
+	return nil
+}
+
 func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64) error {
 	_ = replyToMsgID
-	game, err := games.DefaultManager.StartGame(chatID, func(_ int64, summary *games.RoundSummary) {
+	if dm := getDuelManager(); dm != nil && dm.HasActiveDuelInChat(chatID) {
+		return errDuelConflictInChat
+	}
+	game, err := games.DefaultManager.StartGameWithStarter(chatID, starterID, func(_ int64, summary *games.RoundSummary) {
 		if summary == nil {
 			return
 		}
@@ -291,7 +375,6 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 		return err
 	}
 
-	games.DefaultManager.SetStarter(chatID, starterID)
 	games.DefaultManager.SetFinalClueHandler(chatID, func(summary *games.RoundSummary) {
 		if summary == nil {
 			return
@@ -406,8 +489,25 @@ func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	return nil
 }
 
+func canCloseWordGridCard(c *gotdbot.Client, chatID, senderID, ownerID int64) bool {
+	if senderID <= 0 {
+		return false
+	}
+	if chatID > 0 {
+		return true
+	}
+	if ownerID > 0 && senderID == ownerID {
+		return true
+	}
+	return isGroupAdminUserID(c, chatID, senderID)
+}
+
 func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery) error {
 	if c == nil || cb == nil {
+		return nil
+	}
+	if cb.SenderUserId <= 0 {
+		_ = cb.Answer(c, "⚠️ Invalid user.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 		return nil
 	}
 	data := cb.DataString()
@@ -416,6 +516,33 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 	if data == "wg_badges" {
 		return handleBadgesCallback(c, cb)
+	}
+	if data == "wg_mystats" {
+		return handleMyStatsCallback(c, cb)
+	}
+	if data == "wg_daily_end" {
+		return handleDailyEndCallback(c, cb)
+	}
+	if data == "wg_daily_hint" {
+		_ = cb.Answer(c, "💡 Type any 3–8 letter word directly in chat to solve today's Daily Challenge!", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	if data == "wg_daily_rules" {
+		_ = cb.Answer(c, "📖 Find all 10 words on today's shared 8×8 IST grid! Everyone gets the same puzzle.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	if data == "wg_close" || strings.HasPrefix(data, "wg_close:") {
+		var ownerID int64
+		if strings.HasPrefix(data, "wg_close:") {
+			ownerID, _ = strconv.ParseInt(strings.TrimPrefix(data, "wg_close:"), 10, 64)
+		}
+		if !canCloseWordGridCard(c, cb.ChatId, cb.SenderUserId, ownerID) {
+			_ = cb.Answer(c, "Only the card owner can close this.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, "Closed", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &gotdbot.DeleteMessagesOpts{Revoke: true})
+		return nil
 	}
 	if cb.ChatId >= 0 {
 		_ = cb.Answer(c, "⚠️ Word Grid can only be played inside group chats.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
@@ -433,10 +560,12 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 	if data == "wg_hint" {
 		var cost int64
-		pw, hintNum, err := games.DefaultManager.AcquireHint(cb.ChatId, cb.SenderUserId, func(gameID string, num int) error {
+		pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(cb.ChatId, cb.SenderUserId, func(gameID string, num int) error {
 			var spendErr error
 			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num)
 			return spendErr
+		}, func(gameID string, num int) {
+			refundWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num, cost)
 		})
 		if err != nil {
 			switch {
@@ -477,6 +606,61 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 		return nil
 	}
 
+	if data == "wg_refresh" {
+		summary, oldBoardMsgID, acquiredAt, remaining, ok := games.DefaultManager.TryAcquireGridCommand(cb.ChatId, wordGridCommandCooldown)
+		if !ok {
+			if remaining > 0 {
+				secs := int(remaining.Seconds()) + 1
+				_ = cb.Answer(c, fmt.Sprintf("⏳ Please wait %ds before refreshing the grid.", secs), &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+				return nil
+			}
+			_ = cb.Answer(c, "🏁 This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+			return nil
+		}
+		_ = cb.Answer(c, "🔄 Refreshing grid...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
+			caption := formatWordGridBoardHTML(snap)
+			markup := wordGridBoardKeyboardForClient(c)
+			var (
+				msg         *gotdbot.Message
+				sendErr     error
+				boardIsText bool
+			)
+			if tmpPath, pngErr := writeWordGridTempPNG(snap); pngErr == nil {
+				defer os.Remove(tmpPath)
+				msg, sendErr = c.SendPhoto(chatID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
+					Caption:     caption,
+					ParseMode:   "HTML",
+					Width:       960,
+					Height:      960,
+					ReplyMarkup: markup,
+				})
+			} else {
+				sendErr = pngErr
+			}
+			if sendErr != nil {
+				boardIsText = true
+				msg, sendErr = c.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{
+					ParseMode:             "HTML",
+					DisableWebPagePreview: true,
+					ReplyMarkup:           markup,
+				})
+			}
+			if sendErr != nil || msg == nil || msg.Id == 0 {
+				games.DefaultManager.RefundGridCommand(chatID, acq)
+				return
+			}
+			mediaMu := getWordGridMediaLock(chatID)
+			mediaMu.Lock()
+			games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
+			if prevMsgID != 0 && prevMsgID != msg.Id {
+				_, _ = c.EditMessageReplyMarkup(chatID, prevMsgID, nil)
+			}
+			mediaMu.Unlock()
+		}(cb.ChatId, oldBoardMsgID, acquiredAt, summary)
+		return nil
+	}
+
 	if data == "wg_new" {
 		err := startWordGridRound(c, cb.ChatId, cb.SenderUserId, 0)
 		if err != nil {
@@ -497,32 +681,7 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 		return nil
 	}
 
-	summary, remaining, ok := games.DefaultManager.TryAcquireMediaRefresh(cb.ChatId, wordGridRefreshCooldown)
-	if !ok {
-		if remaining > 0 {
-			_ = cb.Answer(c, "⏳ Please wait a moment...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-			return nil
-		}
-		_ = cb.Answer(c, "🏁 This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-		return nil
-	}
-
-	if summary.BoardMessageID != 0 && cb.MessageId != summary.BoardMessageID {
-		games.DefaultManager.RefundMediaRefresh(cb.ChatId)
-		_ = cb.Answer(c, "🏁 This board is from a previous round.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-		return nil
-	}
-	if summary.BoardMessageID == 0 {
-		summary.BoardMessageID = cb.MessageId
-	}
-
-	if err := editWordGridBoardMedia(c, summary, true, false); err != nil {
-		games.DefaultManager.RefundMediaRefresh(cb.ChatId)
-		_ = cb.Answer(c, "⚠ Could not refresh grid right now.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-		return nil
-	}
-
-	_ = cb.Answer(c, "🔄 Grid updated!", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	_ = cb.Answer(c, "⚠️ Unknown Word Grid action.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 	return nil
 }
 
@@ -539,20 +698,52 @@ func extractWordGridGuessText(m *gotdbot.Message) string {
 	return ""
 }
 
+type wordGridGuessRoute uint8
+
+const (
+	routeNone wordGridGuessRoute = iota
+	routeDuel
+	routeGroup
+	routeDaily
+)
+
+func resolveWordGridGuessRouteWithManagers(
+	duelMgr *games.DuelManager,
+	gameMgr *games.GameManager,
+	dailyMgr *games.DailyManager,
+	chatID, userID int64,
+	now time.Time,
+) wordGridGuessRoute {
+	if userID <= 0 || chatID == 0 {
+		return routeNone
+	}
+	if chatID < 0 && duelMgr != nil && duelMgr.HasActiveParticipant(chatID, userID) {
+		return routeDuel
+	}
+	if chatID < 0 && gameMgr != nil && gameMgr.HasActiveGame(chatID) {
+		return routeGroup
+	}
+	if dailyMgr != nil && dailyMgr.HasActiveSessionInChat(userID, chatID, now) {
+		return routeDaily
+	}
+	return routeNone
+}
+
 func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) error {
 	if c == nil || update == nil || update.Message == nil {
 		return gotdbot.ContinueGroups
 	}
 	m := update.Message
+	if m.IsOutgoing || m.ForwardInfo != nil {
+		return gotdbot.ContinueGroups
+	}
 	uid := m.SenderID()
-	if m.IsOutgoing || uid <= 0 {
+	if uid <= 0 {
 		return gotdbot.ContinueGroups
 	}
 
-	duelActive := m.ChatId < 0 && defaultDuelManager != nil && defaultDuelManager.HasActiveParticipant(m.ChatId, uid)
-	dailyActive := defaultDailyManager != nil && defaultDailyManager.HasActiveSession(uid)
-	groupActive := m.ChatId < 0 && games.DefaultManager.HasActiveGame(m.ChatId)
-	if !duelActive && !dailyActive && !groupActive {
+	route := resolveWordGridGuessRouteWithManagers(getDuelManager(), games.DefaultManager, getDailyManager(), m.ChatId, uid, time.Now())
+	if route == routeNone {
 		return gotdbot.ContinueGroups
 	}
 
@@ -560,18 +751,16 @@ func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) er
 	if text == "" || strings.HasPrefix(text, "/") || !games.IsQuickWordCandidate(text) {
 		return gotdbot.ContinueGroups
 	}
-	slog.Info("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", uid, "text", text)
+	slog.Info("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", uid, "route", route, "text", text)
 
-	if duelActive {
+	switch route {
+	case routeDuel:
 		go processDuelGuessAsync(c, m, text)
-		return gotdbot.ContinueGroups
-	}
-	if dailyActive {
+	case routeGroup:
+		go processWordGridGuessAsync(c, m, text)
+	case routeDaily:
 		go processDailyGuessAsync(c, m, text)
-		return gotdbot.ContinueGroups
 	}
-
-	go processWordGridGuessAsync(c, m, text)
 	return gotdbot.ContinueGroups
 }
 
@@ -781,27 +970,34 @@ func wordGridBoardKeyboardForClient(c *gotdbot.Client) *gotdbot.ReplyMarkupInlin
 }
 
 func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
-	row := []gotdbot.InlineKeyboardButton{
-		{
-			Text:  "💡 Hint",
-			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_hint")},
-			Style: gotdbot.ButtonStylePrimary{},
-		},
-	}
-	if botUsername != "" {
-		row = append(row, gotdbot.InlineKeyboardButton{
-			Text:  "📖 Rules",
-			Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
-			Style: gotdbot.ButtonStyleDefault{},
-		})
-	}
-	row = append(row, gotdbot.InlineKeyboardButton{
-		Text:  "🛑 End Round",
-		Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end")},
-		Style: gotdbot.ButtonStyleDanger{},
-	})
+	_ = botUsername
 	return &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{row},
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "💡 Hint",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_hint")},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+				{
+					Text:  "🔄 Refresh",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "🏆 Leaderboard",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+				{
+					Text:  "✖ End Game",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end")},
+					Style: gotdbot.ButtonStyleDanger{},
+				},
+			},
+		},
 	}
 }
 
@@ -820,13 +1016,19 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		return nil
+		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
 	}
 	var cost int64
-	pw, hintNum, err := games.DefaultManager.AcquireHint(m.ChatId, uid, func(gameID string, num int) error {
+	pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(m.ChatId, uid, func(gameID string, num int) error {
 		var spendErr error
 		cost, spendErr = spendWordGridHintCoins(m.ChatId, uid, gameID, num)
 		return spendErr
+	}, func(gameID string, num int) {
+		refundWordGridHintCoins(m.ChatId, uid, gameID, num, cost)
 	})
 	if err != nil {
 		var msg string
@@ -859,9 +1061,19 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		hintNum, cost, firstChar, pw.StartRow+1, pw.StartCol+1, len(pw.Word),
 	)
 	if _, dmErr := c.SendMessage(uid, dmText, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); dmErr != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "💡 Hint unlocked! Start me in DM or tap <b>💡 Hint</b> on the board to view private hints without spoilers.", &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		games.DefaultManager.RollbackHintSlot(m.ChatId, uid)
+		if gid := games.DefaultManager.GetActiveGameID(m.ChatId); gid != "" {
+			refundWordGridHintCoins(m.ChatId, uid, gid, hintNum, cost)
+		}
+		_, botUsername := botIdentity(c)
+		startHint := "Start me in DM first so I can send private hints without spoilers (no coins were charged)."
+		if botUsername != "" {
+			startHint = fmt.Sprintf("Start me in DM first (<a href=\"https://t.me/%s?start=rules\">open DM</a>) so I can send private hints without spoilers (no coins were charged).", html.EscapeString(botUsername))
+		}
+		_, sendErr := c.SendMessage(m.ChatId, "💡 "+startHint, &gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return sendErr
 	}

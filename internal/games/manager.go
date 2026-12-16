@@ -167,6 +167,16 @@ func (m *GameManager) AcquireHint(
 	chatID, userID int64,
 	debitFn func(gameID string, hintNum int) error,
 ) (PlacedWord, int, error) {
+	return m.AcquireHintWithRefund(chatID, userID, debitFn, nil)
+}
+
+// AcquireHintWithRefund reserves a hint slot, runs debitFn outside g.mu, and re-verifies post-debit
+// that the round is still active and the chosen word is still unfound (invoking refundFn if raced).
+func (m *GameManager) AcquireHintWithRefund(
+	chatID, userID int64,
+	debitFn func(gameID string, hintNum int) error,
+	refundFn func(gameID string, hintNum int),
+) (PlacedWord, int, error) {
 	if userID <= 0 {
 		return PlacedWord{}, 0, ErrGameAlreadyActive
 	}
@@ -216,8 +226,52 @@ func (m *GameManager) AcquireHint(
 			g.mu.Unlock()
 			return PlacedWord{}, 0, err
 		}
+
+		// Re-verify under g.mu that round didn't end and word wasn't solved while debitFn was in flight.
+		g.mu.Lock()
+		pwNow := g.TargetWords[chosen.Word]
+		stillValid := !g.Ended && g.Ready && pwNow != nil && !pwNow.Found
+		if !stillValid {
+			if g.PlayerHints[userID] == hintNum {
+				g.PlayerHints[userID] = used
+			}
+			g.mu.Unlock()
+			if refundFn != nil {
+				refundFn(gameID, hintNum)
+			}
+			return PlacedWord{}, 0, ErrNoUnfoundWords
+		}
+		g.mu.Unlock()
 	}
 	return *chosen, hintNum, nil
+}
+
+// GetActiveGameID returns the active GameID for chatID, if any.
+func (m *GameManager) GetActiveGameID(chatID int64) string {
+	g := m.getGame(chatID)
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	id := g.GameID
+	g.mu.Unlock()
+	return id
+}
+
+// RollbackHintSlot decrements userID's used hint count (floored at 0) when hint delivery fails.
+func (m *GameManager) RollbackHintSlot(chatID, userID int64) {
+	if userID <= 0 {
+		return
+	}
+	g := m.getGame(chatID)
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if !g.Ended && g.PlayerHints != nil && g.PlayerHints[userID] > 0 {
+		g.PlayerHints[userID]--
+	}
+	g.mu.Unlock()
 }
 
 // PopInterruptedChats returns and clears any chat IDs that had active games before a restart.
@@ -319,6 +373,11 @@ func (m *GameManager) getGame(chatID int64) *WordGridGame {
 
 // StartGame starts a new 8x8 Word Grid round for chatID if none is active.
 func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summary *RoundSummary)) (*WordGridGame, error) {
+	return m.StartGameWithStarter(chatID, 0, onTimeout)
+}
+
+// StartGameWithStarter starts a new 8x8 Word Grid round for chatID with StartedBy set atomically.
+func (m *GameManager) StartGameWithStarter(chatID, starterID int64, onTimeout func(chatID int64, summary *RoundSummary)) (*WordGridGame, error) {
 	if m == nil || chatID == 0 {
 		return nil, ErrGameAlreadyActive
 	}
@@ -361,6 +420,7 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	}
 	game.RoundTimeout = roundTimeout
 	game.Deadline = time.Now().Add(roundTimeout)
+	game.StartedBy = starterID
 	game.onTimeout = onTimeout
 
 	m.mu.Lock()
@@ -634,6 +694,43 @@ func (m *GameManager) RefundMediaRefresh(chatID int64) {
 	g.mu.Unlock()
 }
 
+// TryAcquireGridCommand returns a RoundSummary, old BoardMessageID, and acquisition timestamp for /grid reposting,
+// guarded by a dedicated per-chat cooldown without mutating editSeq or lastPhotoEdit.
+func (m *GameManager) TryAcquireGridCommand(chatID int64, cooldown time.Duration) (*RoundSummary, int64, time.Time, time.Duration, bool) {
+	g := m.getGame(chatID)
+	if g == nil {
+		return nil, 0, time.Time{}, 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.Ended {
+		return nil, 0, time.Time{}, 0, false
+	}
+	if cooldown > 0 && !g.lastGridCmd.IsZero() {
+		elapsed := time.Since(g.lastGridCmd)
+		if elapsed < cooldown {
+			return nil, 0, time.Time{}, cooldown - elapsed, false
+		}
+	}
+	now := time.Now()
+	g.prevGridCmd = g.lastGridCmd
+	g.lastGridCmd = now
+	return g.SummaryLocked(false), g.BoardMessageID, now, 0, true
+}
+
+// RefundGridCommand restores the previous /grid cooldown timestamp only if lastGridCmd still matches acquiredAt (CAS).
+func (m *GameManager) RefundGridCommand(chatID int64, acquiredAt time.Time) {
+	g := m.getGame(chatID)
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if !g.Ended && !acquiredAt.IsZero() && g.lastGridCmd.Equal(acquiredAt) {
+		g.lastGridCmd = g.prevGridCmd
+	}
+	g.mu.Unlock()
+}
+
 // IsBoardEditCurrent returns true if chatID still has an active, unended round at editSeq.
 func (m *GameManager) IsBoardEditCurrent(chatID int64, editSeq uint64) bool {
 	g := m.getGame(chatID)
@@ -903,7 +1000,17 @@ func (m *GameManager) RestoreGame(
 		return nil
 	}
 	g := GameFromSnapshot(snap)
-	g.RoundTimeout = remaining
+	configuredTimeout := m.roundTimeout
+	if m.settingsStore != nil {
+		s := m.settingsStore.GetSettings(context.Background(), snap.ChatID)
+		if s.RoundDurationMinutes >= 5 {
+			configuredTimeout = time.Duration(s.RoundDurationMinutes) * time.Minute
+		}
+	}
+	if configuredTimeout <= 0 {
+		configuredTimeout = remaining
+	}
+	g.RoundTimeout = configuredTimeout
 	g.Deadline = time.Now().Add(remaining)
 	g.onTimeout = onTimeout
 	if m.finalClueWindow > 0 && remaining <= m.finalClueWindow {
@@ -924,7 +1031,15 @@ func (m *GameManager) RestoreGame(
 	}
 
 	g.mu.Lock()
-	m.resetInactivityTimerLocked(g)
+	g.inactivityTimer = time.AfterFunc(remaining, func() {
+		m.expireGame(snap.ChatID, g)
+	})
+	if m.finalClueWindow > 0 && remaining > m.finalClueWindow && !g.FinalMinuteClue {
+		clueDelay := remaining - m.finalClueWindow
+		g.finalClueTimer = time.AfterFunc(clueDelay, func() {
+			m.triggerFinalClue(snap.ChatID, g)
+		})
+	}
 	g.mu.Unlock()
 
 	return g

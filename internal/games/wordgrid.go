@@ -141,6 +141,8 @@ type WordGridGame struct {
 	boardEditTimer   *time.Timer
 	lastPhotoEdit    time.Time
 	lastMediaRefresh time.Time
+	lastGridCmd      time.Time
+	prevGridCmd      time.Time
 	editSeq          uint64
 	dirtyBoard       bool
 	inactivityTimer  *time.Timer
@@ -1176,6 +1178,13 @@ func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
 			scores = append(scores, *ps)
 		}
 	}
+	var hintsCopy map[int64]int
+	if len(g.PlayerHints) > 0 {
+		hintsCopy = make(map[int64]int, len(g.PlayerHints))
+		for uid, cnt := range g.PlayerHints {
+			hintsCopy[uid] = cnt
+		}
+	}
 
 	deadline := g.Deadline
 	if deadline.IsZero() {
@@ -1205,6 +1214,7 @@ func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
 		CurrentStreak:     g.CurrentStreak,
 		FinalMinuteClue:   g.FinalMinuteClue,
 		Scores:            scores,
+		PlayerHints:       hintsCopy,
 		EditSeq:           g.editSeq,
 		Category:          g.Category,
 		StartedAt:         g.StartedAt,
@@ -1241,6 +1251,10 @@ func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
 		cp := ps
 		scores[cp.UserID] = &cp
 	}
+	hints := make(map[int64]int, len(snap.PlayerHints))
+	for uid, cnt := range snap.PlayerHints {
+		hints[uid] = cnt
+	}
 
 	diff := snap.Difficulty
 	if diff == "" {
@@ -1269,6 +1283,7 @@ func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
 		CurrentStreak:     snap.CurrentStreak,
 		FinalMinuteClue:   snap.FinalMinuteClue,
 		Scores:            scores,
+		PlayerHints:       hints,
 		Ready:             snap.BoardMessageID != 0,
 		editSeq:           snap.EditSeq,
 	}

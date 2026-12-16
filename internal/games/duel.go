@@ -250,6 +250,20 @@ func (m *DuelManager) AcceptChallenge(
 	escrowFn func(d *DuelSession) error,
 	onTimeout func(summary *DuelSummary),
 ) (*DuelSession, error) {
+	return m.AcceptChallengeWithRollback(chatID, duelID, accepterID, accepterName, accepterUsername, escrowFn, nil, onTimeout)
+}
+
+// AcceptChallengeWithRollback transitions a pending duel into an active 60s Blitz round after running escrowFn,
+// invoking rollbackFn if post-escrow validation or game generation fails.
+func (m *DuelManager) AcceptChallengeWithRollback(
+	chatID int64,
+	duelID string,
+	accepterID int64,
+	accepterName, accepterUsername string,
+	escrowFn func(d *DuelSession) error,
+	rollbackFn func(d *DuelSession),
+	onTimeout func(summary *DuelSummary),
+) (*DuelSession, error) {
 	if m == nil || chatID == 0 || accepterID <= 0 {
 		return nil, ErrDuelNotFound
 	}
@@ -289,14 +303,19 @@ func (m *DuelManager) AcceptChallenge(
 	}
 	m.mu.Unlock()
 
+	escrowed := false
 	if escrowFn != nil {
 		if err := escrowFn(&sessCopy); err != nil {
 			return nil, err
 		}
+		escrowed = sessCopy.Wager > 0
 	}
 
 	game, err := NewWordGridGame(chatID, nil)
 	if err != nil {
+		if escrowed && rollbackFn != nil {
+			rollbackFn(&sessCopy)
+		}
 		return nil, err
 	}
 
@@ -304,6 +323,9 @@ func (m *DuelManager) AcceptChallenge(
 	cur := m.duels[chatID]
 	if cur != sess || cur.Status != DuelStatusPending {
 		m.mu.Unlock()
+		if escrowed && rollbackFn != nil {
+			rollbackFn(&sessCopy)
+		}
 		return nil, ErrDuelExpired
 	}
 	if cur.timer != nil {
@@ -331,6 +353,28 @@ func (m *DuelManager) AcceptChallenge(
 	m.mu.Unlock()
 
 	return cur, nil
+}
+
+// HasActiveDuelInChat returns true if chatID currently has a pending (unexpired) or active duel.
+func (m *DuelManager) HasActiveDuelInChat(chatID int64) bool {
+	if m == nil || chatID == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.duels[chatID]
+	if d == nil || d.Status == DuelStatusFinished {
+		return false
+	}
+	if d.Status == DuelStatusPending && time.Now().After(d.ExpiresAt) {
+		if d.timer != nil {
+			d.timer.Stop()
+		}
+		d.Status = DuelStatusFinished
+		delete(m.duels, chatID)
+		return false
+	}
+	return true
 }
 
 // HasActiveParticipant returns true if userID is currently playing in an active duel in chatID.
@@ -366,7 +410,7 @@ func (m *DuelManager) ProcessDuelGuess(chatID, userID int64, userName, word stri
 		return DuelGuessResult{}, false
 	}
 	norm := strings.ToUpper(strings.TrimSpace(word))
-	if norm == "" {
+	if !IsQuickWordCandidate(norm) {
 		return DuelGuessResult{}, false
 	}
 

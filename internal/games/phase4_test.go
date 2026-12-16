@@ -9,6 +9,7 @@ package games
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -307,4 +308,168 @@ func TestBadgeIdempotentUnlocks(t *testing.T) {
 		t.Fatalf("expected exactly 3 persisted badges, got %v", st.UnlockedBadges)
 	}
 	_ = errors.New
+}
+
+func TestSnapshotPreservesPlayerHints(t *testing.T) {
+	game, err := NewWordGridGame(-100951, nil)
+	if err != nil {
+		t.Fatalf("NewWordGridGame failed: %v", err)
+	}
+	game.mu.Lock()
+	game.PlayerHints[42] = 2
+	game.PlayerHints[99] = 1
+	snap := game.SnapshotLocked()
+	game.mu.Unlock()
+
+	restored := GameFromSnapshot(snap)
+	if restored.PlayerHints[42] != 2 || restored.PlayerHints[99] != 1 {
+		t.Fatalf("expected restored PlayerHints {42:2, 99:1}, got %+v", restored.PlayerHints)
+	}
+}
+
+func TestDailyFileStateStorePersistenceAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	statePath := filepath.Join(t.TempDir(), "wordgrid_state.json")
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	day1 := time.Date(2026, 12, 16, 14, 0, 0, 0, ist)
+
+	fs1 := NewFileStateStore(statePath)
+	dm1 := NewDailyManager(nil, nil, nil)
+	dm1.AttachStateStore(fs1)
+	dm1.SetNowFuncForTest(func() time.Time { return day1 })
+
+	res, err := dm1.StartOrResumeDaily(ctx, 3001, "PersistUser", 3001)
+	if err != nil || res.Game == nil {
+		t.Fatalf("StartOrResumeDaily failed: %v", err)
+	}
+	var done gamesDailyAlias
+	_ = done
+	var finalRes DailyGuessResult
+	for _, w := range res.Game.TargetOrder {
+		finalRes, _ = dm1.ProcessDailyGuess(ctx, 3001, "PersistUser", w)
+	}
+	if !finalRes.Completed || finalRes.DailyStreak != 1 {
+		t.Fatalf("expected completion with DailyStreak=1, got %+v", finalRes)
+	}
+
+	// Simulate restart: new FileStateStore + new DailyManager loading from same path.
+	fs2 := NewFileStateStore(statePath)
+	dm2 := NewDailyManager(nil, nil, nil)
+	dm2.AttachStateStore(fs2)
+	dm2.SetNowFuncForTest(func() time.Time { return day1.Add(1 * time.Hour) })
+
+	again, err := dm2.StartOrResumeDaily(ctx, 3001, "PersistUser", 3001)
+	if err != nil || !again.AlreadyCompleted || again.Attempt == nil || again.Attempt.Score != finalRes.Score {
+		t.Fatalf("expected persisted daily attempt after restart (score=%d), got %+v err=%v", finalRes.Score, again, err)
+	}
+}
+
+type gamesDailyAlias = DailyGuessResult
+
+func TestAcceptChallengeRollbackOnExpiry(t *testing.T) {
+	dm := NewDuelManager(nil, nil)
+	dm.SetDurationsForTest(5*time.Second, 5*time.Second)
+
+	sess, err := dm.CreateChallenge(-100952, 10, "A", 20, "B", "", 25, nil)
+	if err != nil {
+		t.Fatalf("CreateChallenge failed: %v", err)
+	}
+
+	rolledBack := false
+	_, err = dm.AcceptChallengeWithRollback(
+		-100952,
+		sess.ID,
+		20,
+		"B",
+		"",
+		func(d *DuelSession) error {
+			// Force challenge to expire while escrowFn is running.
+			_, _ = dm.DeclineChallenge(-100952, sess.ID, 10, "A")
+			return nil
+		},
+		func(d *DuelSession) {
+			rolledBack = true
+		},
+		nil,
+	)
+	if !errors.Is(err, ErrDuelExpired) {
+		t.Fatalf("expected ErrDuelExpired, got %v", err)
+	}
+	if !rolledBack {
+		t.Fatal("expected rollbackFn to be invoked when challenge expired mid-escrow")
+	}
+}
+
+func TestAbortedEndgameDoesNotUnlockFirstBlood(t *testing.T) {
+	ctx := context.Background()
+	ss := NewStatsStore(nil)
+	unlocked := ss.RecordRoundSummary(ctx, &RoundSummary{
+		ChatID:       -100953,
+		TotalTargets: 10,
+		TargetsFound: 2,
+		TimedOut:     false,
+		Leaderboard: []PlayerScore{
+			{UserID: 953, Name: "Quitter", WordsFound: 2, Points: 10, BestStreak: 2},
+		},
+	})
+	if len(unlocked[953]) != 0 {
+		t.Fatalf("expected 0 badges on early /endgame abort, got %+v", unlocked[953])
+	}
+}
+
+func TestRollbackHintSlotRestoresQuota(t *testing.T) {
+	mgr := NewGameManager(5*time.Minute, 0)
+	chatID := int64(-100954)
+	if _, err := mgr.StartGame(chatID, nil); err != nil {
+		t.Fatalf("StartGame failed: %v", err)
+	}
+	mgr.SetBoardMessageID(chatID, 777001)
+
+	if _, n1, err := mgr.AcquireHint(chatID, 55, nil); err != nil || n1 != 1 {
+		t.Fatalf("first AcquireHint failed: n=%d err=%v", n1, err)
+	}
+	// Simulate failed DM delivery: RollbackHintSlot restores the hint slot so player still has 2 hints left.
+	mgr.RollbackHintSlot(chatID, 55)
+
+	if _, nRetry, err := mgr.AcquireHint(chatID, 55, nil); err != nil || nRetry != 1 {
+		t.Fatalf("expected hintNum=1 after RollbackHintSlot, got n=%d err=%v", nRetry, err)
+	}
+	if _, n2, err := mgr.AcquireHint(chatID, 55, nil); err != nil || n2 != 2 {
+		t.Fatalf("expected hintNum=2 after retry, got n=%d err=%v", n2, err)
+	}
+	if _, _, err := mgr.AcquireHint(chatID, 55, nil); !errors.Is(err, ErrMaxHintsReached) {
+		t.Fatalf("expected ErrMaxHintsReached on 3rd hint, got %v", err)
+	}
+	mgr.AbortGame(chatID)
+}
+
+func TestDailyLeaderboardReadsFileStateStoreAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	statePath := filepath.Join(t.TempDir(), "wordgrid_state.json")
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	day := time.Date(2026, 12, 16, 15, 0, 0, 0, ist)
+
+	fs1 := NewFileStateStore(statePath)
+	dm1 := NewDailyManager(nil, nil, nil)
+	dm1.AttachStateStore(fs1)
+	dm1.SetNowFuncForTest(func() time.Time { return day })
+
+	res, err := dm1.StartOrResumeDaily(ctx, 4001, "LeaderUser", 4001)
+	if err != nil || res.Game == nil {
+		t.Fatalf("StartOrResumeDaily failed: %v", err)
+	}
+	for _, w := range res.Game.TargetOrder {
+		_, _ = dm1.ProcessDailyGuess(ctx, 4001, "LeaderUser", w)
+	}
+
+	// Simulate restart: new FileStateStore + new DailyManager (empty memStore).
+	fs2 := NewFileStateStore(statePath)
+	dm2 := NewDailyManager(nil, nil, nil)
+	dm2.AttachStateStore(fs2)
+	dm2.SetNowFuncForTest(func() time.Time { return day.Add(10 * time.Minute) })
+
+	entries, err := dm2.GetDailyLeaderboard(ctx, "2026-12-16", 10)
+	if err != nil || len(entries) != 1 || entries[0].UserID != 4001 {
+		t.Fatalf("expected persisted daily leaderboard entry after restart, got %+v err=%v", entries, err)
+	}
 }

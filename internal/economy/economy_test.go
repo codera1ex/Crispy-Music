@@ -272,3 +272,64 @@ func TestHintSpendIdempotencyAndInsufficientBalance(t *testing.T) {
 		t.Fatalf("expected ErrInsufficientBalance, got %v", err)
 	}
 }
+
+func TestBypassCapsForDuelPayoutAndRefund(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.DailyCoinCap = 10
+	cfg.ChatDailyCoinCap = 10
+	store := NewStore(nil, cfg)
+
+	// Hit both personal DailyCoinCap (10) and ChatDailyCoinCap (10).
+	r0, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "cap-fill-801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "g-cap",
+		RequestedCoins: 10,
+	})
+	if err != nil || r0.Credited != 10 {
+		t.Fatalf("expected initial 10 coins credited, got %+v err=%v", r0, err)
+	}
+
+	// Normal round reward must be clamped to 0.
+	rClamped, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "clamped-801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "g-cap-2",
+		RequestedCoins: 5,
+	})
+	if err != nil || rClamped.Credited != 0 || !rClamped.CappedByDaily {
+		t.Fatalf("expected normal reward clamped to 0, got %+v err=%v", rClamped, err)
+	}
+
+	// Duel payout / refund with BypassCaps=true must credit full 40 coins without clamping.
+	rBypass, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "duel_payout:d1:801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "d1",
+		RequestedCoins: 40,
+		Reason:         "duel_payout",
+		BypassCaps:     true,
+	})
+	if err != nil || rBypass.Credited != 40 || rBypass.Balance != 50 {
+		t.Fatalf("expected BypassCaps=true to credit 40 (bal=50), got %+v err=%v", rBypass, err)
+	}
+
+	// Duplicate idempotency key with BypassCaps=true must NOT double-credit.
+	rDup, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "duel_payout:d1:801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "d1",
+		RequestedCoins: 40,
+		Reason:         "duel_payout",
+		BypassCaps:     true,
+	})
+	if err != nil || !rDup.AlreadyCredited || rDup.Credited != 0 || rDup.Balance != 50 {
+		t.Fatalf("expected duplicate BypassCaps credit to be idempotent, got %+v err=%v", rDup, err)
+	}
+}

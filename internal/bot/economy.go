@@ -601,7 +601,10 @@ func escrowDuelWager(duel *games.DuelSession) error {
 	if duel == nil || duel.Wager <= 0 {
 		return nil
 	}
-	s, _ := getEconomyStoreAndCfg()
+	s, cfg := getEconomyStoreAndCfg()
+	if !cfg.CoinsEnabled {
+		return economy.ErrCoinsDisabled
+	}
 	if s == nil {
 		return fmt.Errorf("economy store unavailable for wagered duels")
 	}
@@ -639,14 +642,22 @@ func escrowDuelWager(duel *games.DuelSession) error {
 		Amount:   duel.Wager,
 		Reason:   "duel_wager",
 	}); err != nil {
-		// Roll back challenger escrow cleanly.
-		_, _ = s.CreditRoundReward(ctx, economy.CreditRequest{
+		// Roll back challenger escrow cleanly bypassing daily caps, queuing retry on transient failure.
+		rbReq := economy.CreditRequest{
 			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.ID, duel.ChallengerID),
 			UserID:         duel.ChallengerID,
 			ChatID:         duel.ChatID,
 			GameID:         duel.ID,
 			RequestedCoins: duel.Wager,
-		})
+			Reason:         "duel_escrow_rollback",
+			BypassCaps:     true,
+		}
+		if _, rbErr := s.CreditRoundReward(ctx, rbReq); rbErr != nil {
+			select {
+			case ecoRetryQueue <- rbReq:
+			default:
+			}
+		}
 		return err
 	}
 	if tel := games.DefaultManager.Telemetry(); tel != nil {
@@ -656,8 +667,8 @@ func escrowDuelWager(duel *games.DuelSession) error {
 	return nil
 }
 
-func settleDuelPayout(summary *games.DuelSummary) {
-	if summary == nil || summary.Wager <= 0 {
+func rollbackDuelWager(duel *games.DuelSession) {
+	if duel == nil || duel.Wager <= 0 {
 		return
 	}
 	s, _ := getEconomyStoreAndCfg()
@@ -666,37 +677,116 @@ func settleDuelPayout(summary *games.DuelSummary) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
 	defer cancel()
+	for _, uid := range []int64{duel.ChallengerID, duel.OpponentID} {
+		if uid <= 0 {
+			continue
+		}
+		req := economy.CreditRequest{
+			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.ID, uid),
+			UserID:         uid,
+			ChatID:         duel.ChatID,
+			GameID:         duel.ID,
+			RequestedCoins: duel.Wager,
+			Reason:         "duel_escrow_rollback",
+			BypassCaps:     true,
+		}
+		if _, err := s.CreditRoundReward(ctx, req); err != nil {
+			select {
+			case ecoRetryQueue <- req:
+			default:
+			}
+		}
+	}
+}
+
+func refundWordGridHintCoins(chatID, userID int64, gameID string, hintNum int, amount int64) {
+	if userID <= 0 || amount <= 0 || gameID == "" {
+		return
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+	req := economy.CreditRequest{
+		RewardID:       fmt.Sprintf("hint_refund:%s:%d:%d", gameID, userID, hintNum),
+		UserID:         userID,
+		ChatID:         chatID,
+		GameID:         gameID,
+		RequestedCoins: amount,
+		Reason:         "wordgrid_hint_refund",
+		BypassCaps:     true,
+	}
+	if _, err := s.CreditRoundReward(ctx, req); err != nil {
+		select {
+		case ecoRetryQueue <- req:
+		default:
+		}
+	}
+}
+
+func settleDuelPayout(summary *games.DuelSummary) error {
+	if summary == nil || summary.Wager <= 0 {
+		return nil
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		return fmt.Errorf("economy store unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
 
 	if summary.IsDraw || summary.WinnerID <= 0 {
+		var firstErr error
 		for _, uid := range []int64{summary.ChallengerID, summary.OpponentID} {
 			if uid <= 0 {
 				continue
 			}
-			_, _ = s.CreditRoundReward(ctx, economy.CreditRequest{
+			req := economy.CreditRequest{
 				RewardID:       fmt.Sprintf("duel_refund:%s:%d", summary.DuelID, uid),
 				UserID:         uid,
 				ChatID:         summary.ChatID,
 				GameID:         summary.DuelID,
 				RequestedCoins: summary.Wager,
-			})
+				Reason:         "duel_refund",
+				BypassCaps:     true,
+			}
+			if _, err := s.CreditRoundReward(ctx, req); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				select {
+				case ecoRetryQueue <- req:
+				default:
+				}
+			}
 		}
-		return
+		return firstErr
 	}
 
-	res, err := s.CreditRoundReward(ctx, economy.CreditRequest{
+	req := economy.CreditRequest{
 		RewardID:       fmt.Sprintf("duel_payout:%s:%d", summary.DuelID, summary.WinnerID),
 		UserID:         summary.WinnerID,
 		ChatID:         summary.ChatID,
 		GameID:         summary.DuelID,
 		RequestedCoins: summary.Wager * 2,
-	})
+		Reason:         "duel_payout",
+		BypassCaps:     true,
+	}
+	res, err := s.CreditRoundReward(ctx, req)
 	if err != nil {
-		slog.Warn("[Economy][Duel] Payout failed", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
-		return
+		slog.Warn("[Economy][Duel] Payout failed; enqueuing retry", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
+		select {
+		case ecoRetryQueue <- req:
+		default:
+		}
+		return err
 	}
 	if res.Credited > 0 {
 		if tel := games.DefaultManager.Telemetry(); tel != nil {
 			tel.Emit(games.EventCoinsMinted, summary.ChatID, summary.WinnerID, res.Credited)
 		}
 	}
+	return nil
 }

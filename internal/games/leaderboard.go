@@ -249,13 +249,25 @@ func (m *DailyManager) GetDailyLeaderboard(ctx context.Context, dateIST string, 
 
 	if m.coll == nil {
 		m.mu.Lock()
-		var list []*DailyAttempt
+		byUser := make(map[int64]*DailyAttempt)
+		if m.fileStore != nil {
+			for _, att := range m.fileStore.ListDailyRecordsByDate(dateIST) {
+				cp := att
+				byUser[cp.UserID] = &cp
+			}
+		}
 		for _, att := range m.memStore {
 			if att != nil && att.Completed && att.DateIST == dateIST {
-				list = append(list, att)
+				cp := *att
+				byUser[cp.UserID] = &cp
 			}
 		}
 		m.mu.Unlock()
+
+		list := make([]*DailyAttempt, 0, len(byUser))
+		for _, att := range byUser {
+			list = append(list, att)
+		}
 
 		sort.Slice(list, func(i, j int) bool {
 			if list[i].Score != list[j].Score {

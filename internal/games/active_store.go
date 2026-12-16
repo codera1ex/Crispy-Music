@@ -55,6 +55,7 @@ type ActiveGameSnapshot struct {
 	CurrentStreak     int           `bson:"current_streak"`
 	FinalMinuteClue   bool          `bson:"final_minute_clue"`
 	Scores            []PlayerScore `bson:"scores"`
+	PlayerHints       map[int64]int `bson:"player_hints,omitempty"`
 	EditSeq           uint64        `bson:"edit_seq"`
 	Category          string        `bson:"category"`
 	StartedAt         time.Time     `bson:"started_at"`
