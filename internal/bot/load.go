@@ -78,6 +78,8 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("myplaylists", myPlaylistsHandler)
 	register("myplist", myPlaylistsHandler)
 	register("stats", statsHandler)
+	register("new", newWordGridHandler)
+	register("endgame", endWordGridHandler)
 
 	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
@@ -86,6 +88,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	stream.RegisterCookieExpiryNotifier(func(cookieFile, reason string) { sendCookieExpiryAlert(c, cookieFile, reason) })
 
 	c.AddUpdateNewMessageHandlerGroup(recordIncomingMessageActivity, nil, -1)
+	c.AddUpdateNewMessageHandlerGroup(handleWordGridGuess, nil, -1)
 	c.AddUpdateMessageContentHandlerGroup(syncUpdatedCacheChannelMessage, nil, -1)
 	c.AddUpdateNewCallbackQueryHandlerGroup(recordTelegramChatContext, nil, -1)
 	c.OnUpdateNewCallbackQuery(webAppVerifyCallbackHandler, callbackquery.Prefix("webapp_verify"))
