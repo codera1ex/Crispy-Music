@@ -807,6 +807,7 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ReplyMarkup:           goToGridKeyboard(m.ChatId, boardMsgID),
 		})
 	case games.GuessAlreadyFound:
 		finder := strings.TrimSpace(outcome.FoundBy)
