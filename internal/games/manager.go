@@ -11,14 +11,24 @@ import (
 	"time"
 )
 
+const (
+	maxRecentCategoriesPerChat = 2
+	maxRecentWordsPerChat      = 30
+	maxTrackedHistoryChats     = 512
+)
+
 // GameManager coordinates active per-chat Word Grid rounds without holding a global lock during gameplay.
 type GameManager struct {
-	mu              sync.RWMutex
-	games           map[int64]*WordGridGame
-	lastEndedAt     map[int64]time.Time
-	roundTimeout    time.Duration
-	editInterval    time.Duration
-	newGameCooldown time.Duration
+	mu               sync.RWMutex
+	games            map[int64]*WordGridGame
+	lastEndedAt      map[int64]time.Time
+	recentCategories map[int64][]string
+	recentWords      map[int64][]string
+	roundTimeout     time.Duration
+	finalClueWindow  time.Duration
+	editInterval     time.Duration
+	newGameCooldown  time.Duration
+	onFinalClue      map[int64]func(summary *RoundSummary)
 }
 
 // DefaultManager is the global Word Grid game manager.
@@ -40,13 +50,31 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 	if newGameCooldown < 0 {
 		newGameCooldown = 0
 	}
-	return &GameManager{
-		games:           make(map[int64]*WordGridGame),
-		lastEndedAt:     make(map[int64]time.Time),
-		roundTimeout:    roundTimeout,
-		editInterval:    editInterval,
-		newGameCooldown: newGameCooldown,
+	clueWindow := FinalClueWindow
+	if roundTimeout <= clueWindow {
+		clueWindow = 0
 	}
+	return &GameManager{
+		games:            make(map[int64]*WordGridGame),
+		lastEndedAt:      make(map[int64]time.Time),
+		recentCategories: make(map[int64][]string),
+		recentWords:      make(map[int64][]string),
+		roundTimeout:     roundTimeout,
+		finalClueWindow:  clueWindow,
+		editInterval:     editInterval,
+		newGameCooldown:  newGameCooldown,
+		onFinalClue:      make(map[int64]func(summary *RoundSummary)),
+	}
+}
+
+// SetFinalClueWindowForTest overrides the final-minute clue threshold for deterministic testing.
+func (m *GameManager) SetFinalClueWindowForTest(d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.finalClueWindow = d
+	m.mu.Unlock()
 }
 
 // HasActiveGame returns true in O(1) if chatID currently has a ready, active Word Grid round.
@@ -79,7 +107,10 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	m.mu.RLock()
 	existing := m.games[chatID]
 	endedAt := m.lastEndedAt[chatID]
+	recentCats := append([]string(nil), m.recentCategories[chatID]...)
+	recentWordList := append([]string(nil), m.recentWords[chatID]...)
 	m.mu.RUnlock()
+
 	if existing != nil {
 		return nil, ErrGameAlreadyActive
 	}
@@ -89,7 +120,12 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		}
 	}
 
-	game, err := NewWordGridGame(chatID, nil)
+	recentWordSet := make(map[string]struct{}, len(recentWordList))
+	for _, w := range recentWordList {
+		recentWordSet[w] = struct{}{}
+	}
+
+	game, err := NewWordGridGameWithHistory(chatID, nil, recentCats, recentWordSet)
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +137,8 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		return nil, ErrGameAlreadyActive
 	}
 	if m.newGameCooldown > 0 {
-		if endedAt := m.lastEndedAt[chatID]; !endedAt.IsZero() {
-			if elapsed := time.Since(endedAt); elapsed < m.newGameCooldown {
+		if curEnded := m.lastEndedAt[chatID]; !curEnded.IsZero() {
+			if elapsed := time.Since(curEnded); elapsed < m.newGameCooldown {
 				rem := m.newGameCooldown - elapsed
 				m.mu.Unlock()
 				return nil, &CooldownError{Remaining: rem}
@@ -119,6 +155,7 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		}
 	}
 	m.games[chatID] = game
+	m.recordChatHistoryLocked(chatID, game)
 	m.mu.Unlock()
 
 	game.mu.Lock()
@@ -126,6 +163,47 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	game.mu.Unlock()
 
 	return game, nil
+}
+
+// SetFinalClueHandler registers a callback invoked when <= 60s remain in chatID's active round.
+func (m *GameManager) SetFinalClueHandler(chatID int64, cb func(summary *RoundSummary)) {
+	if m == nil || chatID == 0 {
+		return
+	}
+	m.mu.Lock()
+	if cb == nil {
+		delete(m.onFinalClue, chatID)
+	} else {
+		m.onFinalClue[chatID] = cb
+	}
+	m.mu.Unlock()
+}
+
+func (m *GameManager) recordChatHistoryLocked(chatID int64, g *WordGridGame) {
+	if g == nil {
+		return
+	}
+	if len(m.recentCategories) > maxTrackedHistoryChats {
+		for cid := range m.recentCategories {
+			if cid != chatID && m.games[cid] == nil {
+				delete(m.recentCategories, cid)
+				delete(m.recentWords, cid)
+				break
+			}
+		}
+	}
+	cats := append(m.recentCategories[chatID], g.Category)
+	if len(cats) > maxRecentCategoriesPerChat {
+		cats = cats[len(cats)-maxRecentCategoriesPerChat:]
+	}
+	m.recentCategories[chatID] = cats
+
+	words := append(m.recentWords[chatID], g.TargetOrder...)
+	words = append(words, g.BonusOrder...)
+	if len(words) > maxRecentWordsPerChat {
+		words = words[len(words)-maxRecentWordsPerChat:]
+	}
+	m.recentWords[chatID] = words
 }
 
 // SetStarter records the Telegram user ID who started the active round.
@@ -262,6 +340,7 @@ func (m *GameManager) AbortGame(chatID int64) {
 	if g != nil {
 		delete(m.games, chatID)
 	}
+	delete(m.onFinalClue, chatID)
 	m.mu.Unlock()
 
 	if g == nil {
@@ -282,6 +361,7 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 		delete(m.games, chatID)
 		m.lastEndedAt[chatID] = time.Now()
 	}
+	delete(m.onFinalClue, chatID)
 	m.mu.Unlock()
 
 	if g == nil {
@@ -341,6 +421,7 @@ func (m *GameManager) ProcessGuess(
 			delete(m.games, chatID)
 			m.lastEndedAt[chatID] = time.Now()
 		}
+		delete(m.onFinalClue, chatID)
 		m.mu.Unlock()
 		return outcome, summary
 	}
@@ -360,6 +441,10 @@ func stopTimersLocked(g *WordGridGame) {
 		g.inactivityTimer.Stop()
 		g.inactivityTimer = nil
 	}
+	if g.finalClueTimer != nil {
+		g.finalClueTimer.Stop()
+		g.finalClueTimer = nil
+	}
 	g.dirtyBoard = false
 }
 
@@ -367,10 +452,46 @@ func (m *GameManager) resetInactivityTimerLocked(g *WordGridGame) {
 	if g.inactivityTimer != nil {
 		g.inactivityTimer.Stop()
 	}
+	if g.finalClueTimer != nil {
+		g.finalClueTimer.Stop()
+		g.finalClueTimer = nil
+	}
+
 	chatID := g.ChatID
 	g.inactivityTimer = time.AfterFunc(m.roundTimeout, func() {
 		m.expireGame(chatID, g)
 	})
+
+	if m.finalClueWindow > 0 && m.roundTimeout > m.finalClueWindow && !g.FinalMinuteClue {
+		clueDelay := m.roundTimeout - m.finalClueWindow
+		g.finalClueTimer = time.AfterFunc(clueDelay, func() {
+			m.triggerFinalClue(chatID, g)
+		})
+	}
+}
+
+func (m *GameManager) triggerFinalClue(chatID int64, target *WordGridGame) {
+	m.mu.RLock()
+	cur := m.games[chatID]
+	cb := m.onFinalClue[chatID]
+	m.mu.RUnlock()
+	if cur != target || target == nil {
+		return
+	}
+
+	target.mu.Lock()
+	if target.Ended || target.FinalMinuteClue {
+		target.mu.Unlock()
+		return
+	}
+	target.FinalMinuteClue = true
+	target.editSeq++
+	summary := target.SummaryLocked(false)
+	target.mu.Unlock()
+
+	if cb != nil {
+		cb(summary)
+	}
 }
 
 func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
@@ -381,6 +502,7 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 		return
 	}
 	delete(m.games, chatID)
+	delete(m.onFinalClue, chatID)
 	m.lastEndedAt[chatID] = time.Now()
 	m.mu.Unlock()
 

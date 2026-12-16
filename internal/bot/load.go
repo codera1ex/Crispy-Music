@@ -96,7 +96,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	c.OnUpdateNewCallbackQuery(adminCallbackHandler, callbackquery.Prefix("admin_"))
 	c.OnUpdateNewCallbackQuery(forceSubCallbackHandler, callbackquery.Prefix("fsub_"))
 	c.OnUpdateNewCallbackQuery(helpCallbackHandler, callbackquery.Prefix("help_"))
-	c.OnUpdateNewCallbackQuery(wordGridCallbackHandler, callbackquery.Prefix("wg_refresh"))
+	c.OnUpdateNewCallbackQuery(wordGridCallbackHandler, callbackquery.Prefix("wg_"))
 	c.OnUpdateNewCallbackQuery(playingTimelineCallbackHandler, callbackquery.Prefix("playing_"))
 	c.OnUpdateNewCallbackQuery(playCallbackHandler, callbackquery.Prefix("play_"))
 	c.OnUpdateNewCallbackQuery(playlistCallbackHandler, callbackquery.Prefix("playlist_"))

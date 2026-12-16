@@ -17,14 +17,19 @@ import (
 )
 
 const (
-	GridSize             = 8
-	TargetWordCount      = 10
-	MinBonusWordCount    = 3
-	MaxBonusWordCount    = 5
+	GridSize               = 8
+	TargetWordCount        = 10
+	MinBonusWordCount      = 3
+	MaxBonusWordCount      = 5
 	MaxPlacementAttempts   = 50
 	DefaultRoundTimeout    = 15 * time.Minute
+	FinalClueWindow        = 60 * time.Second
 	BoardEditInterval      = 1500 * time.Millisecond
 	DefaultNewGameCooldown = 30 * time.Second
+
+	BonusWordPoints = 15
+	FirstBloodBonus = 5
+	StreakBonus     = 5
 )
 
 var ErrGameAlreadyActive = errors.New("word grid round already active")
@@ -48,17 +53,24 @@ const (
 	GuessBonusHit
 )
 
-// GuessOutcome describes the result and points awarded for a single guess.
+// GuessOutcome describes the result, points breakdown, and rank for a single guess.
 type GuessOutcome struct {
-	Result       GuessResult
-	Word         string
-	FoundBy      string
-	Points       int
-	TargetsFound int
-	TotalTargets int
-	BonusFound   int
-	TotalBonus   int
-	Completed    bool
+	Result            GuessResult
+	Word              string
+	FoundBy           string
+	BasePoints        int
+	FirstBlood        bool
+	FirstBloodBonus   int
+	StreakCount       int
+	StreakBonus       int
+	Points            int
+	PlayerTotalPoints int
+	PlayerRank        int
+	TargetsFound      int
+	TotalTargets      int
+	BonusFound        int
+	TotalBonus        int
+	Completed         bool
 }
 
 // PlacedWord records an exact placed word in the 8x8 grid registry.
@@ -82,10 +94,11 @@ type PlacedWord struct {
 
 // PlayerScore tracks a player's points and words found in a single round.
 type PlayerScore struct {
-	UserID     int64
-	Name       string
-	Points     int
-	WordsFound int
+	UserID          int64
+	Name            string
+	Points          int
+	WordsFound      int
+	BonusWordsFound int
 }
 
 // WordGridGame holds the per-chat state for an active Word Grid round.
@@ -94,6 +107,7 @@ type WordGridGame struct {
 	ChatID            int64
 	Category          string
 	StartedBy         int64
+	StartedAt         time.Time
 	BoardMessageID    int64
 	LastFeedbackMsgID int64
 	Grid              [GridSize][GridSize]rune
@@ -103,6 +117,9 @@ type WordGridGame struct {
 	BonusOrder        []string
 	TargetsFoundCount int
 	BonusFoundCount   int
+	LastScorerID      int64
+	CurrentStreak     int
+	FinalMinuteClue   bool
 	Scores            map[int64]*PlayerScore
 	Ready             bool
 	BoardIsText       bool
@@ -114,6 +131,7 @@ type WordGridGame struct {
 	editSeq          uint64
 	dirtyBoard       bool
 	inactivityTimer  *time.Timer
+	finalClueTimer   *time.Timer
 	onTimeout        func(chatID int64, summary *RoundSummary)
 }
 
@@ -126,18 +144,20 @@ type RoundSummary struct {
 	EditSeq           uint64
 	LastFeedbackMsgID int64
 	Grid              [GridSize][GridSize]rune
-	GridText       string
-	TargetsFound   int
-	TotalTargets   int
-	BonusFound     int
-	TotalBonus     int
-	TargetWords    []*PlacedWord
-	FoundTargets   []*PlacedWord
-	UnfoundTargets []string
-	FoundBonus     []*PlacedWord
-	UnfoundBonus   []string
-	Leaderboard    []PlayerScore
-	TimedOut       bool
+	GridText          string
+	TargetsFound      int
+	TotalTargets      int
+	BonusFound        int
+	TotalBonus        int
+	FinalMinuteClue   bool
+	RoundDuration     time.Duration
+	TargetWords       []*PlacedWord
+	FoundTargets      []*PlacedWord
+	UnfoundTargets    []string
+	FoundBonus        []*PlacedWord
+	UnfoundBonus      []string
+	Leaderboard       []PlayerScore
+	TimedOut          bool
 }
 
 var directions8 = [8][2]int{
@@ -151,13 +171,23 @@ var directions8 = [8][2]int{
 	{-1, -1}, // up-left
 }
 
+// WordCategory groups themed uppercase words for a Word Grid round.
+type WordCategory struct {
+	Name  string
+	Words []string
+}
+
 var curatedWordCategories = []WordCategory{
+	{
 		Name: "🐾 Animals & Wildlife",
 		Words: []string{
-			"BEAR", "WOLF", "LION", "TIGER", "ZEBRA", "EAGLE", "HAWK", "OTTER",
-			"KOALA", "PANDA", "MOOSE", "BISON", "FOX", "OWL", "DEER", "SWAN",
-			"SHARK", "WHALE", "SEAL", "CRAB", "FROG", "DUCK", "CAMEL", "GECKO",
-			"HYENA", "LEMUR", "BADGER", "FALCON",
+			"BEAR", "WOLF", "LION", "TIGER", "ZEBRA", "OTTER", "KOALA", "PANDA",
+			"MOOSE", "BISON", "FOX", "DEER", "SWAN", "SHARK", "WHALE", "SEAL",
+			"CRAB", "FROG", "DUCK", "CAMEL", "GECKO", "HYENA", "LEMUR", "BADGER",
+			"HIPPO", "RHINO", "SLOTH", "LLAMA", "DINGO", "FERRET", "MARMOT", "JAGUAR",
+			"OCELOT", "COUGAR", "COYOTE", "JACKAL", "BOBCAT", "ALPACA", "DONKEY", "HORSE",
+			"MONKEY", "BABOON", "GIBBON", "IGUANA", "PYTHON", "COBRA", "VIPER", "TURTLE",
+			"WALRUS", "BEAVER", "WEASEL", "GOPHER", "RABBIT", "CHEETAH",
 		},
 	},
 	{
@@ -166,25 +196,34 @@ var curatedWordCategories = []WordCategory{
 			"PIZZA", "PASTA", "BREAD", "CHEESE", "APPLE", "MANGO", "BERRY", "LEMON",
 			"PEACH", "GRAPE", "SALAD", "SOUP", "STEAK", "TACOS", "SUSHI", "CURRY",
 			"DONUT", "BAGEL", "TOAST", "HONEY", "SUGAR", "SPICE", "BASIL", "OLIVE",
-			"MELON", "ONION", "FLOUR", "CREAM",
+			"MELON", "ONION", "FLOUR", "CREAM", "BUTTER", "PEPPER", "GARLIC", "GINGER",
+			"NOODLE", "WAFFLE", "MUFFIN", "COOKIE", "PRETZEL", "NACHOS", "BURGER", "CHILI",
+			"BACON", "OMELET", "YOGURT", "SYRUP", "CARROT", "CELERY", "RADISH", "TOMATO",
+			"POTATO", "BANANA", "CHERRY", "APRICOT", "AVOCADO", "CASHEW",
 		},
 	},
 	{
 		Name: "🚀 Space & Cosmos",
 		Words: []string{
-			"STAR", "MOON", "MARS", "VENUS", "SATURN", "EARTH", "PLUTO", "COMET",
-			"ORBIT", "SOLAR", "LUNAR", "NOVA", "NEBULA", "GALAXY", "ROCKET", "METEOR",
-			"COSMOS", "QUASAR", "PULSAR", "ASTRO", "PLANET", "ECLIPSE", "GRAVITY", "CRATER",
-			"PHOTON", "ZENITH", "TITAN", "OXYGEN",
+			"MARS", "VENUS", "SATURN", "EARTH", "PLUTO", "COMET", "ORBIT", "SOLAR",
+			"LUNAR", "NEBULA", "GALAXY", "ROCKET", "METEOR", "COSMOS", "QUASAR", "PULSAR",
+			"ASTRO", "PLANET", "ECLIPSE", "GRAVITY", "CRATER", "PHOTON", "ZENITH", "TITAN",
+			"OXYGEN", "URANUS", "JUPITER", "MERCURY", "NEPTUNE", "APOLLO", "CAPSULE", "SHUTTLE",
+			"ROVER", "PROBE", "MODULE", "BEACON", "SIGNAL", "RADAR", "VACUUM", "PLASMA",
+			"FUSION", "HYDRO", "HELIUM", "CORONA", "FLARE", "AURORA", "PHOBOS", "DEIMOS",
+			"EUROPA", "CERES", "VESTA", "TRITON", "CHARON", "HALLEY",
 		},
 	},
 	{
 		Name: "🌍 Travel & Places",
 		Words: []string{
-			"BEACH", "ISLAND", "HOTEL", "TRAIN", "FLIGHT", "PORT", "HARBOR", "BRIDGE",
-			"CASTLE", "TEMPLE", "MUSEUM", "MARKET", "PLAZA", "DESERT", "VALLEY", "CANYON",
-			"ALPINE", "SAFARI", "CRUISE", "PASSPORT", "TICKET", "RESORT", "CABIN", "TOWER",
-			"VILLAGE", "COAST", "TRAIL", "VOYAGE",
+			"BEACH", "ISLAND", "HOTEL", "TRAIN", "FLIGHT", "HARBOR", "BRIDGE", "CASTLE",
+			"TEMPLE", "MUSEUM", "MARKET", "PLAZA", "DESERT", "VALLEY", "CANYON", "ALPINE",
+			"SAFARI", "CRUISE", "TICKET", "RESORT", "CABIN", "TOWER", "VILLAGE", "COAST",
+			"TRAIL", "VOYAGE", "HOSTEL", "MOTEL", "RUNWAY", "SUBWAY", "FERRY", "YACHT",
+			"TUNNEL", "BORDER", "SUMMIT", "GLACIER", "LAGOON", "OASIS", "JUNGLE", "FOREST",
+			"MEADOW", "GROTTO", "CLIFF", "FJORD", "MARINA", "PALACE", "SHRINE", "RUINS",
+			"BAZAAR", "ARCADE", "GARDEN", "AVENUE", "SQUARE", "HARBOUR",
 		},
 	},
 	{
@@ -193,16 +232,22 @@ var curatedWordCategories = []WordCategory{
 			"HAIL", "SNOW", "WIND", "STORM", "CLOUD", "FROST", "THUNDER", "BREEZE",
 			"RIVER", "OCEAN", "FOREST", "JUNGLE", "MEADOW", "LEAF", "BLOOM", "PETAL",
 			"ROOT", "CEDAR", "MAPLE", "WILLOW", "FERN", "MOSS", "PEBBLE", "GLACIER",
-			"SUNSET", "DAWN", "RAINBOW", "MIST",
+			"SUNSET", "DAWN", "RAINBOW", "MIST", "SLEET", "GALE", "CYCLONE", "TORNADO",
+			"MONSOON", "HUMID", "DROUGHT", "FLOOD", "CREEK", "STREAM", "RAPIDS", "SPRING",
+			"GEYSER", "CANYON", "VALLEY", "TIMBER", "ACORN", "POLLEN", "NECTAR", "CLOVER",
+			"CACTUS", "ORCHID", "LOTUS", "TULIP", "DAISY", "BAMBOO",
 		},
 	},
 	{
 		Name: "⚽ Sports & Games",
 		Words: []string{
 			"SOCCER", "TENNIS", "HOCKEY", "GOLF", "RUGBY", "BOXING", "CHESS", "POKER",
-			"SCORE", "MATCH", "MEDAL", "TROPHY", "COACH", "TEAM", "GOAL", "SERVE",
-			"SPRINT", "RELAY", "ARCHERY", "FENCING", "SKATE", "SURF", "BOWL", "DART",
-			"ARENA", "TRACK", "FINAL", "LEAGUE",
+			"SCORE", "MATCH", "MEDAL", "TROPHY", "COACH", "TEAM", "SERVE", "SPRINT",
+			"RELAY", "ARCHERY", "FENCING", "SKATE", "SURF", "BOWL", "DART", "ARENA",
+			"TRACK", "FINAL", "LEAGUE", "CRICKET", "SQUASH", "POLO", "ROWING", "DIVING",
+			"KARATE", "JUDO", "SUMO", "CYCLING", "SKIING", "CURLING", "BILLIARD", "DOMINO",
+			"PUZZLE", "RIDDLE", "TRIVIA", "ARCADE", "ROSTER", "CAPTAIN", "REFEREE", "STADIUM",
+			"DERBY", "HURDLE", "DISCUS", "JAVELIN", "PENALTY", "INNING",
 		},
 	},
 	{
@@ -211,7 +256,10 @@ var curatedWordCategories = []WordCategory{
 			"CODE", "DATA", "CLOUD", "PIXEL", "SERVER", "ROUTER", "MODEM", "CABLE",
 			"SCREEN", "MOUSE", "LAPTOP", "TABLET", "PHONE", "DRONE", "ROBOT", "CHIP",
 			"LASER", "SENSOR", "BINARY", "SCRIPT", "KERNEL", "MEMORY", "CACHE", "TOKEN",
-			"PORTAL", "SIGNAL", "UPLOAD", "FIBER",
+			"PORTAL", "SIGNAL", "UPLOAD", "FIBER", "CAMERA", "PRINTER", "SCANNER", "WEBCAM",
+			"STYLUS", "DONGLE", "SWITCH", "SOCKET", "CIRCUIT", "DIODE", "DRIVER", "PLUGIN",
+			"WIDGET", "THREAD", "BUFFER", "PACKET", "PROXY", "DOMAIN", "CRYPTO", "WALLET",
+			"BACKUP", "FIREWALL", "DOCKER", "LINUX", "PYTHON", "GOLANG",
 		},
 	},
 	{
@@ -220,19 +268,120 @@ var curatedWordCategories = []WordCategory{
 			"SONG", "BEAT", "TUNE", "CHORD", "NOTE", "TEMPO", "RHYTHM", "MELODY",
 			"LYRIC", "VOCAL", "PIANO", "GUITAR", "DRUM", "VIOLIN", "FLUTE", "CELLO",
 			"BANJO", "BASS", "JAZZ", "BLUES", "DISCO", "REMIX", "ALBUM", "VINYL",
-			"STEREO", "CHORUS", "OCTAVE", "CONCERT",
+			"STEREO", "CHORUS", "OCTAVE", "CONCERT", "OPERA", "SONATA", "BALLAD", "WALTZ",
+			"TANGO", "SAMBA", "REGGAE", "TECHNO", "INDIE", "ACOUSTIC", "TRUMPET", "CYMBAL",
+			"SNARE", "HARP", "ORGAN", "CLARINET", "BASSOON", "UKULELE", "MANDOLIN", "SYNTH",
+			"STUDIO", "TRACK", "SINGLE", "ENCORE", "MEDLEY", "CADENCE",
+		},
+	},
+	{
+		Name: "🎬 Movies & Cinema",
+		Words: []string{
+			"FILM", "ACTOR", "DRAMA", "COMEDY", "HORROR", "ACTION", "SCIFI", "THRILLER",
+			"SCRIPT", "SCENE", "CAMERA", "LENS", "STUDIO", "SCREEN", "TICKET", "POPCORN",
+			"TRAILER", "SEQUEL", "PREQUEL", "REMAKE", "OSCAR", "AWARD", "CREDIT", "STUNT",
+			"CAMEO", "EXTRA", "HERO", "VILLAIN", "PLOT", "TWIST", "CLIMAX", "FINALE",
+			"POSTER", "REEL", "FOCUS", "FRAME", "ANGLE", "ZOOM", "SPLICE", "DUBBING",
+			"FOLEY", "SCORE", "CAST", "CREW", "SET", "PROP", "COSTUME", "MAKEUP",
+			"MATINEE", "PREMIERE", "CINEMA", "NOIR", "ANIME", "FANTASY",
+		},
+	},
+	{
+		Name: "🏙️ Cities & Countries",
+		Words: []string{
+			"PARIS", "LONDON", "TOKYO", "ROME", "BERLIN", "MADRID", "LISBON", "VIENNA",
+			"PRAGUE", "ATHENS", "CAIRO", "DUBAI", "MUMBAI", "DELHI", "SEOUL", "BEIJING",
+			"SYDNEY", "TORONTO", "MIAMI", "BOSTON", "CHICAGO", "SEATTLE", "AUSTIN", "DENVER",
+			"BRAZIL", "CANADA", "FRANCE", "SPAIN", "ITALY", "JAPAN", "INDIA", "EGYPT",
+			"MEXICO", "PERU", "CHILE", "NORWAY", "SWEDEN", "POLAND", "GREECE", "TURKEY",
+			"KENYA", "GHANA", "NEPAL", "THAILAND", "VIETNAM", "IRELAND", "SCOTLAND", "FINLAND",
+			"DENMARK", "BELGIUM", "SWISS", "AUSTRIA", "KOREA", "TAIWAN",
+		},
+	},
+	{
+		Name: "🦅 Birds & Ocean",
+		Words: []string{
+			"EAGLE", "HAWK", "FALCON", "OWL", "RAVEN", "CROW", "ROBIN", "SPARROW",
+			"FINCH", "WREN", "STORK", "HERON", "CRANE", "PELICAN", "SEAGULL", "PUFFIN",
+			"PARROT", "MACAW", "TOUCAN", "PIGEON", "DOVE", "CANARY", "MAGPIE", "OSPREY",
+			"CORAL", "REEF", "KELP", "ALGAE", "SQUID", "OCTOPUS", "JELLY", "SHRIMP",
+			"PRAWN", "LOBSTER", "OYSTER", "CLAM", "MUSSEL", "SCALLOP", "SALMON", "TROUT",
+			"TUNA", "MARLIN", "SWORDFISH", "MANTA", "STINGRAY", "DOLPHIN", "NARWHAL", "BELUGA",
+			"ORCA", "MANATEE", "DUGONG", "STARFISH", "URCHIN", "BARNACLE",
+		},
+	},
+	{
+		Name: "🏰 Mythology & Fantasy",
+		Words: []string{
+			"DRAGON", "PHOENIX", "UNICORN", "GRIFFIN", "PEGASUS", "SPHINX", "KRAKEN", "CYCLOPS",
+			"TITAN", "GIANT", "ELF", "DWARF", "GNOME", "GOBLIN", "TROLL", "OGRE",
+			"WIZARD", "MAGE", "WITCH", "WARLOCK", "SORCERER", "ORACLE", "KNIGHT", "PALADIN",
+			"QUEST", "RELIC", "SWORD", "SHIELD", "ARMOR", "HELMET", "CROWN", "THRONE",
+			"CASTLE", "DUNGEON", "PORTAL", "RUNE", "SPELL", "POTION", "CHARM", "AMULET",
+			"TALISMAN", "SCEPTER", "SCROLL", "PROPHECY", "MYTH", "LEGEND", "FABLE", "HERO",
+			"HYDRA", "CENTAUR", "MINOTAUR", "SIREN", "BANSHEE", "VALKYRIE",
+		},
+	},
+	{
+		Name: "🧪 Science & Lab",
+		Words: []string{
+			"ATOM", "PROTON", "NEUTRON", "PHOTON", "QUARK", "ION", "ISOTOPE", "MOLECULE",
+			"CARBON", "OXYGEN", "NITROGEN", "SODIUM", "HELIUM", "CALCIUM", "IRON", "COPPER",
+			"SILVER", "GOLD", "ZINC", "NEON", "ARGON", "XENON", "RADON", "BORON",
+			"SILICON", "SULFUR", "BEAKER", "FLASK", "PIPETTE", "BURETTE", "FUNNEL", "PRISM",
+			"OPTICS", "LASER", "MAGNET", "VOLTAGE", "AMPERE", "OHM", "WATT", "JOULE",
+			"NEWTON", "KELVIN", "ENZYME", "PROTEIN", "GENOME", "CELL", "TISSUE", "PLASMA",
+			"CATALYST", "SOLVENT", "CRYSTAL", "ACID", "ALKALI", "TITRATE",
+		},
+	},
+	{
+		Name: "🎨 Art & Colors",
+		Words: []string{
+			"RED", "BLUE", "GREEN", "YELLOW", "ORANGE", "PURPLE", "VIOLET", "INDIGO",
+			"PINK", "BROWN", "BLACK", "WHITE", "GRAY", "SILVER", "GOLD", "BRONZE",
+			"CYAN", "MAGENTA", "TEAL", "AQUA", "CORAL", "SALMON", "CRIMSON", "SCARLET",
+			"MAROON", "AMBER", "OCHRE", "BEIGE", "IVORY", "CREAM", "OLIVE", "EMERALD",
+			"JADE", "COBALT", "NAVY", "LAVENDER", "LILAC", "PLUM", "MAUVE", "CANVAS",
+			"BRUSH", "EASEL", "PALETTE", "SKETCH", "PASTEL", "CHARCOAL", "ACRYLIC", "FRESCO",
+			"MOSAIC", "MURAL", "STATUE", "SCULPT", "ETCHING", "STUDIO",
+		},
+	},
+	{
+		Name: "🚗 Vehicles & Speed",
+		Words: []string{
+			"CAR", "TRUCK", "VAN", "JEEP", "TAXI", "BUS", "TRAM", "SUBWAY",
+			"TRAIN", "METRO", "BIKE", "MOPED", "SCOOTER", "BUGGY", "KART", "SEDAN",
+			"COUPE", "WAGON", "ROADSTER", "PICKUP", "TRACTOR", "FORKLIFT", "CRANE", "LOADER",
+			"TANKER", "TRAILER", "COACH", "SHUTTLE", "GLIDER", "CHOPPER", "BIPLANE", "JET",
+			"ROCKET", "BOAT", "YACHT", "FERRY", "BARGE", "TUGBOAT", "KAYAK", "CANOE",
+			"RAFT", "SKIFF", "DINGHY", "CRUISER", "FRIGATE", "TURBO", "NITRO", "PISTON",
+			"CLUTCH", "GEARBOX", "AXLE", "CHASSIS", "SPOILER", "RALLY",
 		},
 	},
 }
 
-// WordCategory groups themed uppercase words for a Word Grid round.
-type WordCategory struct {
-	Name  string
-	Words []string
-}
-
 // WordCategories holds all themed word lists used to generate rounds.
 var WordCategories = curatedWordCategories
+
+func init() {
+	// Normalize and deduplicate category lists against substring/reverse collisions at startup.
+	for i := range WordCategories {
+		clean := make([]string, 0, len(WordCategories[i].Words))
+		seen := make(map[string]*PlacedWord, len(WordCategories[i].Words))
+		for _, w := range WordCategories[i].Words {
+			w = strings.ToUpper(strings.TrimSpace(w))
+			if !IsQuickWordCandidate(w) {
+				continue
+			}
+			if hasSubstringConflict(w, seen) {
+				continue
+			}
+			seen[w] = &PlacedWord{Word: w}
+			clean = append(clean, w)
+		}
+		WordCategories[i].Words = clean
+	}
+}
 
 // IsQuickWordCandidate returns true in O(1) only if s (trimmed) is 3..8 ASCII alphabetic chars.
 func IsQuickWordCandidate(s string) bool {
@@ -251,23 +400,47 @@ func IsQuickWordCandidate(s string) bool {
 }
 
 // NewWordGridGame generates a fresh 8x8 Word Grid round from a random category
-// with 10 target words and 3..5 bonus words.
+// with 10 target words and 3..5 optional bonus words.
 func NewWordGridGame(chatID int64, rng *rand.Rand) (*WordGridGame, error) {
+	return NewWordGridGameWithHistory(chatID, rng, nil, nil)
+}
+
+// NewWordGridGameWithHistory generates a round avoiding recentCategories and recentWords when possible.
+func NewWordGridGameWithHistory(
+	chatID int64,
+	rng *rand.Rand,
+	recentCategories []string,
+	recentWords map[string]struct{},
+) (*WordGridGame, error) {
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(chatID)))
 	}
 
-	cat := WordCategories[rng.IntN(len(WordCategories))]
-	words := make([]string, 0, len(cat.Words))
-	seen := make(map[string]struct{}, len(cat.Words))
+	recentCatSet := make(map[string]struct{}, len(recentCategories))
+	for _, c := range recentCategories {
+		recentCatSet[c] = struct{}{}
+	}
+	catPool := make([]WordCategory, 0, len(WordCategories))
+	for _, cat := range WordCategories {
+		if _, skip := recentCatSet[cat.Name]; !skip {
+			catPool = append(catPool, cat)
+		}
+	}
+	if len(catPool) == 0 {
+		catPool = WordCategories
+	}
+	cat := catPool[rng.IntN(len(catPool))]
+
+	freshWords := make([]string, 0, len(cat.Words))
+	fallbackWords := make([]string, 0, len(cat.Words))
 	for _, w := range cat.Words {
-		w = strings.ToUpper(strings.TrimSpace(w))
-		if len(w) >= 3 && len(w) <= GridSize {
-			if _, ok := seen[w]; !ok {
-				seen[w] = struct{}{}
-				words = append(words, w)
+		if len(recentWords) > 0 {
+			if _, used := recentWords[w]; used {
+				fallbackWords = append(fallbackWords, w)
+				continue
 			}
 		}
+		freshWords = append(freshWords, w)
 	}
 
 	bonusGoal := MinBonusWordCount + rng.IntN(MaxBonusWordCount-MinBonusWordCount+1)
@@ -279,13 +452,19 @@ func NewWordGridGame(chatID int64, rng *rand.Rand) (*WordGridGame, error) {
 		bonuses := make(map[string]*PlacedWord, bonusGoal)
 		bonusOrder := make([]string, 0, bonusGoal)
 
-		shuffled := make([]string, len(words))
-		copy(shuffled, words)
-		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		shuffledFresh := make([]string, len(freshWords))
+		copy(shuffledFresh, freshWords)
+		rng.Shuffle(len(shuffledFresh), func(i, j int) { shuffledFresh[i], shuffledFresh[j] = shuffledFresh[j], shuffledFresh[i] })
+
+		shuffledFallback := make([]string, len(fallbackWords))
+		copy(shuffledFallback, fallbackWords)
+		rng.Shuffle(len(shuffledFallback), func(i, j int) { shuffledFallback[i], shuffledFallback[j] = shuffledFallback[j], shuffledFallback[i] })
+
+		ordered := append(shuffledFresh, shuffledFallback...)
 
 		idx := 0
-		for idx < len(shuffled) && len(targets) < TargetWordCount {
-			cand := shuffled[idx]
+		for idx < len(ordered) && len(targets) < TargetWordCount {
+			cand := ordered[idx]
 			idx++
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
@@ -299,8 +478,8 @@ func NewWordGridGame(chatID int64, rng *rand.Rand) (*WordGridGame, error) {
 			continue
 		}
 
-		for idx < len(shuffled) && len(bonuses) < bonusGoal {
-			cand := shuffled[idx]
+		for idx < len(ordered) && len(bonuses) < bonusGoal {
+			cand := ordered[idx]
 			idx++
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
@@ -325,6 +504,7 @@ func NewWordGridGame(chatID int64, rng *rand.Rand) (*WordGridGame, error) {
 		return &WordGridGame{
 			ChatID:      chatID,
 			Category:    cat.Name,
+			StartedAt:   time.Now(),
 			Grid:        grid,
 			TargetWords: targets,
 			TargetOrder: targetOrder,
@@ -432,31 +612,47 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		if pw.Found {
 			return GuessOutcome{Result: GuessAlreadyFound, Word: norm, FoundBy: pw.FoundBy}
 		}
+		isFirstBlood := game.TargetsFoundCount == 0 && game.BonusFoundCount == 0
 		pw.Found = true
 		pw.FoundBy = playerName
 		pw.FoundByID = playerID
 		game.TargetsFoundCount++
 		pw.FoundOrder = game.TargetsFoundCount + game.BonusFoundCount
 
-		pts := 2
+		basePts := 2
 		switch game.TargetsFoundCount {
 		case 1:
-			pts = 3
+			basePts = 3
 		case len(game.TargetWords):
-			pts = 5
+			basePts = 5
 		}
-		pw.Points = pts
-		recordPlayerScore(game, playerID, playerName, pts)
+
+		fbBonus := 0
+		if isFirstBlood {
+			fbBonus = FirstBloodBonus
+		}
+		streakCount, streakBonus := advanceStreakLocked(game, playerID)
+		totalPts := basePts + fbBonus + streakBonus
+		pw.Points = totalPts
+		recordPlayerScore(game, playerID, playerName, totalPts, false)
+		playerPts, playerRank := playerStatsLocked(game, playerID)
 
 		return GuessOutcome{
-			Result:       GuessTargetHit,
-			Word:         norm,
-			Points:       pts,
-			TargetsFound: game.TargetsFoundCount,
-			TotalTargets: len(game.TargetWords),
-			BonusFound:   game.BonusFoundCount,
-			TotalBonus:   len(game.BonusWords),
-			Completed:    game.TargetsFoundCount >= len(game.TargetWords),
+			Result:            GuessTargetHit,
+			Word:              norm,
+			BasePoints:        basePts,
+			FirstBlood:        isFirstBlood,
+			FirstBloodBonus:   fbBonus,
+			StreakCount:       streakCount,
+			StreakBonus:       streakBonus,
+			Points:            totalPts,
+			PlayerTotalPoints: playerPts,
+			PlayerRank:        playerRank,
+			TargetsFound:      game.TargetsFoundCount,
+			TotalTargets:      len(game.TargetWords),
+			BonusFound:        game.BonusFoundCount,
+			TotalBonus:        len(game.BonusWords),
+			Completed:         game.TargetsFoundCount >= len(game.TargetWords),
 		}
 	}
 
@@ -464,30 +660,65 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		if pw.Found {
 			return GuessOutcome{Result: GuessAlreadyFound, Word: norm, FoundBy: pw.FoundBy}
 		}
+		isFirstBlood := game.TargetsFoundCount == 0 && game.BonusFoundCount == 0
 		pw.Found = true
 		pw.FoundBy = playerName
 		pw.FoundByID = playerID
-		pw.Points = 2
 		game.BonusFoundCount++
 		pw.FoundOrder = game.TargetsFoundCount + game.BonusFoundCount
-		recordPlayerScore(game, playerID, playerName, 2)
+
+		basePts := BonusWordPoints
+		fbBonus := 0
+		if isFirstBlood {
+			fbBonus = FirstBloodBonus
+		}
+		streakCount, streakBonus := advanceStreakLocked(game, playerID)
+		totalPts := basePts + fbBonus + streakBonus
+		pw.Points = totalPts
+		recordPlayerScore(game, playerID, playerName, totalPts, true)
+		playerPts, playerRank := playerStatsLocked(game, playerID)
 
 		return GuessOutcome{
-			Result:       GuessBonusHit,
-			Word:         norm,
-			Points:       2,
-			TargetsFound: game.TargetsFoundCount,
-			TotalTargets: len(game.TargetWords),
-			BonusFound:   game.BonusFoundCount,
-			TotalBonus:   len(game.BonusWords),
-			Completed:    false,
+			Result:            GuessBonusHit,
+			Word:              norm,
+			BasePoints:        basePts,
+			FirstBlood:        isFirstBlood,
+			FirstBloodBonus:   fbBonus,
+			StreakCount:       streakCount,
+			StreakBonus:       streakBonus,
+			Points:            totalPts,
+			PlayerTotalPoints: playerPts,
+			PlayerRank:        playerRank,
+			TargetsFound:      game.TargetsFoundCount,
+			TotalTargets:      len(game.TargetWords),
+			BonusFound:        game.BonusFoundCount,
+			TotalBonus:        len(game.BonusWords),
+			Completed:         false,
 		}
 	}
 
 	return GuessOutcome{Result: GuessInvalid}
 }
 
-func recordPlayerScore(game *WordGridGame, userID int64, name string, points int) {
+func advanceStreakLocked(game *WordGridGame, playerID int64) (streakCount, bonus int) {
+	if playerID <= 0 {
+		game.LastScorerID = 0
+		game.CurrentStreak = 0
+		return 0, 0
+	}
+	if game.LastScorerID == playerID {
+		game.CurrentStreak++
+	} else {
+		game.LastScorerID = playerID
+		game.CurrentStreak = 1
+	}
+	if game.CurrentStreak >= 2 {
+		return game.CurrentStreak, StreakBonus
+	}
+	return game.CurrentStreak, 0
+}
+
+func recordPlayerScore(game *WordGridGame, userID int64, name string, points int, isBonus bool) {
 	if userID <= 0 {
 		return
 	}
@@ -502,7 +733,42 @@ func recordPlayerScore(game *WordGridGame, userID int64, name string, points int
 		entry.Name = name
 	}
 	entry.Points += points
-	entry.WordsFound++
+	if isBonus {
+		entry.BonusWordsFound++
+	} else {
+		entry.WordsFound++
+	}
+}
+
+func sortedLeaderboardLocked(scores map[int64]*PlayerScore) []PlayerScore {
+	board := make([]PlayerScore, 0, len(scores))
+	for _, ps := range scores {
+		if ps != nil {
+			board = append(board, *ps)
+		}
+	}
+	sort.Slice(board, func(i, j int) bool {
+		if board[i].Points != board[j].Points {
+			return board[i].Points > board[j].Points
+		}
+		ti := board[i].WordsFound + board[i].BonusWordsFound
+		tj := board[j].WordsFound + board[j].BonusWordsFound
+		if ti != tj {
+			return ti > tj
+		}
+		return board[i].UserID < board[j].UserID
+	})
+	return board
+}
+
+func playerStatsLocked(game *WordGridGame, userID int64) (points, rank int) {
+	board := sortedLeaderboardLocked(game.Scores)
+	for i, ps := range board {
+		if ps.UserID == userID {
+			return ps.Points, i + 1
+		}
+	}
+	return 0, 0
 }
 
 // FormatGrid returns a clean monospace 8x8 representation of the board.
@@ -579,21 +845,10 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		}
 	}
 
-	board := make([]PlayerScore, 0, len(g.Scores))
-	for _, ps := range g.Scores {
-		if ps != nil {
-			board = append(board, *ps)
-		}
+	var dur time.Duration
+	if !g.StartedAt.IsZero() {
+		dur = time.Since(g.StartedAt)
 	}
-	sort.Slice(board, func(i, j int) bool {
-		if board[i].Points != board[j].Points {
-			return board[i].Points > board[j].Points
-		}
-		if board[i].WordsFound != board[j].WordsFound {
-			return board[i].WordsFound > board[j].WordsFound
-		}
-		return board[i].UserID < board[j].UserID
-	})
 
 	return &RoundSummary{
 		ChatID:            g.ChatID,
@@ -604,23 +859,26 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		LastFeedbackMsgID: g.LastFeedbackMsgID,
 		Grid:              g.Grid,
 		GridText:          g.formatGridLocked(),
-		TargetsFound:   g.TargetsFoundCount,
-		TotalTargets:   len(g.TargetWords),
-		BonusFound:     g.BonusFoundCount,
-		TotalBonus:     len(g.BonusWords),
-		TargetWords:    targetWords,
-		FoundTargets:   foundTargets,
-		UnfoundTargets: unfoundTargets,
-		FoundBonus:     foundBonus,
-		UnfoundBonus:   unfoundBonus,
-		Leaderboard:    board,
-		TimedOut:       timedOut,
+		TargetsFound:      g.TargetsFoundCount,
+		TotalTargets:      len(g.TargetWords),
+		BonusFound:        g.BonusFoundCount,
+		TotalBonus:        len(g.BonusWords),
+		FinalMinuteClue:   g.FinalMinuteClue,
+		RoundDuration:     dur,
+		TargetWords:       targetWords,
+		FoundTargets:      foundTargets,
+		UnfoundTargets:    unfoundTargets,
+		FoundBonus:        foundBonus,
+		UnfoundBonus:      unfoundBonus,
+		Leaderboard:       sortedLeaderboardLocked(g.Scores),
+		TimedOut:          timedOut,
 	}
 }
 
 // FormatMaskedHints formats target words sorted by length ascending:
-// unfound words appear as `<FirstLetter><hyphens> (<len>)` (e.g. `K-- (3)`),
-// and found words appear as `✅ WORD`. Bonus words stay hidden during the round.
+// unfound words appear as `<FirstLetter><hyphens> (<len>)` (or `<FirstLetter><hyphens><LastLetter> (<len>)`
+// when FinalMinuteClue is active and len >= 4), and found words appear as `✅ WORD`.
+// Bonus words stay hidden during the round.
 func (s *RoundSummary) FormatMaskedHints() string {
 	if s == nil || len(s.TargetWords) == 0 {
 		return ""
@@ -644,6 +902,11 @@ func (s *RoundSummary) FormatMaskedHints() string {
 			continue
 		}
 		runes := []rune(pw.Word)
+		if s.FinalMinuteClue && len(runes) >= 4 {
+			hyphens := strings.Repeat("-", len(runes)-2)
+			lines = append(lines, fmt.Sprintf("%c%s%c (%d)", runes[0], hyphens, runes[len(runes)-1], len(runes)))
+			continue
+		}
 		hyphens := ""
 		if len(runes) > 1 {
 			hyphens = strings.Repeat("-", len(runes)-1)

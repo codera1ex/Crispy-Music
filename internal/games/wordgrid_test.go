@@ -9,6 +9,7 @@ package games
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image/png"
 	"math/rand/v2"
 	"strings"
@@ -82,10 +83,11 @@ func TestValidatePlacedWordScoringDuplicatesAndFiller(t *testing.T) {
 		t.Fatalf("expected GuessInvalid for 2-letter word, got %+v", out)
 	}
 
-	// Bonus word awards +2 without advancing target counter.
+	// First unlocked word (bonus) awards +15 base + 5 First Blood = +20 pts without advancing target counter.
 	bonusWord := game.BonusOrder[0]
 	bOut := ValidatePlacedWord(game, "  "+bonusWord+" ", "Bob", 2)
-	if bOut.Result != GuessBonusHit || bOut.Points != 2 || bOut.TargetsFound != 0 || bOut.Completed {
+	wantBonusTotal := BonusWordPoints + FirstBloodBonus
+	if bOut.Result != GuessBonusHit || !bOut.FirstBlood || bOut.FirstBloodBonus != FirstBloodBonus || bOut.Points != wantBonusTotal || bOut.TargetsFound != 0 || bOut.Completed {
 		t.Fatalf("unexpected bonus hit outcome: %+v", bOut)
 	}
 	// Duplicate bonus word -> GuessAlreadyFound with FoundBy populated.
@@ -93,17 +95,22 @@ func TestValidatePlacedWordScoringDuplicatesAndFiller(t *testing.T) {
 		t.Fatalf("expected GuessAlreadyFound by Bob for duplicate bonus word, got %+v", dup)
 	}
 
-	// Target words: 1st = +3, 2nd..9th = +2, 10th = +5 + Completed.
+	// Target words: 1st = +3 (streak=1), 2nd..9th = +2 + 5 streak = +7, 10th = +5 + 5 streak = +10 + Completed.
 	for i, w := range game.TargetOrder {
 		out := ValidatePlacedWord(game, w, "Alice", 1)
-		wantPts := 2
+		wantBase := 2
 		if i == 0 {
-			wantPts = 3
+			wantBase = 3
 		} else if i == len(game.TargetOrder)-1 {
-			wantPts = 5
+			wantBase = 5
 		}
-		if out.Result != GuessTargetHit || out.Points != wantPts || out.TargetsFound != i+1 {
-			t.Fatalf("target #%d (%s) got %+v, want pts=%d", i+1, w, out, wantPts)
+		wantStreak := 0
+		if i >= 1 {
+			wantStreak = StreakBonus
+		}
+		wantPts := wantBase + wantStreak
+		if out.Result != GuessTargetHit || out.Points != wantPts || out.TargetsFound != i+1 || out.StreakCount != i+1 {
+			t.Fatalf("target #%d (%s) got %+v, want pts=%d streak=%d", i+1, w, out, wantPts, i+1)
 		}
 		if i == len(game.TargetOrder)-1 && !out.Completed {
 			t.Fatalf("expected Completed=true on 10th word")
@@ -113,11 +120,14 @@ func TestValidatePlacedWordScoringDuplicatesAndFiller(t *testing.T) {
 		}
 	}
 
-	// Alice scored 3 + 8*2 + 5 = 24 pts across 10 words.
-	if game.Scores[1] == nil || game.Scores[1].Points != 24 || game.Scores[1].WordsFound != 10 {
+	// Alice scored 3 + 8*7 + 10 = 69 pts across 10 target words.
+	if game.Scores[1] == nil || game.Scores[1].Points != 69 || game.Scores[1].WordsFound != 10 {
 		t.Fatalf("unexpected Alice score: %+v", game.Scores[1])
 	}
-	// Bob scored 2 pts from 1 bonus word.
+	// Bob scored 20 pts from 1 bonus word.
+	if game.Scores[2] == nil || game.Scores[2].Points != wantBonusTotal || game.Scores[2].BonusWordsFound != 1 {
+		t.Fatalf("unexpected Bob score: %+v", game.Scores[2])
+	}
 	if game.Scores[2] == nil || game.Scores[2].Points != 2 || game.Scores[2].WordsFound != 1 {
 		t.Fatalf("unexpected Bob score: %+v", game.Scores[2])
 	}
@@ -239,12 +249,12 @@ func TestFormatMaskedHintsAndRenderWordGridPNG(t *testing.T) {
 }
 
 func TestCategoriesStarterFeedbackTrackingAndCooldown(t *testing.T) {
-	if len(WordCategories) < 8 {
-		t.Fatalf("expected at least 8 word categories, got %d", len(WordCategories))
+	if len(WordCategories) < 15 {
+		t.Fatalf("expected at least 15 word categories, got %d", len(WordCategories))
 	}
 	for _, cat := range WordCategories {
-		if cat.Name == "" || len(cat.Words) < 20 {
-			t.Fatalf("category %q invalid (words=%d)", cat.Name, len(cat.Words))
+		if cat.Name == "" || len(cat.Words) < 50 {
+			t.Fatalf("category %q invalid (words=%d, want >=50)", cat.Name, len(cat.Words))
 		}
 		seen := make(map[string]*PlacedWord, len(cat.Words))
 		for _, w := range cat.Words {
@@ -336,4 +346,66 @@ func TestWordGridNilGuardsAndPNGError(t *testing.T) {
 	if _, err := RenderWordGridPNG(nil); err == nil {
 		t.Fatal("expected RenderWordGridPNG(nil) to return an error")
 	}
+}
+
+func TestHistoryNonRepeatingOptionalBonusAndFinalMinuteClue(t *testing.T) {
+	mgr := NewGameManager(120*time.Millisecond, 10*time.Millisecond)
+	mgr.SetFinalClueWindowForTest(50 * time.Millisecond)
+
+	var clueFired atomic.Int32
+	g1, err := mgr.StartGame(-100888, nil)
+	if err != nil {
+		t.Fatalf("StartGame #1 failed: %v", err)
+	}
+	mgr.SetFinalClueHandler(-100888, func(summary *RoundSummary) {
+		if summary != nil && summary.FinalMinuteClue {
+			clueFired.Add(1)
+		}
+	})
+	mgr.SetBoardMessageID(-100888, 9001)
+
+	// Wait for final-minute clue timer (~70ms).
+	time.Sleep(90 * time.Millisecond)
+	if clueFired.Load() != 1 {
+		t.Fatalf("expected final-minute clue callback to fire once, got %d", clueFired.Load())
+	}
+	clueHints := g1.FormatMaskedHints()
+	foundLastLetterClue := false
+	for _, pw := range g1.Summary().TargetWords {
+		if len(pw.Word) >= 4 {
+			expectedLast := fmt.Sprintf("%c%s%c (%d)", pw.Word[0], strings.Repeat("-", len(pw.Word)-2), pw.Word[len(pw.Word)-1], len(pw.Word))
+			if strings.Contains(clueHints, expectedLast) {
+				foundLastLetterClue = true
+				break
+			}
+		}
+	}
+	if !foundLastLetterClue {
+		t.Fatalf("expected final-minute last-letter hint in:\n%s", clueHints)
+	}
+
+	// Complete all 10 target words with 0 bonus words found -> round completes cleanly.
+	var completed *RoundSummary
+	for i, w := range g1.TargetOrder {
+		out, sum := mgr.ProcessGuess(-100888, w, "Alice", 1, nil)
+		if i == 0 && (!out.FirstBlood || out.FirstBloodBonus != FirstBloodBonus) {
+			t.Fatalf("expected FirstBlood on 1st word, got %+v", out)
+		}
+		if i == len(g1.TargetOrder)-1 {
+			completed = sum
+		}
+	}
+	if completed == nil || completed.TargetsFound != TargetWordCount || completed.BonusFound != 0 {
+		t.Fatalf("expected 10/10 completion with 0 bonus words, got %+v", completed)
+	}
+
+	// Next round in the same chat must avoid repeating g1.Category.
+	g2, err := mgr.StartGame(-100888, nil)
+	if err != nil {
+		t.Fatalf("StartGame #2 failed: %v", err)
+	}
+	if g2.Category == g1.Category {
+		t.Fatalf("expected fresh category on consecutive round, both got %q", g2.Category)
+	}
+	_, _ = mgr.EndGame(-100888)
 }
