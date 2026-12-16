@@ -1,0 +1,519 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package games
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DuelChallengeTTL  = 60 * time.Second
+	DuelRoundDuration = 60 * time.Second
+	DuelMinWager      = int64(0)
+	DuelMaxWager      = int64(100)
+
+	DuelStatusPending  = "pending"
+	DuelStatusActive   = "active"
+	DuelStatusFinished = "finished"
+)
+
+var (
+	ErrDuelAlreadyActive = errors.New("a duel is already pending or active in this group")
+	ErrDuelNotFound      = errors.New("no pending duel challenge found")
+	ErrDuelExpired       = errors.New("duel challenge has expired")
+	ErrDuelNotOpponent   = errors.New("only the challenged player can accept this duel")
+	ErrDuelInvalidWager  = errors.New("wager must be between 0 and 100 coins")
+	ErrDuelSelfChallenge = errors.New("you cannot duel yourself")
+)
+
+// DuelSession represents a pending or active 1v1 60-second Blitz Duel in a group chat.
+type DuelSession struct {
+	ID               string
+	ChatID           int64
+	ChallengerID     int64
+	ChallengerName   string
+	OpponentID       int64
+	OpponentName     string
+	OpponentUsername string
+	Wager            int64
+	Status           string
+	Game             *WordGridGame
+	FoundByUser      map[int64]map[string]bool
+	ScoreByUser      map[int64]int
+	TargetsByUser    map[int64]int
+	LastWordAt       map[int64]time.Time
+	BoardMsgID       int64
+	CreatedAt        time.Time
+	StartedAt        time.Time
+	ExpiresAt        time.Time
+	timer            *time.Timer
+}
+
+// DuelSummary holds the final outcome of a completed 1v1 Blitz Duel.
+type DuelSummary struct {
+	DuelID            string
+	ChatID            int64
+	ChallengerID      int64
+	ChallengerName    string
+	OpponentID        int64
+	OpponentName      string
+	Wager             int64
+	WinnerID          int64
+	WinnerName        string
+	IsDraw            bool
+	ScoreChallenger   int
+	ScoreOpponent     int
+	TargetsChallenger int
+	TargetsOpponent   int
+	TimedOut          bool
+	NewBadges         map[int64][]BadgeDefinition
+}
+
+// DuelGuessResult is returned by ProcessDuelGuess.
+type DuelGuessResult struct {
+	Matched      bool
+	AlreadyFound bool
+	IsBonus      bool
+	Word         string
+	Points       int
+	PlayerScore  int
+	TargetsFound int
+	TotalTargets int
+	Finished     bool
+	Summary      *DuelSummary
+}
+
+// DuelManager coordinates 1v1 Blitz Duels (max 1 per group chat) safely across concurrent goroutines.
+type DuelManager struct {
+	mu           sync.Mutex
+	duels        map[int64]*DuelSession
+	challengeTTL time.Duration
+	roundDur     time.Duration
+	stats        *StatsStore
+	tel          *TelemetryTracker
+}
+
+// NewDuelManager creates a DuelManager with default 60s challenge TTL and 60s blitz duration.
+func NewDuelManager(stats *StatsStore, tel *TelemetryTracker) *DuelManager {
+	return &DuelManager{
+		duels:        make(map[int64]*DuelSession),
+		challengeTTL: DuelChallengeTTL,
+		roundDur:     DuelRoundDuration,
+		stats:        stats,
+		tel:          tel,
+	}
+}
+
+// SetDurationsForTest overrides challengeTTL and roundDur for fast deterministic tests.
+func (m *DuelManager) SetDurationsForTest(challengeTTL, roundDur time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if challengeTTL > 0 {
+		m.challengeTTL = challengeTTL
+	}
+	if roundDur > 0 {
+		m.roundDur = roundDur
+	}
+	m.mu.Unlock()
+}
+
+func newDuelID() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return hex.EncodeToString([]byte(time.Now().Format("150405")))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// CreateChallenge starts a pending 1v1 duel challenge in chatID.
+func (m *DuelManager) CreateChallenge(
+	chatID, challengerID int64,
+	challengerName string,
+	opponentID int64,
+	opponentName, opponentUsername string,
+	wager int64,
+	onExpire func(d *DuelSession),
+) (*DuelSession, error) {
+	if m == nil || chatID == 0 || challengerID <= 0 {
+		return nil, errors.New("invalid duel parameters")
+	}
+	if opponentID == challengerID && challengerID != 0 {
+		return nil, ErrDuelSelfChallenge
+	}
+	if wager < DuelMinWager || wager > DuelMaxWager {
+		return nil, ErrDuelInvalidWager
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if existing := m.duels[chatID]; existing != nil {
+		if existing.Status == DuelStatusPending && time.Now().After(existing.ExpiresAt) {
+			if existing.timer != nil {
+				existing.timer.Stop()
+			}
+			delete(m.duels, chatID)
+		} else if existing.Status != DuelStatusFinished {
+			return nil, ErrDuelAlreadyActive
+		}
+	}
+
+	now := time.Now()
+	duelID := newDuelID()
+	sess := &DuelSession{
+		ID:               duelID,
+		ChatID:           chatID,
+		ChallengerID:     challengerID,
+		ChallengerName:   challengerName,
+		OpponentID:       opponentID,
+		OpponentName:     opponentName,
+		OpponentUsername: strings.TrimPrefix(strings.ToLower(strings.TrimSpace(opponentUsername)), "@"),
+		Wager:            wager,
+		Status:           DuelStatusPending,
+		FoundByUser:      make(map[int64]map[string]bool),
+		ScoreByUser:      make(map[int64]int),
+		TargetsByUser:    make(map[int64]int),
+		LastWordAt:       make(map[int64]time.Time),
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(m.challengeTTL),
+	}
+	ttl := m.challengeTTL
+	sess.timer = time.AfterFunc(ttl, func() {
+		m.mu.Lock()
+		cur := m.duels[chatID]
+		if cur != sess || cur.Status != DuelStatusPending {
+			m.mu.Unlock()
+			return
+		}
+		cur.Status = DuelStatusFinished
+		delete(m.duels, chatID)
+		m.mu.Unlock()
+		if onExpire != nil {
+			onExpire(sess)
+		}
+	})
+
+	m.duels[chatID] = sess
+	return sess, nil
+}
+
+// AcceptChallenge transitions a pending duel into an active 60s Blitz round after running escrowFn.
+func (m *DuelManager) AcceptChallenge(
+	chatID int64,
+	duelID string,
+	accepterID int64,
+	accepterName, accepterUsername string,
+	escrowFn func(d *DuelSession) error,
+	onTimeout func(summary *DuelSummary),
+) (*DuelSession, error) {
+	if m == nil || chatID == 0 || accepterID <= 0 {
+		return nil, ErrDuelNotFound
+	}
+
+	m.mu.Lock()
+	sess := m.duels[chatID]
+	if sess == nil || sess.Status != DuelStatusPending {
+		m.mu.Unlock()
+		return nil, ErrDuelNotFound
+	}
+	if time.Now().After(sess.ExpiresAt) {
+		if sess.timer != nil {
+			sess.timer.Stop()
+		}
+		sess.Status = DuelStatusFinished
+		delete(m.duels, chatID)
+		m.mu.Unlock()
+		return nil, ErrDuelExpired
+	}
+	if duelID != "" && sess.ID != duelID {
+		m.mu.Unlock()
+		return nil, ErrDuelNotFound
+	}
+
+	normAccepterUser := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(accepterUsername)), "@")
+	isTarget := (sess.OpponentID > 0 && sess.OpponentID == accepterID) ||
+		(sess.OpponentID == 0 && sess.OpponentUsername != "" && normAccepterUser == sess.OpponentUsername && accepterID != sess.ChallengerID)
+	if !isTarget {
+		m.mu.Unlock()
+		return nil, ErrDuelNotOpponent
+	}
+
+	sessCopy := *sess
+	sessCopy.OpponentID = accepterID
+	if accepterName != "" {
+		sessCopy.OpponentName = accepterName
+	}
+	m.mu.Unlock()
+
+	if escrowFn != nil {
+		if err := escrowFn(&sessCopy); err != nil {
+			return nil, err
+		}
+	}
+
+	game, err := NewWordGridGame(chatID, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	cur := m.duels[chatID]
+	if cur != sess || cur.Status != DuelStatusPending {
+		m.mu.Unlock()
+		return nil, ErrDuelExpired
+	}
+	if cur.timer != nil {
+		cur.timer.Stop()
+	}
+	cur.OpponentID = accepterID
+	if accepterName != "" {
+		cur.OpponentName = accepterName
+	}
+	cur.Status = DuelStatusActive
+	cur.Game = game
+	cur.FoundByUser[cur.ChallengerID] = make(map[string]bool)
+	cur.FoundByUser[cur.OpponentID] = make(map[string]bool)
+	cur.StartedAt = time.Now()
+	cur.ExpiresAt = cur.StartedAt.Add(m.roundDur)
+
+	dur := m.roundDur
+	curID := cur.ID
+	cur.timer = time.AfterFunc(dur, func() {
+		summary, ok := m.FinishDuel(chatID, curID, true)
+		if ok && onTimeout != nil {
+			onTimeout(summary)
+		}
+	})
+	m.mu.Unlock()
+
+	return cur, nil
+}
+
+// HasActiveParticipant returns true if userID is currently playing in an active duel in chatID.
+func (m *DuelManager) HasActiveParticipant(chatID, userID int64) bool {
+	if m == nil || chatID == 0 || userID <= 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.duels[chatID]
+	if d == nil || d.Status != DuelStatusActive {
+		return false
+	}
+	return d.ChallengerID == userID || d.OpponentID == userID
+}
+
+// SetDuelBoardMessageID records the Telegram board message ID for an active duel.
+func (m *DuelManager) SetDuelBoardMessageID(chatID int64, msgID int64) {
+	if m == nil || chatID == 0 || msgID == 0 {
+		return
+	}
+	m.mu.Lock()
+	if d := m.duels[chatID]; d != nil {
+		d.BoardMsgID = msgID
+	}
+	m.mu.Unlock()
+}
+
+// ProcessDuelGuess validates a guess for a participant in an active duel in chatID.
+// Returns (_, false) if userID is not in an active duel in chatID.
+func (m *DuelManager) ProcessDuelGuess(chatID, userID int64, userName, word string) (DuelGuessResult, bool) {
+	if m == nil || chatID == 0 || userID <= 0 {
+		return DuelGuessResult{}, false
+	}
+	norm := strings.ToUpper(strings.TrimSpace(word))
+	if norm == "" {
+		return DuelGuessResult{}, false
+	}
+
+	m.mu.Lock()
+	d := m.duels[chatID]
+	if d == nil || d.Status != DuelStatusActive || d.Game == nil {
+		m.mu.Unlock()
+		return DuelGuessResult{}, false
+	}
+	if d.ChallengerID != userID && d.OpponentID != userID {
+		m.mu.Unlock()
+		return DuelGuessResult{}, false
+	}
+	if userName != "" {
+		if userID == d.ChallengerID {
+			d.ChallengerName = userName
+		} else {
+			d.OpponentName = userName
+		}
+	}
+
+	foundSet := d.FoundByUser[userID]
+	if foundSet == nil {
+		foundSet = make(map[string]bool)
+		d.FoundByUser[userID] = foundSet
+	}
+	if foundSet[norm] {
+		res := DuelGuessResult{
+			AlreadyFound: true,
+			Word:         norm,
+			PlayerScore:  d.ScoreByUser[userID],
+			TargetsFound: d.TargetsByUser[userID],
+			TotalTargets: len(d.Game.TargetWords),
+		}
+		m.mu.Unlock()
+		return res, true
+	}
+
+	pwTarget := d.Game.TargetWords[norm]
+	pwBonus := d.Game.BonusWords[norm]
+	if pwTarget == nil && pwBonus == nil {
+		res := DuelGuessResult{
+			Matched:      false,
+			Word:         norm,
+			PlayerScore:  d.ScoreByUser[userID],
+			TargetsFound: d.TargetsByUser[userID],
+			TotalTargets: len(d.Game.TargetWords),
+		}
+		m.mu.Unlock()
+		return res, true
+	}
+
+	foundSet[norm] = true
+	isBonus := pwBonus != nil
+	pts := len(norm)
+	if isBonus {
+		pts += 2
+	} else {
+		d.TargetsByUser[userID]++
+	}
+	d.ScoreByUser[userID] += pts
+	d.LastWordAt[userID] = time.Now()
+
+	playerScore := d.ScoreByUser[userID]
+	targetsFound := d.TargetsByUser[userID]
+	totalTargets := len(d.Game.TargetWords)
+	earlyFinish := targetsFound >= totalTargets
+	duelID := d.ID
+	m.mu.Unlock()
+
+	res := DuelGuessResult{
+		Matched:      true,
+		IsBonus:      isBonus,
+		Word:         norm,
+		Points:       pts,
+		PlayerScore:  playerScore,
+		TargetsFound: targetsFound,
+		TotalTargets: totalTargets,
+	}
+	if earlyFinish {
+		if summary, ok := m.FinishDuel(chatID, duelID, false); ok {
+			res.Finished = true
+			res.Summary = summary
+		}
+	}
+	return res, true
+}
+
+// FinishDuel completes the active duel in chatID idempotently and returns its DuelSummary.
+func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*DuelSummary, bool) {
+	if m == nil || chatID == 0 {
+		return nil, false
+	}
+
+	m.mu.Lock()
+	d := m.duels[chatID]
+	if d == nil || d.Status == DuelStatusFinished {
+		m.mu.Unlock()
+		return nil, false
+	}
+	if duelID != "" && d.ID != duelID {
+		m.mu.Unlock()
+		return nil, false
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	d.Status = DuelStatusFinished
+	delete(m.duels, chatID)
+
+	sc := d.ScoreByUser[d.ChallengerID]
+	so := d.ScoreByUser[d.OpponentID]
+	tc := d.TargetsByUser[d.ChallengerID]
+	to := d.TargetsByUser[d.OpponentID]
+	lc := d.LastWordAt[d.ChallengerID]
+	lo := d.LastWordAt[d.OpponentID]
+
+	var winnerID int64
+	var winnerName string
+	isDraw := false
+	if sc > so {
+		winnerID = d.ChallengerID
+		winnerName = d.ChallengerName
+	} else if so > sc {
+		winnerID = d.OpponentID
+		winnerName = d.OpponentName
+	} else {
+		// Tie-breaker: earlier last-word timestamp if both scored > 0.
+		if sc > 0 && !lc.IsZero() && !lo.IsZero() && !lc.Equal(lo) {
+			if lc.Before(lo) {
+				winnerID = d.ChallengerID
+				winnerName = d.ChallengerName
+			} else {
+				winnerID = d.OpponentID
+				winnerName = d.OpponentName
+			}
+		} else {
+			isDraw = true
+		}
+	}
+
+	summary := &DuelSummary{
+		DuelID:            d.ID,
+		ChatID:            chatID,
+		ChallengerID:      d.ChallengerID,
+		ChallengerName:    d.ChallengerName,
+		OpponentID:        d.OpponentID,
+		OpponentName:      d.OpponentName,
+		Wager:             d.Wager,
+		WinnerID:          winnerID,
+		WinnerName:        winnerName,
+		IsDraw:            isDraw,
+		ScoreChallenger:   sc,
+		ScoreOpponent:     so,
+		TargetsChallenger: tc,
+		TargetsOpponent:   to,
+		TimedOut:          timedOut,
+	}
+	stats := m.stats
+	tel := m.tel
+	m.mu.Unlock()
+
+	if stats != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		summary.NewBadges = stats.RecordDuelResult(ctx, summary)
+		cancel()
+	}
+	if tel != nil {
+		tel.Emit(EventDuelFinished, chatID, winnerID, d.Wager)
+	}
+	slog.Info("[WGEvent]",
+		"event", EventDuelFinished,
+		"duel_id", summary.DuelID,
+		"chat_id", chatID,
+		"winner_id", winnerID,
+		"is_draw", isDraw,
+		"wager", summary.Wager,
+	)
+	return summary, true
+}

@@ -178,6 +178,7 @@ type RoundSummary struct {
 	UnfoundBonus      []string
 	Leaderboard       []PlayerScore
 	TimedOut          bool
+	NewBadges         map[int64][]BadgeDefinition
 }
 
 var directions8 = [8][2]int{

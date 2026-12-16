@@ -567,3 +567,138 @@ func ecoAdjustHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ Adjusted <code>%d</code> by <code>%+d</code> 🪙 (%s). New balance: <code>%d</code> 🪙.", uid, delta, html.EscapeString(reason), newBal), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	return err
 }
+
+func mintWordGridDailyReward(chatID, userID int64, dateIST string, coins int64) int64 {
+	if userID <= 0 || coins <= 0 || dateIST == "" {
+		return 0
+	}
+	s, cfg := getEconomyStoreAndCfg()
+	if s == nil || !cfg.CoinsEnabled {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+	res, err := s.CreditRoundReward(ctx, economy.CreditRequest{
+		RewardID:       fmt.Sprintf("daily_reward:%s:%d", dateIST, userID),
+		UserID:         userID,
+		ChatID:         chatID,
+		GameID:         "daily-" + dateIST,
+		RequestedCoins: coins,
+	})
+	if err != nil {
+		slog.Warn("[Economy][Daily] Credit failed", "user_id", userID, "date_ist", dateIST, "error", err)
+		return 0
+	}
+	if res.Credited > 0 {
+		if tel := games.DefaultManager.Telemetry(); tel != nil {
+			tel.Emit(games.EventCoinsMinted, chatID, userID, res.Credited)
+		}
+	}
+	return res.Credited
+}
+
+func escrowDuelWager(duel *games.DuelSession) error {
+	if duel == nil || duel.Wager <= 0 {
+		return nil
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		return fmt.Errorf("economy store unavailable for wagered duels")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+
+	w1, err := s.GetWallet(ctx, duel.ChallengerID)
+	if err != nil || w1.Balance < duel.Wager {
+		return fmt.Errorf("challenger lacks %d coins for wager", duel.Wager)
+	}
+	if w1.Frozen {
+		return economy.ErrWalletFrozen
+	}
+	w2, err := s.GetWallet(ctx, duel.OpponentID)
+	if err != nil || w2.Balance < duel.Wager {
+		return fmt.Errorf("opponent lacks %d coins for wager", duel.Wager)
+	}
+	if w2.Frozen {
+		return economy.ErrWalletFrozen
+	}
+
+	if _, err := s.Spend(ctx, economy.SpendRequest{
+		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.ChallengerID),
+		UserID:   duel.ChallengerID,
+		ChatID:   duel.ChatID,
+		GameID:   duel.ID,
+		Amount:   duel.Wager,
+		Reason:   "duel_wager",
+	}); err != nil {
+		return err
+	}
+	if _, err := s.Spend(ctx, economy.SpendRequest{
+		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.OpponentID),
+		UserID:   duel.OpponentID,
+		ChatID:   duel.ChatID,
+		GameID:   duel.ID,
+		Amount:   duel.Wager,
+		Reason:   "duel_wager",
+	}); err != nil {
+		// Roll back challenger escrow cleanly.
+		_, _ = s.CreditRoundReward(ctx, economy.CreditRequest{
+			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.ID, duel.ChallengerID),
+			UserID:         duel.ChallengerID,
+			ChatID:         duel.ChatID,
+			GameID:         duel.ID,
+			RequestedCoins: duel.Wager,
+		})
+		return err
+	}
+	if tel := games.DefaultManager.Telemetry(); tel != nil {
+		tel.Emit(games.EventCoinsSpent, duel.ChatID, duel.ChallengerID, duel.Wager)
+		tel.Emit(games.EventCoinsSpent, duel.ChatID, duel.OpponentID, duel.Wager)
+	}
+	return nil
+}
+
+func settleDuelPayout(summary *games.DuelSummary) {
+	if summary == nil || summary.Wager <= 0 {
+		return
+	}
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	defer cancel()
+
+	if summary.IsDraw || summary.WinnerID <= 0 {
+		for _, uid := range []int64{summary.ChallengerID, summary.OpponentID} {
+			if uid <= 0 {
+				continue
+			}
+			_, _ = s.CreditRoundReward(ctx, economy.CreditRequest{
+				RewardID:       fmt.Sprintf("duel_refund:%s:%d", summary.DuelID, uid),
+				UserID:         uid,
+				ChatID:         summary.ChatID,
+				GameID:         summary.DuelID,
+				RequestedCoins: summary.Wager,
+			})
+		}
+		return
+	}
+
+	res, err := s.CreditRoundReward(ctx, economy.CreditRequest{
+		RewardID:       fmt.Sprintf("duel_payout:%s:%d", summary.DuelID, summary.WinnerID),
+		UserID:         summary.WinnerID,
+		ChatID:         summary.ChatID,
+		GameID:         summary.DuelID,
+		RequestedCoins: summary.Wager * 2,
+	})
+	if err != nil {
+		slog.Warn("[Economy][Duel] Payout failed", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
+		return
+	}
+	if res.Credited > 0 {
+		if tel := games.DefaultManager.Telemetry(); tel != nil {
+			tel.Emit(games.EventCoinsMinted, summary.ChatID, summary.WinnerID, res.Credited)
+		}
+	}
+}

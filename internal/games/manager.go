@@ -887,11 +887,9 @@ func (m *GameManager) onRoundFinished(summary *RoundSummary) {
 		tel.Emit(EventRoundFinished, summary.ChatID, 0, int64(summary.TargetsFound))
 	}
 	if ss != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			ss.RecordRoundResult(ctx, summary)
-		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		summary.NewBadges = ss.RecordRoundSummary(ctx, summary)
+		cancel()
 	}
 }
 

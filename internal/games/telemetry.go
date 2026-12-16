@@ -20,11 +20,13 @@ import (
 const dailyMetricsCollectionName = "wordgrid_daily_metrics"
 
 const (
-	EventGroupAdded    = "group_added"
-	EventRoundStarted  = "round_started"
-	EventRoundFinished = "round_finished"
-	EventCoinsMinted   = "coins_minted"
-	EventCoinsSpent    = "coins_spent"
+	EventGroupAdded     = "group_added"
+	EventRoundStarted   = "round_started"
+	EventRoundFinished  = "round_finished"
+	EventCoinsMinted    = "coins_minted"
+	EventCoinsSpent     = "coins_spent"
+	EventDailyCompleted = "daily_completed"
+	EventDuelFinished   = "duel_finished"
 )
 
 // TelemetryTracker emits structured Word Grid event logs and persists daily counters in MongoDB.

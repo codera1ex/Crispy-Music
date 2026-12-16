@@ -83,6 +83,7 @@ func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 			}
 		}()
 	}
+	initWordGridPhase4(db, statsStore, telemetry)
 
 	interrupted := games.DefaultManager.PopInterruptedChats()
 	if c == nil {
@@ -415,6 +416,9 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 
 	data := cb.DataString()
+	if strings.HasPrefix(data, "wg_duel_accept:") {
+		return handleDuelAcceptCallback(c, cb, strings.TrimPrefix(data, "wg_duel_accept:"))
+	}
 	if data == "wg_hint" {
 		var cost int64
 		pw, hintNum, err := games.DefaultManager.AcquireHint(cb.ChatId, cb.SenderUserId, func(gameID string, num int) error {
@@ -528,15 +532,30 @@ func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) er
 		return gotdbot.ContinueGroups
 	}
 	m := update.Message
-	if m.IsOutgoing || m.ChatId >= 0 || m.SenderID() <= 0 || !games.DefaultManager.HasActiveGame(m.ChatId) {
+	uid := m.SenderID()
+	if m.IsOutgoing || uid <= 0 {
+		return gotdbot.ContinueGroups
+	}
+
+	duelActive := m.ChatId < 0 && defaultDuelManager != nil && defaultDuelManager.HasActiveParticipant(m.ChatId, uid)
+	dailyActive := defaultDailyManager != nil && defaultDailyManager.HasActiveSession(uid)
+	groupActive := m.ChatId < 0 && games.DefaultManager.HasActiveGame(m.ChatId)
+	if !duelActive && !dailyActive && !groupActive {
 		return gotdbot.ContinueGroups
 	}
 
 	text := extractWordGridGuessText(m)
-	if text != "" {
-		slog.Info("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", m.SenderID(), "text", text)
-	}
 	if text == "" || strings.HasPrefix(text, "/") || !games.IsQuickWordCandidate(text) {
+		return gotdbot.ContinueGroups
+	}
+	slog.Info("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", uid, "text", text)
+
+	if duelActive {
+		go processDuelGuessAsync(c, m, text)
+		return gotdbot.ContinueGroups
+	}
+	if dailyActive {
+		go processDailyGuessAsync(c, m, text)
 		return gotdbot.ContinueGroups
 	}
 
@@ -727,6 +746,9 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 		return
 	}
 	text := formatWordGridSummaryHTML(summary)
+	if badgeNote := formatRoundUnlockedBadgesHTML(summary); badgeNote != "" {
+		text += "\n\n" + badgeNote
+	}
 	if coinNote := settleWordGridRound(summary); coinNote != "" {
 		text += "\n\n" + html.EscapeString(coinNote)
 	}
