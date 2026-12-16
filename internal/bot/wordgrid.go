@@ -807,7 +807,6 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-			ReplyMarkup:           goToGridKeyboard(m.ChatId, boardMsgID),
 		})
 	case games.GuessAlreadyFound:
 		finder := strings.TrimSpace(outcome.FoundBy)
@@ -956,11 +955,9 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	if coinNote := settleWordGridRound(summary); coinNote != "" {
 		text += "\n\n" + html.EscapeString(coinNote)
 	}
-	_, botUsername := botIdentity(c)
 	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
-		ReplyMarkup:           playAgainKeyboard(botUsername),
 	})
 }
 
@@ -970,7 +967,6 @@ func wordGridBoardKeyboardForClient(c *gotdbot.Client) *gotdbot.ReplyMarkupInlin
 }
 
 func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
-	_ = botUsername
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
@@ -1065,8 +1061,8 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if gid := games.DefaultManager.GetActiveGameID(m.ChatId); gid != "" {
 			refundWordGridHintCoins(m.ChatId, uid, gid, hintNum, cost)
 		}
-		_, botUsername := botIdentity(c)
 		startHint := "Start me in DM first so I can send private hints without spoilers (no coins were charged)."
+		_, botUsername := botIdentity(c)
 		if botUsername != "" {
 			startHint = fmt.Sprintf("Start me in DM first (<a href=\"https://t.me/%s?start=rules\">open DM</a>) so I can send private hints without spoilers (no coins were charged).", html.EscapeString(botUsername))
 		}
@@ -1313,7 +1309,7 @@ func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
 func playAgainKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
 	row := []gotdbot.InlineKeyboardButton{
 		{
-			Text:  "🔄 Play Again",
+			Text:  "ᴘʟᴀʏ ᴀɢᴀɪɴ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_new")},
 			Style: gotdbot.ButtonStylePrimary{},
 		},
@@ -1323,12 +1319,11 @@ func playAgainKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
 			Style: gotdbot.ButtonStyleDefault{},
 		},
 		{
-			Text:  "🎒 Badges",
+			Text:  "ʙᴀᴅɢᴇs",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_badges")},
 			Style: gotdbot.ButtonStyleDefault{},
 		},
 	}
-	_ = botUsername
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{row},
 	}
@@ -1355,7 +1350,7 @@ func goToGridKeyboard(chatID, boardMsgID int64) *gotdbot.ReplyMarkupInlineKeyboa
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "Go to Grid ➡️",
+					Text:  "ɢᴏ ᴛᴏ ɢʀɪᴅ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: url},
 					Style: gotdbot.ButtonStylePrimary{},
 				},

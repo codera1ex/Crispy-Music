@@ -338,7 +338,7 @@ func wgSettingsMainKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 			},
 			{
 				{
-					Text:  "✅ Done",
+					Text:  "ᴅᴏɴᴇ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:close")},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -374,12 +374,12 @@ func wgSettingsCatsKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 
 	rows = append(rows, []gotdbot.InlineKeyboardButton{
 		{
-			Text:  "‹ Back",
+			Text:  "ʙᴀᴄᴋ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:back")},
 			Style: gotdbot.ButtonStyleDefault{},
 		},
 		{
-			Text:  "✅ Done",
+			Text:  "ᴅᴏɴᴇ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:close")},
 			Style: gotdbot.ButtonStyleDanger{},
 		},

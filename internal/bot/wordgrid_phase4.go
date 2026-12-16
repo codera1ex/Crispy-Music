@@ -90,38 +90,8 @@ func formatCountdown(d time.Duration) string {
 }
 
 func dailyCompletedKeyboard(ownerID int64) *gotdbot.ReplyMarkupInlineKeyboard {
-	closeData := "wg_close"
-	if ownerID > 0 {
-		closeData = fmt.Sprintf("wg_close:%d", ownerID)
-	}
-	return &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{
-			{
-				{
-					Text:  "ʀᴇsᴜʟᴛs",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
-					Style: gotdbot.ButtonStylePrimary{},
-				},
-				{
-					Text:  "ʀᴀɴᴋɪɴɢs",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global")},
-					Style: gotdbot.ButtonStyleDefault{},
-				},
-			},
-			{
-				{
-					Text:  "ᴍʏ sᴛᴀᴛs",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_mystats")},
-					Style: gotdbot.ButtonStyleDefault{},
-				},
-				{
-					Text:  "ᴄʟᴏsᴇ",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(closeData)},
-					Style: gotdbot.ButtonStyleDanger{},
-				},
-			},
-		},
-	}
+	_ = ownerID
+	return nil
 }
 
 func dailyActiveBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
@@ -429,12 +399,12 @@ func leaderboardTabKeyboard(activeTab string, isGroup bool) *gotdbot.ReplyMarkup
 	if isGroup {
 		row1 = append(row1,
 			gotdbot.InlineKeyboardButton{
-				Text:  "Group Weekly",
+				Text:  "ɢʀᴏᴜᴘ ᴡᴇᴇᴋʟʏ",
 				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
 				Style: styleFor("weekly"),
 			},
 			gotdbot.InlineKeyboardButton{
-				Text:  "Group All-Time",
+				Text:  "ɢʀᴏᴜᴘ ᴀʟʟ-ᴛɪᴍᴇ",
 				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:alltime")},
 				Style: styleFor("alltime"),
 			},
@@ -442,12 +412,12 @@ func leaderboardTabKeyboard(activeTab string, isGroup bool) *gotdbot.ReplyMarkup
 	}
 	row2 := []gotdbot.InlineKeyboardButton{
 		{
-			Text:  "Global",
+			Text:  "ɢʟᴏʙᴀʟ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global")},
 			Style: styleFor("global"),
 		},
 		{
-			Text:  "Daily IST",
+			Text:  "ᴅᴀɪʟʏ ɪsᴛ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
 			Style: styleFor("daily"),
 		},
@@ -1124,42 +1094,135 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 	})
 }
 
-func buildBadgesHTML(ctx context.Context, uid int64, name string) (string, error) {
+func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string, *gotdbot.ReplyMarkupInlineKeyboard, error) {
 	ss := games.DefaultManager.StatsStore()
 	if ss == nil {
-		return "ℹ️ Badges are currently unavailable.", nil
+		return "ℹ️ Achievements are currently unavailable.", nil, nil
 	}
 	st, err := ss.GetPlayerStats(ctx, uid)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	owned := make(map[string]bool, len(st.UnlockedBadges))
 	for _, id := range st.UnlockedBadges {
 		owned[id] = true
 	}
 
-	var unlockedLines, lockedLines []string
-	for _, badge := range games.AllBadges {
-		if owned[badge.ID] {
-			unlockedLines = append(unlockedLines, fmt.Sprintf("✅ %s <b>%s</b> — %s", badge.Emoji, html.EscapeString(badge.Title), html.EscapeString(badge.Description)))
+	var unlockedList, lockedList []games.BadgeDefinition
+	for _, b := range games.AllBadges {
+		if owned[b.ID] {
+			unlockedList = append(unlockedList, b)
 		} else {
-			cur, target := games.BadgeProgress(st, badge.ID)
-			lockedLines = append(lockedLines, fmt.Sprintf("🔒 %s <b>%s</b> (<code>%d/%d</code>) — %s", badge.Emoji, html.EscapeString(badge.Title), cur, target, html.EscapeString(badge.Description)))
+			lockedList = append(lockedList, b)
 		}
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "🎒 <b>Achievement Badges — %s</b>\n", html.EscapeString(name))
-	if len(unlockedLines) > 0 {
-		b.WriteString("\n<b>Unlocked:</b>\n")
-		b.WriteString(strings.Join(unlockedLines, "\n"))
-		b.WriteByte('\n')
+	safeName := html.EscapeString(name)
+	if strings.TrimSpace(safeName) == "" {
+		safeName = fmt.Sprintf("Player %d", uid)
 	}
-	if len(lockedLines) > 0 {
-		b.WriteString("\n<b>Locked:</b>\n")
-		b.WriteString(strings.Join(lockedLines, "\n"))
+
+	switch mode {
+	case "unlocked":
+		var b strings.Builder
+		b.WriteString("--- 🔓 <b>Unlocked Achievements</b> ---\n\n")
+		if len(unlockedList) == 0 {
+			b.WriteString("<blockquote>You haven't unlocked any achievements yet. Keep playing!</blockquote>")
+		} else {
+			for i, badge := range unlockedList {
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s</blockquote>",
+					html.EscapeString(badge.Title),
+					badge.Emoji,
+					html.EscapeString(badge.Description),
+				)
+				if i < len(unlockedList)-1 {
+					b.WriteString("\n\n")
+				}
+			}
+		}
+		kb := &gotdbot.ReplyMarkupInlineKeyboard{
+			Rows: [][]gotdbot.InlineKeyboardButton{
+				{
+					{
+						Text:  "« ʙᴀᴄᴋ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:summary:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+			},
+		}
+		return b.String(), kb, nil
+
+	case "locked":
+		var b strings.Builder
+		b.WriteString("--- 🔒 <b>Locked Achievements</b> ---\n\n")
+		if len(lockedList) == 0 {
+			b.WriteString("<blockquote>You have unlocked every Crispy Word Grid achievement!</blockquote>")
+		} else {
+			for i, badge := range lockedList {
+				cur, target := games.BadgeProgress(st, badge.ID)
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s (<code>%d/%d</code>)</blockquote>",
+					html.EscapeString(badge.Title),
+					badge.Emoji,
+					html.EscapeString(badge.Description),
+					cur,
+					target,
+				)
+				if i < len(lockedList)-1 {
+					b.WriteString("\n\n")
+				}
+			}
+		}
+		kb := &gotdbot.ReplyMarkupInlineKeyboard{
+			Rows: [][]gotdbot.InlineKeyboardButton{
+				{
+					{
+						Text:  "« ʙᴀᴄᴋ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:summary:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+			},
+		}
+		return b.String(), kb, nil
+
+	default:
+		text := fmt.Sprintf(
+			"🏆 <b>Achievements for - %s</b> 🏆\n\nYou have unlocked <b>%d</b> out of <b>%d</b> achievements.",
+			safeName,
+			len(unlockedList),
+			len(games.AllBadges),
+		)
+		kb := &gotdbot.ReplyMarkupInlineKeyboard{
+			Rows: [][]gotdbot.InlineKeyboardButton{
+				{
+					{
+						Text:  fmt.Sprintf("ᴜɴʟᴏᴄᴋᴇᴅ (%d)", len(unlockedList)),
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:unlocked:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+					{
+						Text:  fmt.Sprintf("ʟᴏᴄᴋᴇᴅ (%d)", len(lockedList)),
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:locked:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+				{
+					{
+						Text:  "ᴄʟᴏsᴇ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:close:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+			},
+		}
+		return text, kb, nil
 	}
-	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+func buildBadgesHTML(ctx context.Context, uid int64, name string) (string, error) {
+	txt, _, err := buildBadgesView(ctx, uid, name, "summary")
+	return txt, err
 }
 
 func badgesHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -1167,65 +1230,75 @@ func badgesHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	uid := m.SenderID()
+	targetName := firstName(c, m)
+	if m.ReplyToMessageID() != 0 {
+		if replied, err := getRepliedMessage(c, m); err == nil && replied != nil && replied.SenderID() > 0 {
+			uid = replied.SenderID()
+			targetName = firstName(c, replied)
+		}
+	}
 	if uid <= 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	text, err := buildBadgesHTML(ctx, uid, firstName(c, m))
+	text, kb, err := buildBadgesView(ctx, uid, targetName, "summary")
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load badges.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load achievements.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
-		ParseMode: "HTML",
-		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		ParseMode:   "HTML",
+		ReplyMarkup: kb,
+		ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
 	return sendErr
 }
-
-var (
-	badgesRateMu    sync.Mutex
-	badgesLastClick = make(map[int64]time.Time)
-)
 
 func handleBadgesCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery) error {
 	if c == nil || cb == nil {
 		return nil
 	}
-	if cb.SenderUserId > 0 {
-		now := time.Now()
-		badgesRateMu.Lock()
-		if prev, ok := badgesLastClick[cb.SenderUserId]; ok && now.Sub(prev) < 5*time.Second {
-			badgesRateMu.Unlock()
-			_ = cb.Answer(c, "⏳ Please wait a few seconds.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	raw := cb.DataString()
+	mode := "summary"
+	ownerID := cb.SenderUserId
+	parts := strings.Split(raw, ":")
+	if len(parts) >= 2 && parts[1] != "" {
+		mode = parts[1]
+	}
+	if len(parts) >= 3 {
+		if parsed, err := strconv.ParseInt(parts[2], 10, 64); err == nil && parsed > 0 {
+			ownerID = parsed
+		}
+	}
+	if mode == "close" {
+		if !canCloseWordGridCard(c, cb.ChatId, cb.SenderUserId, ownerID) {
+			_ = cb.Answer(c, "Only the card owner or an admin can close this.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		if len(badgesLastClick) > 512 {
-			for k, ts := range badgesLastClick {
-				if now.Sub(ts) >= 15*time.Second {
-					delete(badgesLastClick, k)
-				}
-			}
-		}
-		badgesLastClick[cb.SenderUserId] = now
-		badgesRateMu.Unlock()
+		_ = cb.Answer(c, "", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &gotdbot.DeleteMessagesOpts{Revoke: true})
+		return nil
 	}
-	name := fmt.Sprintf("Player %d", cb.SenderUserId)
-	if u, err := c.GetUser(cb.SenderUserId); err == nil && u != nil && u.FirstName != "" {
+
+	name := fmt.Sprintf("Player %d", ownerID)
+	if u, err := c.GetUser(ownerID); err == nil && u != nil && u.FirstName != "" {
 		name = u.FirstName
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	text, err := buildBadgesHTML(ctx, cb.SenderUserId, name)
+	text, kb, err := buildBadgesView(ctx, ownerID, name, mode)
 	if err != nil {
-		_ = cb.Answer(c, "⚠️ Failed to load badges.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		_ = cb.Answer(c, "⚠️ Failed to load achievements.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 		return nil
 	}
-	_ = cb.Answer(c, "🎒 Loaded your badges", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-	_, _ = c.SendMessage(cb.ChatId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	_ = cb.Answer(c, "", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: kb,
+	})
 	return nil
 }
 

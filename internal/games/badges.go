@@ -18,9 +18,11 @@ const (
 	BadgeDaily7       = "daily_7"
 	BadgeDuelist10    = "duelist_10"
 	BadgeWordsmith250 = "wordsmith_250"
+	BadgeBonus25      = "bonus_25"
+	BadgeVeteran50    = "veteran_50"
 )
 
-// BadgeDefinition describes an unlockable Word Grid achievement badge.
+// BadgeDefinition describes an unlockable Crispy Word Grid achievement badge.
 type BadgeDefinition struct {
 	ID          string
 	Title       string
@@ -33,45 +35,59 @@ type BadgeDefinition struct {
 var AllBadges = []BadgeDefinition{
 	{
 		ID:          BadgeFirstBlood,
-		Title:       "First Blood",
-		Emoji:       "🩸",
-		Description: "Complete or win your first Word Grid round",
+		Title:       "First Spark",
+		Emoji:       "✨",
+		Description: "Complete your opening Word Grid round.",
 		Target:      1,
 	},
 	{
 		ID:          BadgeStreak5,
-		Title:       "Hot Streak",
+		Title:       "Chain Weaver",
 		Emoji:       "🔥",
-		Description: "Reach a 5x word streak in a single round",
+		Description: "Link a 5-word combo streak in a single round.",
 		Target:      5,
 	},
 	{
 		ID:          BadgeSpeedDemon,
-		Title:       "Speed Demon",
+		Title:       "Flash Solver",
 		Emoji:       "⚡",
-		Description: "Solve all 10 target words in under 45 seconds",
+		Description: "Clear all 10 target words in under 45 seconds.",
 		Target:      45,
 	},
 	{
 		ID:          BadgeDaily7,
-		Title:       "Daily Devotee",
-		Emoji:       "📅",
-		Description: "Maintain a 7-day /daily solve streak",
+		Title:       "Dawn Keeper",
+		Emoji:       "🌅",
+		Description: "Keep a 7-day /daily challenge streak alive.",
 		Target:      7,
 	},
 	{
 		ID:          BadgeDuelist10,
-		Title:       "Arena Champion",
+		Title:       "Arena Sovereign",
 		Emoji:       "⚔️",
-		Description: "Win 10 1v1 Blitz Duels",
+		Description: "Win 10 head-to-head 1v1 Blitz Duels.",
 		Target:      10,
 	},
 	{
 		ID:          BadgeWordsmith250,
-		Title:       "Wordsmith",
-		Emoji:       "📚",
-		Description: "Find 250 total target words",
+		Title:       "Lexicon Forger",
+		Emoji:       "📖",
+		Description: "Uncover 250 target words across rounds.",
 		Target:      250,
+	},
+	{
+		ID:          BadgeBonus25,
+		Title:       "Hidden Seeker",
+		Emoji:       "💎",
+		Description: "Discover 25 secret bonus words on the grid.",
+		Target:      25,
+	},
+	{
+		ID:          BadgeVeteran50,
+		Title:       "Grid Veteran",
+		Emoji:       "🏛️",
+		Description: "Finish 50 completed Word Grid rounds.",
+		Target:      50,
 	},
 }
 
@@ -123,6 +139,10 @@ func EvaluateNewBadges(st *PlayerStats, ctx BadgeEvalContext) []BadgeDefinition 
 			earned = st.DuelWins >= 10
 		case BadgeWordsmith250:
 			earned = st.TargetsFound >= 250
+		case BadgeBonus25:
+			earned = st.BonusFound >= 25
+		case BadgeVeteran50:
+			earned = st.RoundsPlayed >= 50
 		}
 		if earned {
 			unlocked = append(unlocked, b)
@@ -161,6 +181,10 @@ func BadgeProgress(st *PlayerStats, badgeID string) (int, int) {
 		return min(st.DuelWins, b.Target), b.Target
 	case BadgeWordsmith250:
 		return min(st.TargetsFound, b.Target), b.Target
+	case BadgeBonus25:
+		return min(st.BonusFound, b.Target), b.Target
+	case BadgeVeteran50:
+		return min(st.RoundsPlayed, b.Target), b.Target
 	default:
 		return 0, b.Target
 	}
