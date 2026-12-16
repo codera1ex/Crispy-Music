@@ -29,6 +29,8 @@ type GameManager struct {
 	editInterval     time.Duration
 	newGameCooldown  time.Duration
 	onFinalClue      map[int64]func(summary *RoundSummary)
+	quietInvalid     map[int64]bool
+	stateStore       StateStore
 }
 
 // DefaultManager is the global Word Grid game manager.
@@ -64,6 +66,68 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 		editInterval:     editInterval,
 		newGameCooldown:  newGameCooldown,
 		onFinalClue:      make(map[int64]func(summary *RoundSummary)),
+		quietInvalid:     make(map[int64]bool),
+	}
+}
+
+// AttachStateStore configures persistent state storage for restart recovery and quiet-mode settings.
+func (m *GameManager) AttachStateStore(store StateStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.stateStore = store
+	m.mu.Unlock()
+}
+
+// PopInterruptedChats returns and clears any chat IDs that had active games before a restart.
+func (m *GameManager) PopInterruptedChats() []int64 {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	store := m.stateStore
+	m.mu.RUnlock()
+	if store == nil {
+		return nil
+	}
+	return store.PopAllActiveChats()
+}
+
+// IsQuietInvalid returns true if invalid-guess replies are silenced for chatID.
+func (m *GameManager) IsQuietInvalid(chatID int64) bool {
+	if m == nil || chatID == 0 {
+		return false
+	}
+	m.mu.RLock()
+	val, cached := m.quietInvalid[chatID]
+	store := m.stateStore
+	m.mu.RUnlock()
+	if cached {
+		return val
+	}
+	if store != nil {
+		if persisted, ok := store.GetQuietInvalid(chatID); ok {
+			m.mu.Lock()
+			m.quietInvalid[chatID] = persisted
+			m.mu.Unlock()
+			return persisted
+		}
+	}
+	return false
+}
+
+// SetQuietInvalid updates and persists whether invalid-guess replies are silenced for chatID.
+func (m *GameManager) SetQuietInvalid(chatID int64, quiet bool) {
+	if m == nil || chatID == 0 {
+		return
+	}
+	m.mu.Lock()
+	m.quietInvalid[chatID] = quiet
+	store := m.stateStore
+	m.mu.Unlock()
+	if store != nil {
+		store.SetQuietInvalid(chatID, quiet)
 	}
 }
 
@@ -156,7 +220,12 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	}
 	m.games[chatID] = game
 	m.recordChatHistoryLocked(chatID, game)
+	store := m.stateStore
 	m.mu.Unlock()
+
+	if store != nil {
+		store.AddActiveChat(chatID)
+	}
 
 	game.mu.Lock()
 	m.resetInactivityTimerLocked(game)
@@ -341,7 +410,12 @@ func (m *GameManager) AbortGame(chatID int64) {
 		delete(m.games, chatID)
 	}
 	delete(m.onFinalClue, chatID)
+	store := m.stateStore
 	m.mu.Unlock()
+
+	if store != nil {
+		store.RemoveActiveChat(chatID)
+	}
 
 	if g == nil {
 		return
@@ -362,7 +436,12 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 		m.lastEndedAt[chatID] = time.Now()
 	}
 	delete(m.onFinalClue, chatID)
+	store := m.stateStore
 	m.mu.Unlock()
+
+	if store != nil {
+		store.RemoveActiveChat(chatID)
+	}
 
 	if g == nil {
 		return nil, false
@@ -422,7 +501,11 @@ func (m *GameManager) ProcessGuess(
 			m.lastEndedAt[chatID] = time.Now()
 		}
 		delete(m.onFinalClue, chatID)
+		store := m.stateStore
 		m.mu.Unlock()
+		if store != nil {
+			store.RemoveActiveChat(chatID)
+		}
 		return outcome, summary
 	}
 
@@ -504,7 +587,12 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 	delete(m.games, chatID)
 	delete(m.onFinalClue, chatID)
 	m.lastEndedAt[chatID] = time.Now()
+	store := m.stateStore
 	m.mu.Unlock()
+
+	if store != nil {
+		store.RemoveActiveChat(chatID)
+	}
 
 	target.mu.Lock()
 	if target.Ended {

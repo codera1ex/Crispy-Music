@@ -8,6 +8,7 @@ package games
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -16,6 +17,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 	"unicode"
 
 	"golang.org/x/image/font"
@@ -25,13 +27,14 @@ import (
 )
 
 const (
-	gridImageSize   = 960
-	gridOuterMargin = 32
-	gridCellSize    = (gridImageSize - 2*gridOuterMargin) / GridSize // 112px
-	gridBoardSpan   = gridCellSize * GridSize                        // 896px
-	gridCornerRad   = 20
-	capsuleRadius   = 32.0
-	gridFontSizePt  = 44.0
+	gridImageSize      = 960
+	gridOuterMargin    = 32
+	gridCellSize       = (gridImageSize - 2*gridOuterMargin) / GridSize // 112px
+	gridBoardSpan      = gridCellSize * GridSize                        // 896px
+	gridCornerRad      = 20
+	capsuleRadius      = 32.0
+	gridFontSizePt     = 44.0
+	renderAcquireLimit = 5 * time.Second
 )
 
 var (
@@ -50,8 +53,14 @@ var (
 		{R: 45, G: 212, B: 191, A: 115},  // soft teal
 	}
 
+	// Bounded semaphore limiting concurrent board PNG renders across all groups.
+	renderSem = make(chan struct{}, 2)
+
 	parsedGridFontMu sync.Mutex
 	parsedGridFont   *opentype.Font
+
+	baseGridOnce sync.Once
+	baseGridImg  *image.RGBA
 )
 
 func loadGridFont() (*opentype.Font, error) {
@@ -68,11 +77,49 @@ func loadGridFont() (*opentype.Font, error) {
 	return parsedGridFont, nil
 }
 
+func getBaseGridImage() *image.RGBA {
+	baseGridOnce.Do(func() {
+		img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
+		draw.Draw(img, img.Bounds(), &image.Uniform{C: gridBgColor}, image.Point{}, draw.Src)
+		drawGridLinesAndRoundedBorder(img)
+		baseGridImg = img
+	})
+	return baseGridImg
+}
+
 // RenderWordGridPNG renders the 8x8 Word Grid board as a crisp 960x960 PNG image
-// using anti-aliased gobold TrueType typography and semi-transparent pastel capsules.
+// using a bounded concurrency semaphore and cached base grid/font assets.
 func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
+	return RenderWordGridPNGContext(context.Background(), summary)
+}
+
+// RenderWordGridPNGContext renders the 8x8 Word Grid board with context cancellation and
+// bounded render-slot acquisition (max 2 concurrent renders, 5s queue timeout).
+func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byte, error) {
 	if summary == nil {
 		return nil, errors.New("nil round summary")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	timer := time.NewTimer(renderAcquireLimit)
+	defer timer.Stop()
+
+	select {
+	case renderSem <- struct{}{}:
+		defer func() { <-renderSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errors.New("word grid render queue timeout")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	otf, err := loadGridFont()
@@ -89,10 +136,9 @@ func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 	}
 	defer face.Close()
 
-	img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
-	draw.Draw(img, img.Bounds(), &image.Uniform{C: gridBgColor}, image.Point{}, draw.Src)
-
-	drawGridLinesAndRoundedBorder(img)
+	base := getBaseGridImage()
+	img := image.NewRGBA(base.Bounds())
+	copy(img.Pix, base.Pix)
 
 	// Collect all found words (targets + found bonus words) and draw capsules in deterministic order.
 	found := make([]*PlacedWord, 0, len(summary.FoundTargets)+len(summary.FoundBonus))

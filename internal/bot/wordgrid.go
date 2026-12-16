@@ -7,11 +7,13 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +27,60 @@ import (
 const (
 	wordGridRefreshCooldown = 3 * time.Second
 	wordGridPrivateMsg      = "⚠️ <b>Word Grid</b> can only be played inside group chats. Add me to a group and send <code>/new</code>!"
+	wordGridRestartNotice   = "⚠️ Bot restarted — your active Word Grid round has ended. Send /new whenever you're ready for a fresh round!"
 )
+
+func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
+	store := games.NewFileStateStore(filepath.Join("data", "wordgrid_state.json"))
+	games.DefaultManager.AttachStateStore(store)
+	interrupted := games.DefaultManager.PopInterruptedChats()
+	if c == nil || len(interrupted) == 0 {
+		return
+	}
+	go func(chats []int64) {
+		time.Sleep(2 * time.Second)
+		for _, chatID := range chats {
+			if chatID >= 0 {
+				continue
+			}
+			if _, err := c.SendMessage(chatID, wordGridRestartNotice, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
+				slog.Warn("[WordGrid] Failed to send restart expiry notice", "chat_id", chatID, "error", err)
+			}
+		}
+	}(interrupted)
+}
+
+func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if m.ChatId >= 0 {
+		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	if !isGroupHelpAdmin(c, m) {
+		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can toggle Word Grid quiet mode.", &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+
+	next := !games.DefaultManager.IsQuietInvalid(m.ChatId)
+	games.DefaultManager.SetQuietInvalid(m.ChatId, next)
+
+	var text string
+	if next {
+		text = "🔇 <b>Word Grid Quiet Mode: ON</b>\nInvalid guesses (<code>❌ Not in this grid</code>) will be silently ignored. Unlock &amp; duplicate cards remain active."
+	} else {
+		text = "🔊 <b>Word Grid Quiet Mode: OFF</b>\nAll candidate guesses will receive feedback replies."
+	}
+	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		ParseMode: "HTML",
+		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
+}
 
 var (
 	wordGridChatLocksMu sync.Mutex
@@ -335,6 +390,9 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 	default:
+		if games.DefaultManager.IsQuietInvalid(m.ChatId) {
+			break
+		}
 		norm := strings.ToUpper(strings.TrimSpace(word))
 		msg := fmt.Sprintf("❌ <code>%s</code> is not in this grid!", html.EscapeString(norm))
 		_, _ = c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
@@ -351,7 +409,9 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 }
 
 func writeWordGridTempPNG(summary *games.RoundSummary) (string, error) {
-	pngBytes, err := games.RenderWordGridPNG(summary)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pngBytes, err := games.RenderWordGridPNGContext(ctx, summary)
 	if err != nil {
 		return "", err
 	}

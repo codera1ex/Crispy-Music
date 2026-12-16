@@ -8,11 +8,14 @@ package games
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image/png"
 	"math/rand/v2"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -408,4 +411,106 @@ func TestHistoryNonRepeatingOptionalBonusAndFinalMinuteClue(t *testing.T) {
 		t.Fatalf("expected fresh category on consecutive round, both got %q", g2.Category)
 	}
 	_, _ = mgr.EndGame(-100888)
+}
+
+func TestConcurrentRenderWordGridPNGBoundedSemaphoreAndCancel(t *testing.T) {
+	rng := rand.New(rand.NewPCG(77, 88))
+	game, err := NewWordGridGame(-1007788, rng)
+	if err != nil {
+		t.Fatalf("NewWordGridGame failed: %v", err)
+	}
+	ValidatePlacedWord(game, game.TargetOrder[0], "Alice", 1)
+	ValidatePlacedWord(game, game.TargetOrder[1], "Bob", 2)
+	summary := game.Summary()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, rErr := RenderWordGridPNG(summary)
+			if rErr != nil {
+				errCh <- rErr
+				return
+			}
+			cfg, dErr := png.DecodeConfig(bytes.NewReader(b))
+			if dErr != nil {
+				errCh <- dErr
+				return
+			}
+			if cfg.Width != gridImageSize || cfg.Height != gridImageSize {
+				errCh <- fmt.Errorf("unexpected dimensions %dx%d", cfg.Width, cfg.Height)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for rErr := range errCh {
+		t.Fatalf("concurrent RenderWordGridPNG failed: %v", rErr)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := RenderWordGridPNGContext(canceledCtx, summary); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestQuietModeAndActiveChatPersistenceLifecycle(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "wordgrid_state.json")
+	mgr := NewGameManager(time.Minute, 10*time.Millisecond)
+	mgr.AttachStateStore(NewFileStateStore(statePath))
+
+	const chatID int64 = -100654321
+	if mgr.IsQuietInvalid(chatID) {
+		t.Fatal("expected IsQuietInvalid=false by default")
+	}
+	mgr.SetQuietInvalid(chatID, true)
+	if !mgr.IsQuietInvalid(chatID) {
+		t.Fatal("expected IsQuietInvalid=true after SetQuietInvalid")
+	}
+
+	// AbortGame and EndGame must clear active chat tracking.
+	if _, err := mgr.StartGame(chatID, nil); err != nil {
+		t.Fatalf("StartGame #1 failed: %v", err)
+	}
+	mgr.AbortGame(chatID)
+	if interrupted := mgr.PopInterruptedChats(); len(interrupted) != 0 {
+		t.Fatalf("expected no interrupted chats after AbortGame, got %v", interrupted)
+	}
+
+	if _, err := mgr.StartGame(chatID, nil); err != nil {
+		t.Fatalf("StartGame #2 failed: %v", err)
+	}
+	if _, ok := mgr.EndGame(chatID); !ok {
+		t.Fatal("EndGame failed")
+	}
+	if interrupted := mgr.PopInterruptedChats(); len(interrupted) != 0 {
+		t.Fatalf("expected no interrupted chats after EndGame, got %v", interrupted)
+	}
+
+	// Start a game and simulate restart without calling EndGame.
+	if _, err := mgr.StartGame(chatID, nil); err != nil {
+		t.Fatalf("StartGame #3 failed: %v", err)
+	}
+
+	restartedMgr := NewGameManager(time.Minute, 10*time.Millisecond)
+	restartedMgr.AttachStateStore(NewFileStateStore(statePath))
+	if !restartedMgr.IsQuietInvalid(chatID) {
+		t.Fatal("expected quietInvalid=true to persist across restart")
+	}
+	interrupted := restartedMgr.PopInterruptedChats()
+	if len(interrupted) != 1 || interrupted[0] != chatID {
+		t.Fatalf("expected interrupted [%d], got %v", chatID, interrupted)
+	}
+	if again := restartedMgr.PopInterruptedChats(); len(again) != 0 {
+		t.Fatalf("expected cleared interrupted list after pop, got %v", again)
+	}
+
+	restartedMgr.SetQuietInvalid(chatID, false)
+	if restartedMgr.IsQuietInvalid(chatID) {
+		t.Fatal("expected quietInvalid=false after toggle off")
+	}
 }

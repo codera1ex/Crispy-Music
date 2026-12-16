@@ -80,6 +80,8 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("stats", statsHandler)
 	register("new", newWordGridHandler)
 	register("endgame", endWordGridHandler)
+	register("gridquiet", toggleWordGridQuietHandler)
+	register("wgquiet", toggleWordGridQuietHandler)
 
 	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
@@ -113,5 +115,6 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	c.OnUpdateNewChosenInlineResult(chosenInlineResultHandler, nil)
 	c.OnUpdateNewInlineCallbackQuery(inlineCallbackHandler, nil)
 
+	initWordGridPersistenceAndNotify(c)
 	c.Logger.Debug("Handlers loaded successfully")
 }
