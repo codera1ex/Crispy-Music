@@ -86,6 +86,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("duel", duelHandler)
 	register("accept", acceptDuelHandler)
 	register("badges", badgesHandler)
+	register("wordgrid", wordGridGuideHandler)
 	register("hint", hintHandler)
 	register("define", defineWordHandler)
 	register("mystats", myStatsHandler)

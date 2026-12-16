@@ -210,6 +210,37 @@ func (m *DuelManager) CreateChallenge(
 	return sess, nil
 }
 
+// DeclineChallenge cancels a pending duel if called by either the challenger or the challenged opponent.
+func (m *DuelManager) DeclineChallenge(chatID int64, duelID string, userID int64, username string) (*DuelSession, error) {
+	if m == nil || chatID == 0 || userID <= 0 {
+		return nil, ErrDuelNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	sess := m.duels[chatID]
+	if sess == nil || sess.Status != DuelStatusPending {
+		return nil, ErrDuelNotFound
+	}
+	if duelID != "" && sess.ID != duelID {
+		return nil, ErrDuelNotFound
+	}
+	normUser := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(username)), "@")
+	isChallenger := sess.ChallengerID == userID
+	isOpponent := (sess.OpponentID > 0 && sess.OpponentID == userID) ||
+		(sess.OpponentID == 0 && sess.OpponentUsername != "" && normUser == sess.OpponentUsername && userID != sess.ChallengerID)
+	if !isChallenger && !isOpponent {
+		return nil, ErrDuelNotOpponent
+	}
+	if sess.timer != nil {
+		sess.timer.Stop()
+		sess.timer = nil
+	}
+	sess.Status = DuelStatusFinished
+	delete(m.duels, chatID)
+	return sess, nil
+}
+
 // AcceptChallenge transitions a pending duel into an active 60s Blitz round after running escrowFn.
 func (m *DuelManager) AcceptChallenge(
 	chatID int64,

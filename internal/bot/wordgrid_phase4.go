@@ -74,7 +74,7 @@ func formatRoundUnlockedBadgesHTML(summary *games.RoundSummary) string {
 		if len(badges) == 0 {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("🏅 <b>%s</b> unlocked: %s", html.EscapeString(ps.Name), games.FormatUnlockedBadgesInline(badges)))
+		lines = append(lines, fmt.Sprintf("🏅 <b>New Badge Unlocked (%s):</b> %s", html.EscapeString(ps.Name), games.FormatUnlockedBadgesInline(badges)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -86,6 +86,20 @@ func formatCountdown(d time.Duration) string {
 	h := int(d.Hours())
 	m := int(d.Minutes()) % 60
 	return fmt.Sprintf("%02dh %02dm", h, m)
+}
+
+func dailyTop10Keyboard() *gotdbot.ReplyMarkupInlineKeyboard {
+	return &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "🏆 Daily Top 10",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
 }
 
 func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -120,22 +134,31 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if res.Rank > 0 {
 			rankText = fmt.Sprintf("#%d", res.Rank)
 		}
+		diff := strings.ToUpper(games.DailyDifficultyForDate(res.Attempt.DateIST))
+		var streak int
+		if ss := games.DefaultManager.StatsStore(); ss != nil {
+			if st, stErr := ss.GetPlayerStats(ctx, uid); stErr == nil && st != nil {
+				streak = st.DailyStreak
+			}
+		}
 		text := fmt.Sprintf(
-			"📅 <b>Daily Word Grid (%s IST)</b>\n\n"+
-				"✅ You already completed today's challenge!\n"+
-				"🏆 <b>Today's Rank:</b> <code>%s</code>\n"+
-				"💎 <b>Score:</b> <code>%d</code> pts\n"+
-				"⏱ <b>Solve Time:</b> <code>%ds</code>\n"+
+			"📅 <b>Daily Word Grid · %s IST</b>  <code>%s</code>\n\n"+
+				"✅ Already completed today!\n"+
+				"🏆 <b>Rank:</b> <code>%s</code>  ·  💎 <b>Score:</b> <code>%d</code> pts\n"+
+				"⏱ <b>Solve Time:</b> <code>%ds</code>  ·  🔥 <b>%d-day streak</b>\n"+
 				"⏳ <b>Next Reset:</b> <code>%s</code>",
 			html.EscapeString(res.Attempt.DateIST),
+			diff,
 			rankText,
 			res.Attempt.Score,
 			res.Attempt.SolveSeconds,
+			streak,
 			formatCountdown(res.Countdown),
 		)
 		_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ParseMode:   "HTML",
+			ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ReplyMarkup: dailyTop10Keyboard(),
 		})
 		return err
 	}
@@ -146,18 +169,19 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	summary := g.SummaryLocked(false)
 	summary.ChatID = m.ChatId
+	summary.ModeLabel = "DAILY"
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "📅 <b>DAILY WORD GRID (%s IST)</b>\n", html.EscapeString(res.Session.DateIST))
-	fmt.Fprintf(&b, "👤 <b>Player:</b> %s · <b>Mode:</b> %s\n", html.EscapeString(name), strings.ToUpper(g.Difficulty))
-	fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n\n", html.EscapeString(g.Category))
+	fmt.Fprintf(&b, "📅 <b>DAILY WORD GRID · %s IST</b>  <code>%s</code>\n", html.EscapeString(res.Session.DateIST), strings.ToUpper(g.Difficulty))
+	fmt.Fprintf(&b, "👤 <b>Player:</b> %s  ·  📂 <b>%s</b>\n", html.EscapeString(name), html.EscapeString(g.Category))
+	fmt.Fprintf(&b, "<code>%s</code> <b>%d/10</b>\n\n", formatProgressBar(res.Session.TargetsFound, len(g.TargetOrder)), res.Session.TargetsFound)
 	b.WriteString("<b>Find these 10 words:</b>\n")
 	for _, line := range g.MaskedHintLinesLocked() {
 		b.WriteString("• ")
 		b.WriteString(html.EscapeString(line))
 		b.WriteByte('\n')
 	}
-	b.WriteString("\n<i>Type words directly in chat to solve your personal Daily Challenge!</i>")
+	b.WriteString("\n💬 <i>Type words directly in chat to solve your Daily Challenge!</i>")
 	caption := b.String()
 
 	var (
@@ -206,7 +230,7 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 		return
 	}
 	if res.AlreadyFound {
-		_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("♻️ <code>%s</code> already found in your Daily Challenge (%d/%d).", html.EscapeString(res.Word), res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
+		_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("♻️ <code>%s</code> already found (%d/%d).", html.EscapeString(res.Word), res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -218,49 +242,86 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 
 	if res.Completed && res.Attempt != nil {
 		coinsAwarded := mintWordGridDailyReward(m.ChatId, uid, res.Attempt.DateIST, games.DailyBonusCoins)
+		diff := strings.ToUpper(games.DailyDifficultyForDate(res.Attempt.DateIST))
+		countdown := formatCountdown(games.DailyCountdownIST(time.Now()))
 		var b strings.Builder
-		fmt.Fprintf(&b, "🎉 <b>DAILY CHALLENGE COMPLETE!</b>\n\n")
-		fmt.Fprintf(&b, "👤 <b>Player:</b> %s\n", html.EscapeString(name))
-		fmt.Fprintf(&b, "💎 <b>Final Score:</b> <code>%d</code> pts\n", res.Score)
-		fmt.Fprintf(&b, "⏱ <b>Solve Time:</b> <code>%ds</code>\n", res.SolveSeconds)
-		fmt.Fprintf(&b, "🔥 <b>Daily Streak:</b> <code>%d</code> day(s)", res.DailyStreak)
+		fmt.Fprintf(&b, "🎉 <b>DAILY CHALLENGE COMPLETE!</b>  <code>%s</code>\n\n", diff)
+		fmt.Fprintf(&b, "📅 <b>Date:</b> <code>%s IST</code>  ·  👤 <b>%s</b>\n", html.EscapeString(res.Attempt.DateIST), html.EscapeString(name))
+		fmt.Fprintf(&b, "💎 <b>Score:</b> <code>%d</code> pts  ·  ⏱ <b>%ds</b>\n", res.Score, res.SolveSeconds)
+		fmt.Fprintf(&b, "🔥 <b>%d-day streak</b>  ·  ⏳ Next reset: <code>%s</code>", res.DailyStreak, countdown)
 		if coinsAwarded > 0 {
 			fmt.Fprintf(&b, "\n🪙 <b>Daily Bonus:</b> <code>+%d</code> coins", coinsAwarded)
 		}
 		if len(res.NewBadges) > 0 {
-			fmt.Fprintf(&b, "\n🏅 <b>Badges Unlocked:</b> %s", games.FormatUnlockedBadgesInline(res.NewBadges))
+			fmt.Fprintf(&b, "\n🏅 <b>New Badge Unlocked:</b> %s", games.FormatUnlockedBadgesInline(res.NewBadges))
 		}
 		_, _ = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ParseMode:   "HTML",
+			ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ReplyMarkup: dailyTop10Keyboard(),
 		})
 		return
 	}
 
-	tag := "💎"
+	prefix := "✅"
 	if res.IsBonus {
-		tag = "🌟 Bonus"
+		prefix = "✨"
 	}
-	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> (+%d pts) · Daily Progress: <code>%d/%d</code>", tag, html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
+	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> (+%d pts) — %d/%d found", prefix, html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
 }
 
-func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
-	if c == nil || m == nil {
-		return nil
+func leaderboardTabKeyboard(activeTab string, isGroup bool) *gotdbot.ReplyMarkupInlineKeyboard {
+	styleFor := func(tab string) gotdbot.ButtonStyle {
+		if activeTab == tab {
+			return gotdbot.ButtonStylePrimary{}
+		}
+		return gotdbot.ButtonStyleDefault{}
 	}
+	var row1 []gotdbot.InlineKeyboardButton
+	if isGroup {
+		row1 = append(row1,
+			gotdbot.InlineKeyboardButton{
+				Text:  "Group Weekly",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
+				Style: styleFor("weekly"),
+			},
+			gotdbot.InlineKeyboardButton{
+				Text:  "Group All-Time",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:alltime")},
+				Style: styleFor("alltime"),
+			},
+		)
+	}
+	row2 := []gotdbot.InlineKeyboardButton{
+		{
+			Text:  "Global",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global")},
+			Style: styleFor("global"),
+		},
+		{
+			Text:  "Daily IST",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
+			Style: styleFor("daily"),
+		},
+	}
+	var rows [][]gotdbot.InlineKeyboardButton
+	if len(row1) > 0 {
+		rows = append(rows, row1)
+	}
+	rows = append(rows, row2)
+	return &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func buildLeaderboardHTML(ctx context.Context, chatID int64, tab string) (string, string, error) {
 	ss := games.DefaultManager.StatsStore()
 	if ss == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Leaderboards are currently unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
-		return err
+		return "ℹ️ Leaderboards are currently unavailable.", "weekly", nil
 	}
 
-	arg := strings.ToLower(strings.TrimSpace(Args(m)))
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-
+	norm := strings.ToLower(strings.TrimSpace(tab))
 	var (
 		title   string
 		entries []games.LeaderboardEntry
@@ -268,8 +329,9 @@ func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		isDaily bool
 	)
 
-	switch {
-	case arg == "daily":
+	switch norm {
+	case "daily":
+		norm = "daily"
 		isDaily = true
 		dm := getDailyManager()
 		dateIST := games.DailyDateIST(time.Now())
@@ -277,33 +339,33 @@ func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if dm != nil {
 			entries, err = dm.GetDailyLeaderboard(ctx, dateIST, 10)
 		}
-	case arg == "global":
+	case "global", "global alltime", "alltime global":
+		norm = "global"
 		title = "🌍 <b>Global Word Grid Top 10 (Weekly)</b>"
 		entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 10)
-	case arg == "global alltime" || arg == "alltime global":
-		title = "🌍 <b>Global Word Grid Top 10 (All-Time)</b>"
-		entries, err = ss.GetGlobalLeaderboard(ctx, "alltime", 10)
-	case arg == "alltime" || arg == "all":
-		if m.ChatId >= 0 {
+	case "alltime", "all":
+		if chatID >= 0 {
+			norm = "global"
 			title = "🌍 <b>Global Word Grid Top 10 (All-Time)</b>"
 			entries, err = ss.GetGlobalLeaderboard(ctx, "alltime", 10)
 		} else {
+			norm = "alltime"
 			title = "🏆 <b>Group Word Grid Top 10 (All-Time)</b>"
-			entries, err = ss.GetGroupLeaderboard(ctx, m.ChatId, "alltime", 10)
+			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "alltime", 10)
 		}
 	default:
-		if m.ChatId >= 0 {
+		if chatID >= 0 {
+			norm = "global"
 			title = "🌍 <b>Global Word Grid Top 10 (Weekly)</b>"
 			entries, err = ss.GetGlobalLeaderboard(ctx, "weekly", 10)
 		} else {
+			norm = "weekly"
 			title = "🏆 <b>Group Word Grid Top 10 (Weekly)</b>"
-			entries, err = ss.GetGroupLeaderboard(ctx, m.ChatId, "weekly", 10)
+			entries, err = ss.GetGroupLeaderboard(ctx, chatID, "weekly", 10)
 		}
 	}
-
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load leaderboard.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
-		return sendErr
+		return "", norm, err
 	}
 
 	var b strings.Builder
@@ -329,13 +391,54 @@ func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			}
 		}
 	}
-	b.WriteString("\n<i>Tip: /leaderboard global · /leaderboard daily · /leaderboard alltime</i>")
+	return strings.TrimRight(b.String(), "\n"), norm, nil
+}
 
-	_, sendErr := c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
-		ParseMode: "HTML",
-		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	text, activeTab, err := buildLeaderboardHTML(ctx, m.ChatId, Args(m))
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load leaderboard.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		ParseMode:   "HTML",
+		ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		ReplyMarkup: leaderboardTabKeyboard(activeTab, m.ChatId < 0),
 	})
 	return sendErr
+}
+
+func handleLeaderboardCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery, tab string) error {
+	if c == nil || cb == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	text, activeTab, err := buildLeaderboardHTML(ctx, cb.ChatId, tab)
+	if err != nil {
+		_ = cb.Answer(c, "⚠️ Failed to load leaderboard.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		return nil
+	}
+
+	_, editErr := c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: leaderboardTabKeyboard(activeTab, cb.ChatId < 0),
+	})
+	if editErr != nil && !strings.Contains(strings.ToLower(editErr.Error()), "message is not modified") {
+		_, _ = c.SendMessage(cb.ChatId, text, &gotdbot.SendMessageOpts{
+			ParseMode:   "HTML",
+			ReplyMarkup: leaderboardTabKeyboard(activeTab, cb.ChatId < 0),
+		})
+	}
+	_ = cb.Answer(c, "🏆 Leaderboard updated", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	return nil
 }
 
 func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -382,40 +485,62 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	if opponentID == 0 && opponentUsername == "" {
-		_, err := c.SendMessage(m.ChatId, "⚔️ <b>1v1 Blitz Duel</b>\nReply to someone with <code>/duel [wager]</code> or use <code>/duel @username [wager]</code> (0–100 coins).", &gotdbot.SendMessageOpts{
+		_, err := c.SendMessage(m.ChatId, "⚔️ <b>1v1 Blitz Duel</b>\nReply to a player with <code>/duel [wager]</code> or use <code>/duel @username [wager]</code> (0–100 coins).", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
 
-	sess, err := dm.CreateChallenge(m.ChatId, challengerID, challengerName, opponentID, opponentName, opponentUsername, wager, func(expired *games.DuelSession) {
+	return sendDuelChallenge(c, m.ChatId, m.Id, challengerID, challengerName, opponentID, opponentName, opponentUsername, wager)
+}
+
+func sendDuelChallenge(
+	c *gotdbot.Client,
+	chatID, replyToMsgID int64,
+	challengerID int64, challengerName string,
+	opponentID int64, opponentName, opponentUsername string,
+	wager int64,
+) error {
+	dm := getDuelManager()
+	if dm == nil {
+		return nil
+	}
+	sess, err := dm.CreateChallenge(chatID, challengerID, challengerName, opponentID, opponentName, opponentUsername, wager, func(expired *games.DuelSession) {
 		_, _ = c.SendMessage(expired.ChatID, "⌛ Duel challenge expired without acceptance.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	})
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-		})
+		opts := &gotdbot.SendMessageOpts{ParseMode: "HTML"}
+		if replyToMsgID > 0 {
+			opts.ReplyTo = &gotdbot.InputMessageReplyToMessage{MessageId: replyToMsgID}
+		}
+		_, sendErr := c.SendMessage(chatID, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), opts)
 		return sendErr
 	}
 
 	targetLabel := html.EscapeString(opponentName)
-	if targetLabel == "" && opponentUsername != "" {
+	if opponentID > 0 {
+		if targetLabel == "" {
+			targetLabel = fmt.Sprintf("Player %d", opponentID)
+		}
+		targetLabel = fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, opponentID, targetLabel)
+	} else if opponentUsername != "" {
 		targetLabel = "@" + html.EscapeString(opponentUsername)
 	}
-	wagerLine := "Friendly match (no wager)"
+
+	wagerLine := "🤝 <b>Match Type:</b> Friendly Match (No Wager)"
 	if wager > 0 {
-		wagerLine = fmt.Sprintf("🪙 Wager: <code>%d</code> coins each (Winner takes <code>%d</code>)", wager, wager*2)
+		wagerLine = fmt.Sprintf("🪙 <b>Wager:</b> <code>%d</code> 🪙  ·  <b>Winner Pot:</b> <code>%d</code> 🪙", wager, wager*2)
 	}
 
 	text := fmt.Sprintf(
-		"⚔️ <b>1v1 BLITZ DUEL CHALLENGE!</b>\n\n"+
-			"👤 <b>Challenger:</b> %s\n"+
-			"🎯 <b>Opponent:</b> %s\n"+
+		"⚔️ <b>1v1 BLITZ DUEL CHALLENGE</b>\n\n"+
+			"🔵 <b>Challenger:</b> <a href=\"tg://user?id=%d\">%s</a>\n"+
+			"🔴 <b>Opponent:</b> %s\n"+
 			"%s\n"+
-			"⏱ <b>Duration:</b> 60 seconds · Same 8×8 grid!\n\n"+
-			"Tap <b>Accept Duel</b> or send <code>/accept</code> within 60s.",
+			"⏱ <b>Format:</b> 60s Sprint · Shared 8×8 Grid\n\n"+
+			"<i>Expires in 60 seconds. Tap below or send /accept.</i>",
+		challengerID,
 		html.EscapeString(challengerName),
 		targetLabel,
 		wagerLine,
@@ -429,15 +554,23 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_duel_accept:" + sess.ID)},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
+				{
+					Text:  "❌ Decline",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_duel_decline:" + sess.ID)},
+					Style: gotdbot.ButtonStyleDanger{},
+				},
 			},
 		},
 	}
 
-	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	opts := &gotdbot.SendMessageOpts{
 		ParseMode:   "HTML",
-		ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		ReplyMarkup: kb,
-	})
+	}
+	if replyToMsgID > 0 {
+		opts.ReplyTo = &gotdbot.InputMessageReplyToMessage{MessageId: replyToMsgID}
+	}
+	_, sendErr := c.SendMessage(chatID, text, opts)
 	return sendErr
 }
 
@@ -481,11 +614,79 @@ func handleDuelAcceptCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQu
 
 	sess, err := startAcceptedDuel(c, cb.ChatId, duelID, accepterID, accepterName, accepterUser)
 	if err != nil {
-		_ = cb.Answer(c, "⚠️ "+err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		msg := err.Error()
+		if errors.Is(err, games.ErrDuelNotOpponent) {
+			msg = "Only the challenged player can accept this duel."
+		}
+		_ = cb.Answer(c, "⚠️ "+msg, &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 		return nil
 	}
 	_ = cb.Answer(c, "⚔️ Duel started! Find words fast!", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 	return postDuelBoard(c, sess)
+}
+
+func handleDuelDeclineCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery, duelID string) error {
+	if c == nil || cb == nil {
+		return nil
+	}
+	dm := getDuelManager()
+	if dm == nil {
+		_ = cb.Answer(c, "⚠️ Duel manager unavailable.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	uid := cb.SenderUserId
+	username := ""
+	actorName := fmt.Sprintf("Player %d", uid)
+	if u, err := c.GetUser(uid); err == nil && u != nil {
+		if u.FirstName != "" {
+			actorName = u.FirstName
+		}
+		if u.Usernames != nil && len(u.Usernames.ActiveUsernames) > 0 {
+			username = u.Usernames.ActiveUsernames[0]
+		}
+	}
+
+	_, err := dm.DeclineChallenge(cb.ChatId, duelID, uid, username)
+	if err != nil {
+		msg := err.Error()
+		if errors.Is(err, games.ErrDuelNotOpponent) {
+			msg = "Only the challenger or challenged player can decline this duel."
+		}
+		_ = cb.Answer(c, "⚠️ "+msg, &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	_ = cb.Answer(c, "❌ Duel declined.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, fmt.Sprintf("❌ <b>Duel Cancelled</b> by %s.", html.EscapeString(actorName)), &gotdbot.EditMessageTextOpts{
+		ParseMode: "HTML",
+	})
+	return nil
+}
+
+func handleDuelRematchCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery, payload string) error {
+	if c == nil || cb == nil {
+		return nil
+	}
+	parts := strings.Split(payload, ":")
+	if len(parts) < 2 {
+		_ = cb.Answer(c, "⚠️ Invalid rematch request.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	oppID, _ := strconv.ParseInt(parts[0], 10, 64)
+	wager, _ := strconv.ParseInt(parts[1], 10, 64)
+	if oppID <= 0 || oppID == cb.SenderUserId {
+		_ = cb.Answer(c, "⚠️ Use /duel to challenge an opponent.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+	challengerName := fmt.Sprintf("Player %d", cb.SenderUserId)
+	if u, err := c.GetUser(cb.SenderUserId); err == nil && u != nil && u.FirstName != "" {
+		challengerName = u.FirstName
+	}
+	oppName := fmt.Sprintf("Player %d", oppID)
+	if u, err := c.GetUser(oppID); err == nil && u != nil && u.FirstName != "" {
+		oppName = u.FirstName
+	}
+	_ = cb.Answer(c, "⚔️ Sending rematch challenge...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	return sendDuelChallenge(c, cb.ChatId, 0, cb.SenderUserId, challengerName, oppID, oppName, "", wager)
 }
 
 func startAcceptedDuel(c *gotdbot.Client, chatID int64, duelID string, accepterID int64, accepterName, accepterUser string) (*games.DuelSession, error) {
@@ -514,12 +715,13 @@ func postDuelBoard(c *gotdbot.Client, sess *games.DuelSession) error {
 	}
 	summary := sess.Game.SummaryLocked(false)
 	summary.ChatID = sess.ChatID
+	summary.ModeLabel = "1v1 DUEL"
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "⚔️ <b>BLITZ DUEL LIVE! (60s)</b>\n")
 	fmt.Fprintf(&b, "🔵 %s vs 🔴 %s\n", html.EscapeString(sess.ChallengerName), html.EscapeString(sess.OpponentName))
 	if sess.Wager > 0 {
-		fmt.Fprintf(&b, "🪙 Pot: <code>%d</code> coins\n", sess.Wager*2)
+		fmt.Fprintf(&b, "🪙 Pot: <code>%d</code> 🪙\n", sess.Wager*2)
 	}
 	fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n\n", html.EscapeString(sess.Game.Category))
 	b.WriteString("<b>Target Words:</b>\n")
@@ -581,11 +783,11 @@ func processDuelGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) {
 		return
 	}
 
-	tag := "⚔️"
+	prefix := "⚔️"
 	if res.IsBonus {
-		tag = "🌟"
+		prefix = "✨"
 	}
-	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> found <code>%s</code> (+%d pts) · Score: <code>%d</code>", tag, html.EscapeString(name), html.EscapeString(res.Word), res.Points, res.PlayerScore), &gotdbot.SendMessageOpts{
+	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> found <code>%s</code> (+%d pts) · <code>%d/%d</code>", prefix, html.EscapeString(name), html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -603,18 +805,18 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 
 	var b strings.Builder
 	b.WriteString("⚔️ <b>1v1 BLITZ DUEL COMPLETE!</b>\n\n")
-	fmt.Fprintf(&b, "🔵 <b>%s:</b> <code>%d</code> pts (%d targets)\n", html.EscapeString(summary.ChallengerName), summary.ScoreChallenger, summary.TargetsChallenger)
-	fmt.Fprintf(&b, "🔴 <b>%s:</b> <code>%d</code> pts (%d targets)\n\n", html.EscapeString(summary.OpponentName), summary.ScoreOpponent, summary.TargetsOpponent)
+	fmt.Fprintf(&b, "🔵 <b>%s:</b> %d words (<code>%d</code> pts)\n", html.EscapeString(summary.ChallengerName), summary.TargetsChallenger, summary.ScoreChallenger)
+	fmt.Fprintf(&b, "🔴 <b>%s:</b> %d words (<code>%d</code> pts)\n\n", html.EscapeString(summary.OpponentName), summary.TargetsOpponent, summary.ScoreOpponent)
 
 	if summary.IsDraw {
 		b.WriteString("🤝 <b>Result:</b> Exact Draw!")
 		if summary.Wager > 0 {
-			fmt.Fprintf(&b, " Each player refunded <code>%d</code> 🪙.", summary.Wager)
+			fmt.Fprintf(&b, " Both players refunded <code>%d</code> 🪙.", summary.Wager)
 		}
 	} else {
 		fmt.Fprintf(&b, "🏆 <b>Winner:</b> %s!", html.EscapeString(summary.WinnerName))
 		if summary.Wager > 0 {
-			fmt.Fprintf(&b, " Won <code>%d</code> 🪙!", summary.Wager*2)
+			fmt.Fprintf(&b, " Payout: <code>+%d</code> 🪙!", summary.Wager*2)
 		}
 	}
 
@@ -625,56 +827,129 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 				if uid == summary.OpponentID {
 					pName = summary.OpponentName
 				}
-				fmt.Fprintf(&b, "\n🏅 <b>%s</b> unlocked: %s", html.EscapeString(pName), games.FormatUnlockedBadgesInline(badges))
+				fmt.Fprintf(&b, "\n🏅 <b>New Badge Unlocked (%s):</b> %s", html.EscapeString(pName), games.FormatUnlockedBadgesInline(badges))
 			}
 		}
 	}
 
-	_, _ = c.SendMessage(summary.ChatID, b.String(), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	rematchData := fmt.Sprintf("wg_duel_rematch:%d:%d", summary.OpponentID, summary.Wager)
+	kb := &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "⚔️ Rematch",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(rematchData)},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+
+	_, _ = c.SendMessage(summary.ChatID, b.String(), &gotdbot.SendMessageOpts{
+		ParseMode:   "HTML",
+		ReplyMarkup: kb,
+	})
+}
+
+func buildBadgesHTML(ctx context.Context, uid int64, name string) (string, error) {
+	ss := games.DefaultManager.StatsStore()
+	if ss == nil {
+		return "ℹ️ Badges are currently unavailable.", nil
+	}
+	st, err := ss.GetPlayerStats(ctx, uid)
+	if err != nil {
+		return "", err
+	}
+	owned := make(map[string]bool, len(st.UnlockedBadges))
+	for _, id := range st.UnlockedBadges {
+		owned[id] = true
+	}
+
+	var unlockedLines, lockedLines []string
+	for _, badge := range games.AllBadges {
+		if owned[badge.ID] {
+			unlockedLines = append(unlockedLines, fmt.Sprintf("✅ %s <b>%s</b> — %s", badge.Emoji, html.EscapeString(badge.Title), html.EscapeString(badge.Description)))
+		} else {
+			cur, target := games.BadgeProgress(st, badge.ID)
+			lockedLines = append(lockedLines, fmt.Sprintf("🔒 %s <b>%s</b> (<code>%d/%d</code>) — %s", badge.Emoji, html.EscapeString(badge.Title), cur, target, html.EscapeString(badge.Description)))
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "🎒 <b>Achievement Badges — %s</b>\n", html.EscapeString(name))
+	if len(unlockedLines) > 0 {
+		b.WriteString("\n<b>Unlocked:</b>\n")
+		b.WriteString(strings.Join(unlockedLines, "\n"))
+		b.WriteByte('\n')
+	}
+	if len(lockedLines) > 0 {
+		b.WriteString("\n<b>Locked:</b>\n")
+		b.WriteString(strings.Join(lockedLines, "\n"))
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 func badgesHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if c == nil || m == nil {
 		return nil
 	}
-	ss := games.DefaultManager.StatsStore()
-	if ss == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Badges are currently unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
-		return err
-	}
 	uid := m.SenderID()
-	name := firstName(c, m)
 	if uid <= 0 {
 		return nil
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	st, err := ss.GetPlayerStats(ctx, uid)
+
+	text, err := buildBadgesHTML(ctx, uid, firstName(c, m))
 	if err != nil {
 		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load badges.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-
-	owned := make(map[string]bool, len(st.UnlockedBadges))
-	for _, id := range st.UnlockedBadges {
-		owned[id] = true
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "🏅 <b>Achievement Badges — %s</b>\n\n", html.EscapeString(name))
-	for _, badge := range games.AllBadges {
-		if owned[badge.ID] {
-			fmt.Fprintf(&b, "✅ %s <b>%s</b> — %s\n", badge.Emoji, html.EscapeString(badge.Title), html.EscapeString(badge.Description))
-		} else {
-			cur, target := games.BadgeProgress(st, badge.ID)
-			fmt.Fprintf(&b, "🔒 %s <b>%s</b> (<code>%d/%d</code>) — %s\n", badge.Emoji, html.EscapeString(badge.Title), cur, target, html.EscapeString(badge.Description))
-		}
-	}
-
-	_, sendErr := c.SendMessage(m.ChatId, strings.TrimRight(b.String(), "\n"), &gotdbot.SendMessageOpts{
+	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
 	return sendErr
+}
+
+func handleBadgesCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery) error {
+	if c == nil || cb == nil {
+		return nil
+	}
+	name := fmt.Sprintf("Player %d", cb.SenderUserId)
+	if u, err := c.GetUser(cb.SenderUserId); err == nil && u != nil && u.FirstName != "" {
+		name = u.FirstName
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	text, err := buildBadgesHTML(ctx, cb.SenderUserId, name)
+	if err != nil {
+		_ = cb.Answer(c, "⚠️ Failed to load badges.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		return nil
+	}
+	_ = cb.Answer(c, "🎒 Loaded your badges", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	_, _ = c.SendMessage(cb.ChatId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	return nil
+}
+
+func wordGridGuideHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	text := "🎮 <b>Word Grid Quick-Start Guide</b>\n\n" +
+		"<b>Play Modes:</b>\n" +
+		"• <code>/new</code> — Start a group 8×8 Word Grid round\n" +
+		"• <code>/daily</code> — Play today's shared Daily Challenge (IST)\n" +
+		"• <code>/duel [wager]</code> — Challenge a player to a 60s 1v1 Blitz Duel\n\n" +
+		"<b>Helpers &amp; Progression:</b>\n" +
+		"• <code>/hint</code> — Spend coins for a private letter+coordinate hint\n" +
+		"• <code>/define &lt;word&gt;</code> — Look up any Word Grid word\n" +
+		"• <code>/leaderboard</code> — Group, Global &amp; Daily Top 10 rankings\n" +
+		"• <code>/badges</code> · <code>/mystats</code> · <code>/balance</code> — Badges, stats &amp; coin wallet"
+	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		ParseMode: "HTML",
+		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
 }

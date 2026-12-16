@@ -10,12 +10,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -28,29 +30,36 @@ import (
 
 const (
 	gridImageSize      = 960
-	gridOuterMargin    = 32
-	gridCellSize       = (gridImageSize - 2*gridOuterMargin) / GridSize // 112px
-	gridBoardSpan      = gridCellSize * GridSize                        // 896px
+	gridLeftMargin     = 64
+	gridTopMargin      = 64
+	gridCellSize       = 104                         // (960 - 2*64) / 8 = 104px
+	gridBoardSpan      = gridCellSize * GridSize     // 832px
 	gridCornerRad      = 20
-	capsuleRadius      = 32.0
-	gridFontSizePt     = 44.0
+	capsuleRadius      = 30.0
+	gridFontSizePt     = 42.0
+	headerFontSizePt   = 22.0
+	footerFontSizePt   = 20.0
 	renderAcquireLimit = 5 * time.Second
 )
 
 var (
-	gridBgColor     = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	gridLineColor   = color.NRGBA{R: 216, G: 222, B: 233, A: 255} // #D8DEE9
-	gridBorderColor = color.NRGBA{R: 203, G: 213, B: 225, A: 255}
-	gridLetterColor = color.NRGBA{R: 30, G: 41, B: 59, A: 255} // #1E293B
+	gridBgColor       = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	gridLineColor     = color.NRGBA{R: 216, G: 222, B: 233, A: 255} // #D8DEE9
+	gridBorderColor   = color.NRGBA{R: 203, G: 213, B: 225, A: 255}
+	gridLetterColor   = color.NRGBA{R: 30, G: 41, B: 59, A: 255}    // #1E293B
+	gridCoordColor    = color.NRGBA{R: 100, G: 116, B: 139, A: 255} // #64748B
+	gridPillBgColor   = color.NRGBA{R: 241, G: 245, B: 249, A: 255} // #F1F5F9
+	gridPillTextColor = color.NRGBA{R: 51, G: 65, B: 85, A: 255}    // #334155
+	missedHighlight   = color.NRGBA{R: 251, G: 113, B: 133, A: 95}  // subtle coral/rose for missed words
 
 	// Rotating semi-transparent pastel palette for found word capsules (alpha ~115).
 	pastelHighlightPalette = []color.NRGBA{
-		{R: 244, G: 114, B: 182, A: 115}, // soft pink
-		{R: 96, G: 165, B: 250, A: 115},  // soft blue
-		{R: 74, G: 222, B: 128, A: 115},  // soft green
-		{R: 251, G: 146, B: 60, A: 115},  // soft orange
-		{R: 167, G: 139, B: 250, A: 115}, // soft purple
 		{R: 45, G: 212, B: 191, A: 115},  // soft teal
+		{R: 74, G: 222, B: 128, A: 115},  // soft emerald
+		{R: 251, G: 146, B: 60, A: 115},  // soft amber/orange
+		{R: 96, G: 165, B: 250, A: 115},  // soft blue
+		{R: 244, G: 114, B: 182, A: 115}, // soft pink
+		{R: 167, G: 139, B: 250, A: 115}, // soft purple
 	}
 
 	// Bounded semaphore limiting concurrent board PNG renders across all groups.
@@ -77,11 +86,12 @@ func loadGridFont() (*opentype.Font, error) {
 	return parsedGridFont, nil
 }
 
-func getBaseGridImage() *image.RGBA {
+func getBaseGridImage(otf *opentype.Font) *image.RGBA {
 	baseGridOnce.Do(func() {
 		img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
 		draw.Draw(img, img.Bounds(), &image.Uniform{C: gridBgColor}, image.Point{}, draw.Src)
 		drawGridLinesAndRoundedBorder(img)
+		drawCoordinateHeaders(img, otf)
 		baseGridImg = img
 	})
 	return baseGridImg
@@ -136,7 +146,7 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 	}
 	defer face.Close()
 
-	base := getBaseGridImage()
+	base := getBaseGridImage(otf)
 	img := image.NewRGBA(base.Bounds())
 	copy(img.Pix, base.Pix)
 
@@ -170,8 +180,19 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		drawCapsule(img, x1, y1, x2, y2, capsuleRadius, col)
 	}
 
+	// On round/duel completion, reveal missed target words with a subtle coral/rose accent.
+	if summary.RevealAll {
+		for _, pw := range summary.TargetWords {
+			if pw == nil || pw.Found {
+				continue
+			}
+			x1, y1 := cellCenter(pw.StartRow, pw.StartCol)
+			x2, y2 := cellCenter(pw.EndRow, pw.EndCol)
+			drawCapsule(img, x1, y1, x2, y2, capsuleRadius, missedHighlight)
+		}
+	}
+
 	// Draw anti-aliased uppercase letters on top of grid lines and pastel capsules.
-	// Use 'H' cap-height midpoint so letters with descenders (like 'Q') stay aligned on the same baseline.
 	var refMidY fixed.Int26_6
 	hasRefMidY := false
 	if hBounds, _, ok := face.GlyphBounds('H'); ok {
@@ -211,6 +232,9 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		}
 	}
 
+	// Draw compact mode & progress footer strip below the board.
+	drawModeFooterStrip(img, otf, summary)
+
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return nil, err
@@ -218,17 +242,138 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 	return buf.Bytes(), nil
 }
 
+func drawCoordinateHeaders(img *image.RGBA, otf *opentype.Font) {
+	if otf == nil {
+		return
+	}
+	face, err := opentype.NewFace(otf, &opentype.FaceOptions{
+		Size:    headerFontSizePt,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return
+	}
+	defer face.Close()
+
+	drawer := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(gridCoordColor),
+		Face: face,
+	}
+
+	// A-H column headers centered above each column.
+	for c := 0; c < GridSize; c++ {
+		label := string(rune('A' + c))
+		cx, _ := cellCenter(0, c)
+		adv := drawer.MeasureString(label)
+		drawer.Dot = fixed.Point26_6{
+			X: fixed.I(int(math.Round(cx))) - adv/2,
+			Y: fixed.I(gridTopMargin - 20),
+		}
+		drawer.DrawString(label)
+	}
+
+	// 1-8 row headers centered left of each row.
+	for r := 0; r < GridSize; r++ {
+		label := string(rune('1' + r))
+		_, cy := cellCenter(r, 0)
+		adv := drawer.MeasureString(label)
+		drawer.Dot = fixed.Point26_6{
+			X: fixed.I(gridLeftMargin/2) - adv/2,
+			Y: fixed.I(int(math.Round(cy))) + fixed.I(7),
+		}
+		drawer.DrawString(label)
+	}
+}
+
+func resolveModeBadgeText(summary *RoundSummary) string {
+	if summary == nil {
+		return "STANDARD"
+	}
+	if m := strings.TrimSpace(summary.ModeLabel); m != "" {
+		return strings.ToUpper(m)
+	}
+	switch strings.ToLower(strings.TrimSpace(summary.Difficulty)) {
+	case DifficultyHard:
+		return "HARD"
+	case DifficultyEasy:
+		return "EASY"
+	default:
+		return "STANDARD"
+	}
+}
+
+func drawModeFooterStrip(img *image.RGBA, otf *opentype.Font, summary *RoundSummary) {
+	if otf == nil || summary == nil {
+		return
+	}
+	face, err := opentype.NewFace(otf, &opentype.FaceOptions{
+		Size:    footerFontSizePt,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return
+	}
+	defer face.Close()
+
+	total := summary.TotalTargets
+	if total <= 0 {
+		total = TargetWordCount
+	}
+	modeLabel := resolveModeBadgeText(summary)
+	progressLabel := fmt.Sprintf("%d/%d FOUND", summary.TargetsFound, total)
+
+	pillY := gridTopMargin + gridBoardSpan + 14
+	pillH := 36
+	pillX := gridLeftMargin
+	pillW := gridBoardSpan
+
+	drawRoundedRectFill(img, pillX, pillY, pillX+pillW, pillY+pillH, 12, gridPillBgColor)
+
+	drawer := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(gridPillTextColor),
+		Face: face,
+	}
+	textY := fixed.I(pillY + 25)
+
+	drawer.Dot = fixed.Point26_6{
+		X: fixed.I(pillX + 16),
+		Y: textY,
+	}
+	drawer.DrawString(modeLabel)
+
+	progWidth := drawer.MeasureString(progressLabel)
+	drawer.Dot = fixed.Point26_6{
+		X: fixed.I(pillX+pillW-16) - progWidth,
+		Y: textY,
+	}
+	drawer.DrawString(progressLabel)
+}
+
+func drawRoundedRectFill(img *image.RGBA, x0, y0, x1, y1, r int, c color.NRGBA) {
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if insideRoundedRect(x, y, x0, y0, x1, y1, r) {
+				blendPixel(img, x, y, c)
+			}
+		}
+	}
+}
+
 func cellCenter(row, col int) (float64, float64) {
-	cx := float64(gridOuterMargin+col*gridCellSize) + float64(gridCellSize)/2.0
-	cy := float64(gridOuterMargin+row*gridCellSize) + float64(gridCellSize)/2.0
+	cx := float64(gridLeftMargin+col*gridCellSize) + float64(gridCellSize)/2.0
+	cy := float64(gridTopMargin+row*gridCellSize) + float64(gridCellSize)/2.0
 	return cx, cy
 }
 
 func drawGridLinesAndRoundedBorder(img *image.RGBA) {
-	x0 := gridOuterMargin
-	y0 := gridOuterMargin
-	x1 := gridOuterMargin + gridBoardSpan
-	y1 := gridOuterMargin + gridBoardSpan
+	x0 := gridLeftMargin
+	y0 := gridTopMargin
+	x1 := gridLeftMargin + gridBoardSpan
+	y1 := gridTopMargin + gridBoardSpan
 
 	// Internal symmetric 2px vertical & horizontal grid lines clipped to the rounded rectangle.
 	for i := 1; i < GridSize; i++ {
