@@ -7,6 +7,7 @@
 package games
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -15,23 +16,26 @@ const (
 	maxRecentCategoriesPerChat = 2
 	maxRecentWordsPerChat      = 30
 	maxTrackedHistoryChats     = 512
+	snapshotCoalesceInterval   = 1 * time.Second
 )
 
 // GameManager coordinates active per-chat Word Grid rounds without holding a global lock during gameplay.
 type GameManager struct {
-	mu               sync.RWMutex
-	games            map[int64]*WordGridGame
-	lastEndedAt      map[int64]time.Time
-	recentCategories map[int64][]string
-	recentWords      map[int64][]string
-	roundTimeout     time.Duration
-	finalClueWindow  time.Duration
-	editInterval     time.Duration
-	newGameCooldown  time.Duration
+	mu                sync.RWMutex
+	games             map[int64]*WordGridGame
+	lastEndedAt       map[int64]time.Time
+	recentCategories  map[int64][]string
+	recentWords       map[int64][]string
+	roundTimeout      time.Duration
+	finalClueWindow   time.Duration
+	editInterval      time.Duration
+	newGameCooldown   time.Duration
 	onFinalClue       map[int64]func(summary *RoundSummary)
 	quietInvalid      map[int64]bool
 	groupCoinCooldown map[int64]time.Time
 	stateStore        StateStore
+	activeStore       *ActiveGameStore
+	settingsStore     *ChatSettingsStore
 }
 
 // DefaultManager is the global Word Grid game manager.
@@ -82,6 +86,37 @@ func (m *GameManager) AttachStateStore(store StateStore) {
 	m.mu.Unlock()
 }
 
+// AttachActiveStore configures MongoDB/in-memory active round snapshot persistence.
+func (m *GameManager) AttachActiveStore(store *ActiveGameStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.activeStore = store
+	m.mu.Unlock()
+}
+
+// AttachSettingsStore configures per-group Word Grid settings storage.
+func (m *GameManager) AttachSettingsStore(store *ChatSettingsStore) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.settingsStore = store
+	m.mu.Unlock()
+}
+
+// SettingsStore returns the attached ChatSettingsStore (may be nil).
+func (m *GameManager) SettingsStore() *ChatSettingsStore {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	s := m.settingsStore
+	m.mu.RUnlock()
+	return s
+}
+
 // PopInterruptedChats returns and clears any chat IDs that had active games before a restart.
 func (m *GameManager) PopInterruptedChats() []int64 {
 	if m == nil {
@@ -104,9 +139,17 @@ func (m *GameManager) IsQuietInvalid(chatID int64) bool {
 	m.mu.RLock()
 	val, cached := m.quietInvalid[chatID]
 	store := m.stateStore
+	settingsStore := m.settingsStore
 	m.mu.RUnlock()
 	if cached {
 		return val
+	}
+	if settingsStore != nil {
+		s := settingsStore.GetSettings(context.Background(), chatID)
+		m.mu.Lock()
+		m.quietInvalid[chatID] = s.QuietInvalid
+		m.mu.Unlock()
+		return s.QuietInvalid
 	}
 	if store != nil {
 		if persisted, ok := store.GetQuietInvalid(chatID); ok {
@@ -127,7 +170,13 @@ func (m *GameManager) SetQuietInvalid(chatID int64, quiet bool) {
 	m.mu.Lock()
 	m.quietInvalid[chatID] = quiet
 	store := m.stateStore
+	settingsStore := m.settingsStore
 	m.mu.Unlock()
+	if settingsStore != nil {
+		cur := settingsStore.GetSettings(context.Background(), chatID)
+		cur.QuietInvalid = quiet
+		settingsStore.SaveSettings(context.Background(), cur)
+	}
 	if store != nil {
 		store.SetQuietInvalid(chatID, quiet)
 	}
@@ -175,6 +224,7 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	endedAt := m.lastEndedAt[chatID]
 	recentCats := append([]string(nil), m.recentCategories[chatID]...)
 	recentWordList := append([]string(nil), m.recentWords[chatID]...)
+	settingsStore := m.settingsStore
 	m.mu.RUnlock()
 
 	if existing != nil {
@@ -191,10 +241,23 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		recentWordSet[w] = struct{}{}
 	}
 
-	game, err := NewWordGridGameWithHistory(chatID, nil, recentCats, recentWordSet)
+	roundOpts := RoundOptions{Difficulty: DifficultyNormal}
+	roundTimeout := m.roundTimeout
+	if settingsStore != nil {
+		s := settingsStore.GetSettings(context.Background(), chatID)
+		roundOpts.Difficulty = s.Difficulty
+		roundOpts.EnabledCategories = s.EnabledCategoryNames()
+		if roundTimeout >= 5*time.Minute && s.RoundDurationMinutes >= 5 {
+			roundTimeout = time.Duration(s.RoundDurationMinutes) * time.Minute
+		}
+	}
+
+	game, err := NewWordGridGameWithOptions(chatID, nil, recentCats, recentWordSet, roundOpts)
 	if err != nil {
 		return nil, err
 	}
+	game.RoundTimeout = roundTimeout
+	game.Deadline = time.Now().Add(roundTimeout)
 	game.onTimeout = onTimeout
 
 	m.mu.Lock()
@@ -409,6 +472,12 @@ func (m *GameManager) SetBoardMessage(chatID, msgID int64, isText bool) {
 		}
 		g.BoardIsText = isText
 		g.Ready = true
+		timeout := g.RoundTimeout
+		if timeout <= 0 {
+			timeout = m.roundTimeout
+		}
+		g.Deadline = time.Now().Add(timeout)
+		m.scheduleSnapshotPersistLocked(g)
 	}
 	g.mu.Unlock()
 }
@@ -488,6 +557,7 @@ func (m *GameManager) AbortGame(chatID int64) {
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
+	m.deleteSnapshotAsync(chatID)
 
 	if g == nil {
 		return
@@ -497,6 +567,7 @@ func (m *GameManager) AbortGame(chatID int64) {
 	g.editSeq++
 	stopTimersLocked(g)
 	g.mu.Unlock()
+	m.deleteSnapshotAsync(chatID)
 }
 
 // EndGame terminates an active round early and returns its final RoundSummary.
@@ -514,6 +585,7 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
+	m.deleteSnapshotAsync(chatID)
 
 	if g == nil {
 		return nil, false
@@ -578,11 +650,13 @@ func (m *GameManager) ProcessGuess(
 		if store != nil {
 			store.RemoveActiveChat(chatID)
 		}
+		m.deleteSnapshotAsync(chatID)
 		return outcome, summary
 	}
 
 	g.dirtyBoard = true
 	m.scheduleBoardEditLocked(g, onBoardEdit)
+	m.scheduleSnapshotPersistLocked(g)
 	g.mu.Unlock()
 	return outcome, nil
 }
@@ -600,7 +674,12 @@ func stopTimersLocked(g *WordGridGame) {
 		g.finalClueTimer.Stop()
 		g.finalClueTimer = nil
 	}
+	if g.snapshotTimer != nil {
+		g.snapshotTimer.Stop()
+		g.snapshotTimer = nil
+	}
 	g.dirtyBoard = false
+	g.snapshotDirty = false
 }
 
 func (m *GameManager) resetInactivityTimerLocked(g *WordGridGame) {
@@ -612,13 +691,19 @@ func (m *GameManager) resetInactivityTimerLocked(g *WordGridGame) {
 		g.finalClueTimer = nil
 	}
 
+	timeout := g.RoundTimeout
+	if timeout <= 0 {
+		timeout = m.roundTimeout
+	}
+	g.Deadline = time.Now().Add(timeout)
+
 	chatID := g.ChatID
-	g.inactivityTimer = time.AfterFunc(m.roundTimeout, func() {
+	g.inactivityTimer = time.AfterFunc(timeout, func() {
 		m.expireGame(chatID, g)
 	})
 
-	if m.finalClueWindow > 0 && m.roundTimeout > m.finalClueWindow && !g.FinalMinuteClue {
-		clueDelay := m.roundTimeout - m.finalClueWindow
+	if m.finalClueWindow > 0 && timeout > m.finalClueWindow && !g.FinalMinuteClue {
+		clueDelay := timeout - m.finalClueWindow
 		g.finalClueTimer = time.AfterFunc(clueDelay, func() {
 			m.triggerFinalClue(chatID, g)
 		})
@@ -665,6 +750,7 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
+	m.deleteSnapshotAsync(chatID)
 
 	target.mu.Lock()
 	if target.Ended {
@@ -680,6 +766,143 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 
 	if cb != nil {
 		cb(chatID, summary)
+	}
+}
+
+// RestoreGame re-registers a persisted ActiveGameSnapshot with its remaining duration.
+func (m *GameManager) RestoreGame(
+	snap ActiveGameSnapshot,
+	remaining time.Duration,
+	onTimeout func(chatID int64, summary *RoundSummary),
+) *WordGridGame {
+	if m == nil || snap.ChatID == 0 || remaining <= 0 {
+		return nil
+	}
+	g := GameFromSnapshot(snap)
+	g.RoundTimeout = remaining
+	g.Deadline = time.Now().Add(remaining)
+	g.onTimeout = onTimeout
+	if m.finalClueWindow > 0 && remaining <= m.finalClueWindow {
+		g.FinalMinuteClue = true
+	}
+
+	m.mu.Lock()
+	if m.games[snap.ChatID] != nil {
+		m.mu.Unlock()
+		return nil
+	}
+	m.games[snap.ChatID] = g
+	store := m.stateStore
+	m.mu.Unlock()
+
+	if store != nil {
+		store.AddActiveChat(snap.ChatID)
+	}
+
+	g.mu.Lock()
+	m.resetInactivityTimerLocked(g)
+	g.mu.Unlock()
+
+	return g
+}
+
+func (m *GameManager) scheduleSnapshotPersistLocked(g *WordGridGame) {
+	if m == nil || g == nil || g.Ended || !g.Ready {
+		return
+	}
+	m.mu.RLock()
+	activeStore := m.activeStore
+	m.mu.RUnlock()
+	if activeStore == nil {
+		return
+	}
+
+	g.snapshotDirty = true
+	if g.lastSnapshotAt.IsZero() || time.Since(g.lastSnapshotAt) >= snapshotCoalesceInterval {
+		if g.snapshotTimer != nil {
+			g.snapshotTimer.Stop()
+			g.snapshotTimer = nil
+		}
+		g.snapshotDirty = false
+		g.lastSnapshotAt = time.Now()
+		snap := g.SnapshotLocked()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = activeStore.UpsertSnapshot(ctx, snap)
+		}()
+		return
+	}
+	if g.snapshotTimer != nil {
+		return
+	}
+	delay := snapshotCoalesceInterval - time.Since(g.lastSnapshotAt)
+	if delay <= 0 {
+		delay = snapshotCoalesceInterval
+	}
+	g.snapshotTimer = time.AfterFunc(delay, func() {
+		g.mu.Lock()
+		g.snapshotTimer = nil
+		if g.Ended || !g.snapshotDirty {
+			g.mu.Unlock()
+			return
+		}
+		g.snapshotDirty = false
+		g.lastSnapshotAt = time.Now()
+		snap := g.SnapshotLocked()
+		g.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = activeStore.UpsertSnapshot(ctx, snap)
+	})
+}
+
+func (m *GameManager) deleteSnapshotAsync(chatID int64) {
+	if m == nil || chatID == 0 {
+		return
+	}
+	m.mu.RLock()
+	activeStore := m.activeStore
+	m.mu.RUnlock()
+	if activeStore == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = activeStore.DeleteSnapshot(ctx, chatID)
+	}()
+}
+
+// FlushSnapshots synchronously persists all active rounds to ActiveGameStore on graceful shutdown.
+func (m *GameManager) FlushSnapshots(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	activeStore := m.activeStore
+	activeGames := make([]*WordGridGame, 0, len(m.games))
+	for _, g := range m.games {
+		if g != nil {
+			activeGames = append(activeGames, g)
+		}
+	}
+	m.mu.RUnlock()
+	if activeStore == nil || len(activeGames) == 0 {
+		return
+	}
+
+	for _, g := range activeGames {
+		g.mu.Lock()
+		if g.Ended || !g.Ready {
+			g.mu.Unlock()
+			continue
+		}
+		g.snapshotDirty = false
+		snap := g.SnapshotLocked()
+		g.mu.Unlock()
+		_ = activeStore.UpsertSnapshot(ctx, snap)
 	}
 }
 

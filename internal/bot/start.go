@@ -666,8 +666,12 @@ func startHandler(c *td.Client, m *td.Message) error {
 	banner := nextStartBanner()
 
 	if m.IsPrivate() {
-		if strings.EqualFold(strings.TrimSpace(Args(m)), "help") {
+		payload := strings.TrimSpace(Args(m))
+		if strings.EqualFold(payload, "help") {
 			return sendHelpMainMenu(c, chatID)
+		}
+		if strings.EqualFold(payload, "wordgrid_rules") {
+			return sendWordGridRulesDM(c, chatID)
 		}
 
 		userID := m.SenderID()

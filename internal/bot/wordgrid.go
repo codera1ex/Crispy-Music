@@ -20,8 +20,10 @@ import (
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/games"
+	"github.com/codera1ex/crispy-music/internal/store"
 
 	"github.com/AshokShau/gotdbot"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -31,23 +33,135 @@ const (
 )
 
 func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
-	store := games.NewFileStateStore(filepath.Join("data", "wordgrid_state.json"))
-	games.DefaultManager.AttachStateStore(store)
+	fileStore := games.NewFileStateStore(filepath.Join("data", "wordgrid_state.json"))
+	games.DefaultManager.AttachStateStore(fileStore)
+
+	var db *mongo.Database
+	if store.Instance != nil {
+		db = store.Instance.DB
+	}
+
+	settingsStore := games.NewChatSettingsStore(db)
+	games.DefaultManager.AttachSettingsStore(settingsStore)
+	if db != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := settingsStore.EnsureIndexes(ctx); err != nil {
+				slog.Warn("[WordGrid][Settings] EnsureIndexes failed", "error", err)
+			}
+		}()
+	}
+
+	var activeStore *games.ActiveGameStore
+	if games.IsPersistEnabled() {
+		activeStore = games.NewActiveGameStore(db)
+		games.DefaultManager.AttachActiveStore(activeStore)
+		if db != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := activeStore.EnsureIndexes(ctx); err != nil {
+				slog.Warn("[WordGrid][Persist] EnsureIndexes failed", "error", err)
+			}
+			cancel()
+		}
+	}
+
 	interrupted := games.DefaultManager.PopInterruptedChats()
-	if c == nil || len(interrupted) == 0 {
+	if c == nil {
 		return
 	}
-	go func(chats []int64) {
+
+	go func(chats []int64, as *games.ActiveGameStore) {
 		time.Sleep(2 * time.Second)
+		restored := make(map[int64]bool)
+		if as != nil {
+			restored = recoverWordGridGames(c, as)
+		}
 		for _, chatID := range chats {
-			if chatID >= 0 {
+			if chatID >= 0 || restored[chatID] {
 				continue
 			}
 			if _, err := c.SendMessage(chatID, wordGridRestartNotice, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
 				slog.Warn("[WordGrid] Failed to send restart expiry notice", "chat_id", chatID, "error", err)
 			}
 		}
-	}(interrupted)
+	}(interrupted, activeStore)
+}
+
+func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore) map[int64]bool {
+	restored := make(map[int64]bool)
+	if c == nil || activeStore == nil {
+		return restored
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	snaps, err := activeStore.LoadAllSnapshots(ctx)
+	cancel()
+	if err != nil {
+		slog.Warn("[WordGrid][Persist] LoadAllSnapshots failed", "error", err)
+		return restored
+	}
+
+	for _, snap := range snaps {
+		if snap.ChatID >= 0 {
+			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			continue
+		}
+		remaining := time.Until(snap.Deadline)
+		if remaining <= 0 {
+			// Expired while bot was offline: close round, edit board, delete snapshot, mint NO coins.
+			if snap.BoardMessageID != 0 {
+				expiredMsg := "⏱ <b>Round ended while the bot was restarting.</b>\nSend /new to start a fresh round!"
+				if snap.BoardIsText {
+					_, _ = c.EditMessageText(snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				} else {
+					_, _ = c.EditMessageCaption(snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageCaptionOpts{ParseMode: "HTML"})
+				}
+			}
+			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			continue
+		}
+
+		// Live round: verify board message still exists with one safe Telegram call.
+		if snap.BoardMessageID == 0 {
+			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			continue
+		}
+		if msg, getErr := c.GetMessage(snap.ChatID, snap.BoardMessageID); getErr != nil || msg == nil || msg.Id == 0 {
+			slog.Info("[WordGrid][Persist] Board message missing; aborting snapshot", "chat_id", snap.ChatID, "msg_id", snap.BoardMessageID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			continue
+		}
+
+		g := games.DefaultManager.RestoreGame(snap, remaining, func(_ int64, summary *games.RoundSummary) {
+			if summary == nil {
+				return
+			}
+			go func() {
+				_ = editWordGridBoardMedia(c, summary, false, true)
+				postWordGridSummary(c, summary)
+			}()
+		})
+		if g == nil {
+			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			continue
+		}
+		games.DefaultManager.SetFinalClueHandler(snap.ChatID, func(summary *games.RoundSummary) {
+			if summary == nil {
+				return
+			}
+			_ = editWordGridBoardCaptionOnly(c, summary)
+		})
+		restored[snap.ChatID] = true
+		slog.Info("[WordGrid][Persist] Resumed active round", "chat_id", snap.ChatID, "game_id", snap.GameID, "remaining", remaining.Round(time.Second))
+	}
+	return restored
+}
+
+// ShutdownWordGrid flushes active Word Grid snapshots to storage on graceful shutdown (SIGTERM).
+func ShutdownWordGrid() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	games.DefaultManager.FlushSnapshots(ctx)
 }
 
 func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -168,7 +282,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 
 	gameSummary := game.Summary()
 	caption := formatWordGridBoardHTML(gameSummary)
-	markup := wordGridBoardKeyboard()
+	markup := wordGridBoardKeyboardForClient(c)
 
 	var (
 		msg         *gotdbot.Message
@@ -476,7 +590,7 @@ func editWordGridBoardCaptionOnly(c *gotdbot.Client, summary *games.RoundSummary
 	}
 
 	caption := formatWordGridBoardHTML(summary)
-	markup := wordGridBoardKeyboard()
+	markup := wordGridBoardKeyboardForClient(c)
 	if summary.BoardIsText {
 		_, err := c.EditMessageText(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
@@ -508,7 +622,7 @@ func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keep
 	caption := formatWordGridBoardHTML(summary)
 	var markup gotdbot.ReplyMarkup
 	if keepButton {
-		markup = wordGridBoardKeyboard()
+		markup = wordGridBoardKeyboardForClient(c)
 	}
 
 	if summary.BoardIsText {
@@ -556,18 +670,65 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	})
 }
 
-func wordGridBoardKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {
-	return &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{
-			{
-				{
-					Text:  "🔄 Refresh Grid",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
-					Style: gotdbot.ButtonStylePrimary{},
-				},
-			},
+func wordGridBoardKeyboardForClient(c *gotdbot.Client) *gotdbot.ReplyMarkupInlineKeyboard {
+	_, botUsername := botIdentity(c)
+	return wordGridBoardKeyboard(botUsername)
+}
+
+func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
+	row := []gotdbot.InlineKeyboardButton{
+		{
+			Text:  "🔄 Refresh Grid",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
+			Style: gotdbot.ButtonStylePrimary{},
 		},
 	}
+	if botUsername != "" {
+		row = append(row, gotdbot.InlineKeyboardButton{
+			Text:  "📖 Rules",
+			Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
+			Style: gotdbot.ButtonStyleDefault{},
+		})
+	}
+	return &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{row},
+	}
+}
+
+func buildWordGridRulesHTML() string {
+	return "🧩 <b>Word Grid — How to Play</b>\n\n" +
+		"<b>Gameplay</b>\n" +
+		"<blockquote>• Send <code>/new</code> in any group chat to start an 8×8 Word Grid round.\n" +
+		"• Find the <b>10 main words</b> hidden in the grid + <b>3–5 optional bonus words</b>.\n" +
+		"• Words can go in <b>all 8 directions</b> (horizontal, vertical, diagonal, forward &amp; reverse).\n" +
+		"• Just type the word in the group chat (or reply to the board / mention the bot) to unlock it!</blockquote>\n\n" +
+		"<b>Scoring &amp; Clues</b>\n" +
+		"<blockquote>• Main words: <b>+3 pts</b> (1st), <b>+2 pts</b> (normal), <b>+5 pts</b> (10th).\n" +
+		"• Hidden bonus words: <b>+15 pts</b> extra.\n" +
+		"• <b>⚡ First Blood:</b> <b>+5 pts</b> on the first word of the round.\n" +
+		"• <b>🔥 Streak:</b> <b>+5 pts</b> for consecutive unlocks by the same player.\n" +
+		"• <b>💡 Final Minute Clue:</b> With ≤60s left, the last letter of remaining words is revealed.</blockquote>\n\n" +
+		"<b>Coins &amp; Fair Play</b>\n" +
+		"<blockquote>• <b>Points ≠ Coins:</b> Only base word points convert to coins (First Blood &amp; Streak bonuses do not).\n" +
+		"• Coins require <b>2+ active players</b>, a group with <b>5+ members</b>, and non-Easy difficulty.\n" +
+		"• Protected by per-round, daily user, and group cooldown caps.</blockquote>\n\n" +
+		"<b>Commands</b>\n" +
+		"<blockquote><code>/new</code> · Start a new round\n" +
+		"<code>/endgame</code> · End the active round (Admin or Starter)\n" +
+		"<code>/balance</code> · Check your coin wallet &amp; ledger\n" +
+		"<code>/topcoins</code> · View global top coin holders\n" +
+		"<code>/wgsettings</code> · Group admin settings panel</blockquote>"
+}
+
+func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
+	if c == nil || chatID == 0 {
+		return nil
+	}
+	_, err := c.SendMessage(chatID, buildWordGridRulesHTML(), &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+	})
+	return err
 }
 
 func playAgainKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {

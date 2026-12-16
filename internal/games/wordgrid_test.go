@@ -574,3 +574,114 @@ func TestCoinEligibilityAntiFarmingAndBasePointsSeparation(t *testing.T) {
 		t.Fatalf("expected second group coin cooldown claim to be blocked, got ok=%v rem=%v", ok, rem)
 	}
 }
+
+func TestActiveSnapshotRoundTripCoalescingAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	activeStore := NewActiveGameStore(nil)
+	mgr := NewGameManager(200*time.Millisecond, 10*time.Millisecond)
+	mgr.AttachActiveStore(activeStore)
+
+	const chatID int64 = -100444555
+	g, err := mgr.StartGame(chatID, nil)
+	if err != nil {
+		t.Fatalf("StartGame failed: %v", err)
+	}
+	mgr.SetBoardMessage(chatID, 7001<<20, false)
+	time.Sleep(30 * time.Millisecond)
+
+	// Score two words rapidly; coalesced persistence must save snapshot without blocking guesses.
+	mgr.ProcessGuess(chatID, g.TargetOrder[0], "Alice", 11, nil)
+	mgr.ProcessGuess(chatID, g.TargetOrder[1], "Bob", 22, nil)
+	mgr.FlushSnapshots(ctx)
+
+	snaps, err := activeStore.LoadAllSnapshots(ctx)
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("expected 1 persisted snapshot, got %d err=%v", len(snaps), err)
+	}
+	snap := snaps[0]
+	if snap.GameID != g.GameID || snap.TargetsFoundCount != 2 || len(snap.Scores) != 2 {
+		t.Fatalf("unexpected snapshot content: %+v", snap)
+	}
+
+	// Simulate restart into a fresh manager and restore the live snapshot.
+	resumedMgr := NewGameManager(200*time.Millisecond, 10*time.Millisecond)
+	resumedMgr.AttachActiveStore(activeStore)
+	resumed := resumedMgr.RestoreGame(snap, 150*time.Millisecond, nil)
+	if resumed == nil || !resumedMgr.HasActiveGame(chatID) {
+		t.Fatal("expected RestoreGame to restore active game")
+	}
+	if resumed.GameID != g.GameID || resumed.TargetsFoundCount != 2 {
+		t.Fatalf("resumed game mismatch: %+v", resumed)
+	}
+
+	// EndGame must delete the persisted snapshot.
+	if _, ok := resumedMgr.EndGame(chatID); !ok {
+		t.Fatal("EndGame on resumed game failed")
+	}
+	time.Sleep(30 * time.Millisecond)
+	snapsAfter, _ := activeStore.LoadAllSnapshots(ctx)
+	if len(snapsAfter) != 0 {
+		t.Fatalf("expected snapshot deleted after EndGame, got %d", len(snapsAfter))
+	}
+}
+
+func TestSettingsStoreDifficultyAndEasyCoinBlock(t *testing.T) {
+	ctx := context.Background()
+	ss := NewChatSettingsStore(nil)
+	const chatID int64 = -100777888
+
+	// Defaults when DB is nil.
+	def := ss.GetSettings(ctx, chatID)
+	if def.RoundDurationMinutes != 15 || def.Difficulty != DifficultyNormal || def.QuietInvalid {
+		t.Fatalf("unexpected default settings: %+v", def)
+	}
+
+	// Attempting to disable all categories must keep at least MinEnabledCategories (3).
+	var allNames []string
+	for _, cat := range WordCategories {
+		allNames = append(allNames, cat.Name)
+	}
+	def.DisabledCategories = allNames
+	def.Difficulty = DifficultyEasy
+	def.RoundDurationMinutes = 5
+	saved := ss.SaveSettings(ctx, def)
+	if len(saved.EnabledCategoryNames()) < MinEnabledCategories {
+		t.Fatalf("expected at least %d enabled categories, got %d", MinEnabledCategories, len(saved.EnabledCategoryNames()))
+	}
+
+	// Next round picks up Easy difficulty; changing settings afterward does not alter the active round.
+	mgr := NewGameManager(15*time.Minute, 10*time.Millisecond)
+	mgr.AttachSettingsStore(ss)
+	g, err := mgr.StartGame(chatID, nil)
+	if err != nil {
+		t.Fatalf("StartGame Easy failed: %v", err)
+	}
+	if g.Difficulty != DifficultyEasy || g.RoundTimeout != 5*time.Minute {
+		t.Fatalf("expected Easy difficulty and 5m timeout, got diff=%q timeout=%v", g.Difficulty, g.RoundTimeout)
+	}
+	for _, pw := range g.TargetWords {
+		if pw.DirRow < 0 || pw.DirCol < 0 || (pw.DirRow != 0 && pw.DirCol != 0) {
+			t.Fatalf("Easy mode placed word %q in non-forward-HV direction (%d,%d)", pw.Word, pw.DirRow, pw.DirCol)
+		}
+	}
+
+	// Mutating settings mid-round must not affect g.
+	saved.Difficulty = DifficultyHard
+	saved.RoundDurationMinutes = 10
+	ss.SaveSettings(ctx, saved)
+	if g.Difficulty != DifficultyEasy || g.RoundTimeout != 5*time.Minute {
+		t.Fatal("settings change mutated currently running round")
+	}
+
+	// Easy difficulty rounds must not be coin-eligible.
+	summary := g.Summary()
+	summary.MemberCount = 50
+	summary.Leaderboard = []PlayerScore{
+		{UserID: 1, Name: "A", BasePoints: 25, Points: 30},
+		{UserID: 2, Name: "B", BasePoints: 15, Points: 15},
+	}
+	if elig := CalculateRoundCoinPayouts(summary, CoinRules{PointsPerCoin: 5, RoundCoinCap: 10, MinRewardPlayers: 2, MinPlayerBasePoints: 5, MinGroupMembers: 5}); elig.Eligible {
+		t.Fatalf("expected Easy difficulty round to be ineligible for coins, got %+v", elig)
+	}
+	_, _ = mgr.EndGame(chatID)
+}

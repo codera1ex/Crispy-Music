@@ -108,9 +108,12 @@ type WordGridGame struct {
 	ChatID            int64
 	GameID            string
 	MemberCount       int
+	Difficulty        string
 	Category          string
 	StartedBy         int64
 	StartedAt         time.Time
+	Deadline          time.Time
+	RoundTimeout      time.Duration
 	BoardMessageID    int64
 	LastFeedbackMsgID int64
 	Grid              [GridSize][GridSize]rune
@@ -135,6 +138,9 @@ type WordGridGame struct {
 	dirtyBoard       bool
 	inactivityTimer  *time.Timer
 	finalClueTimer   *time.Timer
+	snapshotTimer    *time.Timer
+	lastSnapshotAt   time.Time
+	snapshotDirty    bool
 	onTimeout        func(chatID int64, summary *RoundSummary)
 }
 
@@ -143,6 +149,7 @@ type RoundSummary struct {
 	ChatID            int64
 	GameID            string
 	MemberCount       int
+	Difficulty        string
 	Category          string
 	BoardMessageID    int64
 	BoardIsText       bool
@@ -404,6 +411,12 @@ func IsQuickWordCandidate(s string) bool {
 	return true
 }
 
+// RoundOptions configures difficulty and enabled categories for a new Word Grid round.
+type RoundOptions struct {
+	Difficulty        string
+	EnabledCategories []string
+}
+
 // NewWordGridGame generates a fresh 8x8 Word Grid round from a random category
 // with 10 target words and 3..5 optional bonus words.
 func NewWordGridGame(chatID int64, rng *rand.Rand) (*WordGridGame, error) {
@@ -417,22 +430,61 @@ func NewWordGridGameWithHistory(
 	recentCategories []string,
 	recentWords map[string]struct{},
 ) (*WordGridGame, error) {
+	return NewWordGridGameWithOptions(chatID, rng, recentCategories, recentWords, RoundOptions{Difficulty: DifficultyNormal})
+}
+
+// NewWordGridGameWithOptions generates a round respecting difficulty and enabled categories while
+// preserving non-repeating history and generator invariants.
+func NewWordGridGameWithOptions(
+	chatID int64,
+	rng *rand.Rand,
+	recentCategories []string,
+	recentWords map[string]struct{},
+	opts RoundOptions,
+) (*WordGridGame, error) {
 	if rng == nil {
 		rng = rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(chatID)))
+	}
+
+	diff := strings.ToLower(strings.TrimSpace(opts.Difficulty))
+	if diff != DifficultyEasy && diff != DifficultyNormal && diff != DifficultyHard {
+		diff = DifficultyNormal
+	}
+
+	allowedDirs := directions8[:]
+	if diff == DifficultyEasy {
+		allowedDirs = [][2]int{{0, 1}, {1, 0}}
+	}
+
+	enabledPool := WordCategories
+	if len(opts.EnabledCategories) > 0 {
+		enabledSet := make(map[string]struct{}, len(opts.EnabledCategories))
+		for _, name := range opts.EnabledCategories {
+			enabledSet[name] = struct{}{}
+		}
+		var filtered []WordCategory
+		for _, cat := range WordCategories {
+			if _, ok := enabledSet[cat.Name]; ok {
+				filtered = append(filtered, cat)
+			}
+		}
+		if len(filtered) > 0 {
+			enabledPool = filtered
+		}
 	}
 
 	recentCatSet := make(map[string]struct{}, len(recentCategories))
 	for _, c := range recentCategories {
 		recentCatSet[c] = struct{}{}
 	}
-	catPool := make([]WordCategory, 0, len(WordCategories))
-	for _, cat := range WordCategories {
+	catPool := make([]WordCategory, 0, len(enabledPool))
+	for _, cat := range enabledPool {
 		if _, skip := recentCatSet[cat.Name]; !skip {
 			catPool = append(catPool, cat)
 		}
 	}
 	if len(catPool) == 0 {
-		catPool = WordCategories
+		catPool = enabledPool
 	}
 	cat := catPool[rng.IntN(len(catPool))]
 
@@ -466,6 +518,17 @@ func NewWordGridGameWithHistory(
 		rng.Shuffle(len(shuffledFallback), func(i, j int) { shuffledFallback[i], shuffledFallback[j] = shuffledFallback[j], shuffledFallback[i] })
 
 		ordered := append(shuffledFresh, shuffledFallback...)
+		if diff == DifficultyEasy {
+			sort.SliceStable(ordered, func(i, j int) bool {
+				li, lj := len(ordered[i]) <= 5, len(ordered[j]) <= 5
+				return li && !lj
+			})
+		} else if diff == DifficultyHard {
+			sort.SliceStable(ordered, func(i, j int) bool {
+				li, lj := len(ordered[i]) >= 5, len(ordered[j]) >= 5
+				return li && !lj
+			})
+		}
 
 		idx := 0
 		for idx < len(ordered) && len(targets) < TargetWordCount {
@@ -474,7 +537,7 @@ func NewWordGridGameWithHistory(
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
 			}
-			if pw, ok := tryPlaceWord(&grid, cand, false, rng); ok {
+			if pw, ok := tryPlaceWordDirs(&grid, cand, false, rng, allowedDirs); ok {
 				targets[cand] = pw
 				targetOrder = append(targetOrder, cand)
 			}
@@ -489,7 +552,7 @@ func NewWordGridGameWithHistory(
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
 			}
-			if pw, ok := tryPlaceWord(&grid, cand, true, rng); ok {
+			if pw, ok := tryPlaceWordDirs(&grid, cand, true, rng, allowedDirs); ok {
 				bonuses[cand] = pw
 				bonusOrder = append(bonusOrder, cand)
 			}
@@ -510,6 +573,7 @@ func NewWordGridGameWithHistory(
 		return &WordGridGame{
 			ChatID:      chatID,
 			GameID:      fmt.Sprintf("%d-%d", chatID, now.UnixNano()),
+			Difficulty:  diff,
 			Category:    cat.Name,
 			StartedAt:   now,
 			Grid:        grid,
@@ -547,13 +611,18 @@ func hasSubstringConflict(word string, maps ...map[string]*PlacedWord) bool {
 }
 
 func tryPlaceWord(grid *[GridSize][GridSize]rune, word string, isBonus bool, rng *rand.Rand) (*PlacedWord, bool) {
+	return tryPlaceWordDirs(grid, word, isBonus, rng, directions8[:])
+}
+
+func tryPlaceWordDirs(grid *[GridSize][GridSize]rune, word string, isBonus bool, rng *rand.Rand, allowedDirs [][2]int) (*PlacedWord, bool) {
 	runes := []rune(word)
 	length := len(runes)
-	if length < 3 || length > GridSize {
+	if length < 3 || length > GridSize || len(allowedDirs) == 0 {
 		return nil, false
 	}
 
-	dirs := directions8
+	dirs := make([][2]int, len(allowedDirs))
+	copy(dirs, allowedDirs)
 	rng.Shuffle(len(dirs), func(i, j int) { dirs[i], dirs[j] = dirs[j], dirs[i] })
 
 	positions := make([][2]int, 0, GridSize*GridSize)
@@ -862,6 +931,7 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		ChatID:            g.ChatID,
 		GameID:            g.GameID,
 		MemberCount:       g.MemberCount,
+		Difficulty:        g.Difficulty,
 		Category:          g.Category,
 		BoardMessageID:    g.BoardMessageID,
 		BoardIsText:       g.BoardIsText,
@@ -986,6 +1056,12 @@ func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligi
 		rules.MinGroupMembers = 5
 	}
 
+	if strings.EqualFold(summary.Difficulty, DifficultyEasy) {
+		return CoinEligibility{
+			Reason: "Easy difficulty rounds are not coin-eligible",
+		}
+	}
+
 	if summary.MemberCount > 0 && summary.MemberCount < rules.MinGroupMembers {
 		return CoinEligibility{
 			Reason: fmt.Sprintf("Coins require %d+ group members", rules.MinGroupMembers),
@@ -1032,5 +1108,128 @@ func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligi
 		Eligible:         true,
 		QualifiedPlayers: qualified,
 		Payouts:          payouts,
+	}
+}
+
+// SnapshotLocked builds a persistable ActiveGameSnapshot. Caller must hold g.mu.
+func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
+	rows := make([]string, GridSize)
+	for r := 0; r < GridSize; r++ {
+		rows[r] = string(g.Grid[r][:])
+	}
+
+	targets := make([]PlacedWord, 0, len(g.TargetOrder))
+	for _, w := range g.TargetOrder {
+		if pw := g.TargetWords[w]; pw != nil {
+			targets = append(targets, *pw)
+		}
+	}
+	bonuses := make([]PlacedWord, 0, len(g.BonusOrder))
+	for _, w := range g.BonusOrder {
+		if pw := g.BonusWords[w]; pw != nil {
+			bonuses = append(bonuses, *pw)
+		}
+	}
+	scores := make([]PlayerScore, 0, len(g.Scores))
+	for _, ps := range g.Scores {
+		if ps != nil {
+			scores = append(scores, *ps)
+		}
+	}
+
+	deadline := g.Deadline
+	if deadline.IsZero() {
+		timeout := g.RoundTimeout
+		if timeout <= 0 {
+			timeout = DefaultRoundTimeout
+		}
+		deadline = time.Now().Add(timeout)
+	}
+
+	return ActiveGameSnapshot{
+		GameID:            g.GameID,
+		ChatID:            g.ChatID,
+		BoardMessageID:    g.BoardMessageID,
+		BoardIsText:       g.BoardIsText,
+		StartedBy:         g.StartedBy,
+		MemberCount:       g.MemberCount,
+		Difficulty:        g.Difficulty,
+		Grid:              rows,
+		TargetWords:       targets,
+		TargetOrder:       append([]string(nil), g.TargetOrder...),
+		BonusWords:        bonuses,
+		BonusOrder:        append([]string(nil), g.BonusOrder...),
+		TargetsFoundCount: g.TargetsFoundCount,
+		BonusFoundCount:   g.BonusFoundCount,
+		LastScorerID:      g.LastScorerID,
+		CurrentStreak:     g.CurrentStreak,
+		FinalMinuteClue:   g.FinalMinuteClue,
+		Scores:            scores,
+		EditSeq:           g.editSeq,
+		Category:          g.Category,
+		StartedAt:         g.StartedAt,
+		Deadline:          deadline,
+		ExpiresAt:         deadline.Add(10 * time.Minute),
+	}
+}
+
+// GameFromSnapshot reconstructs an in-memory WordGridGame from a persisted ActiveGameSnapshot.
+func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
+	var grid [GridSize][GridSize]rune
+	for r := 0; r < GridSize && r < len(snap.Grid); r++ {
+		runes := []rune(snap.Grid[r])
+		for c := 0; c < GridSize && c < len(runes); c++ {
+			grid[r][c] = runes[c]
+		}
+	}
+
+	targets := make(map[string]*PlacedWord, len(snap.TargetWords))
+	for i := range snap.TargetWords {
+		pw := snap.TargetWords[i]
+		cp := pw
+		targets[cp.Word] = &cp
+	}
+	bonuses := make(map[string]*PlacedWord, len(snap.BonusWords))
+	for i := range snap.BonusWords {
+		pw := snap.BonusWords[i]
+		cp := pw
+		bonuses[cp.Word] = &cp
+	}
+	scores := make(map[int64]*PlayerScore, len(snap.Scores))
+	for i := range snap.Scores {
+		ps := snap.Scores[i]
+		cp := ps
+		scores[cp.UserID] = &cp
+	}
+
+	diff := snap.Difficulty
+	if diff == "" {
+		diff = DifficultyNormal
+	}
+
+	return &WordGridGame{
+		ChatID:            snap.ChatID,
+		GameID:            snap.GameID,
+		MemberCount:       snap.MemberCount,
+		Difficulty:        diff,
+		Category:          snap.Category,
+		StartedBy:         snap.StartedBy,
+		StartedAt:         snap.StartedAt,
+		Deadline:          snap.Deadline,
+		BoardMessageID:    snap.BoardMessageID,
+		BoardIsText:       snap.BoardIsText,
+		Grid:              grid,
+		TargetWords:       targets,
+		TargetOrder:       append([]string(nil), snap.TargetOrder...),
+		BonusWords:        bonuses,
+		BonusOrder:        append([]string(nil), snap.BonusOrder...),
+		TargetsFoundCount: snap.TargetsFoundCount,
+		BonusFoundCount:   snap.BonusFoundCount,
+		LastScorerID:      snap.LastScorerID,
+		CurrentStreak:     snap.CurrentStreak,
+		FinalMinuteClue:   snap.FinalMinuteClue,
+		Scores:            scores,
+		Ready:             snap.BoardMessageID != 0,
+		editSeq:           snap.EditSeq,
 	}
 }
