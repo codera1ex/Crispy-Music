@@ -7,6 +7,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
@@ -242,9 +243,38 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 }
 
 func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
+	rawQuery := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m.Text(), "/play"), "/fplay"))
+	if idx := strings.IndexByte(rawQuery, ' '); idx >= 0 && strings.HasPrefix(rawQuery, "@") {
+		rawQuery = strings.TrimSpace(rawQuery[idx+1:])
+	}
+
+	if store.Instance != nil && rawQuery != "" {
+		if rec, qErr := store.Instance.GetQueryTrackMapping(context.Background(), rawQuery); qErr == nil && rec != nil && rec.FileID != "" {
+			platform := rec.Platform
+			if platform == "" {
+				platform = utils.YouTube
+			}
+			song := utils.GetUrlTrack{
+				Id:        rec.FileID,
+				Title:     rec.Title,
+				Channel:   rec.Artist,
+				Duration:  rec.DurationSec,
+				Thumbnail: rec.Thumbnail,
+				Platform:  platform,
+				Url:       "https://www.youtube.com/watch?v=" + rec.FileID,
+			}
+			slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", 0, "source", "query_index", "track_id", song.Id)
+			if _track := room.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
+				_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
+				return err
+			}
+			return handleSingleTrack(c, m, updater, song, "", chatId, force)
+		}
+	}
+
 	tSearch := time.Now()
 	searchResult, err := wrapper.Search()
-	slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", time.Since(tSearch).Milliseconds())
+	slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", time.Since(tSearch).Milliseconds(), "source", "upstream")
 	if err != nil {
 		c.Logger.Warnf("play: search failed chat_id=%d: %v", chatId, err)
 		_, err = updater.EditText(c, "⚠ <b>Search Failed</b> · Please try again later.", &td.EditMessageTextOpts{ParseMode: "HTML"})
@@ -257,6 +287,9 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 	}
 
 	song := searchResult.Results[0]
+	if store.Instance != nil && rawQuery != "" && song.Id != "" {
+		_ = store.Instance.SaveQueryTrackMapping(context.Background(), rawQuery, song.Id, song.Title, song.Channel, song.Duration, song.Thumbnail, string(song.Platform))
+	}
 	if _track := room.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
 		_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
@@ -306,6 +339,7 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 			err      error
 		)
 		if chatId < 0 && pool.HasAssistants() && pool.Driver() != nil {
+			go web.PrewarmVCAssistantForChat(c, chatId)
 			dlResult, err = stream.DlCachedTrackForVC(&saveCache, c, nil)
 		} else {
 			dlResult, err = stream.DlCachedTrack(&saveCache, c, nil)

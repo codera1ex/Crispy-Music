@@ -432,16 +432,50 @@ func StopPlayback(c *td.Client, chatID int64) {
 	Manager.Stop(c, chatID)
 }
 
+const vcIdleLingerDuration = 90 * time.Second
+
 func handleNoSong(bot *td.Client, chatID int64) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	alreadyStopped := activeRoom.Status == "stopped"
+	shouldLinger := chatID < 0 &&
+		activeRoom.activeEngine == session.EngineVCAssistant &&
+		activeRoom.leaseHandle != nil &&
+		!activeRoom.vcBanned &&
+		!activeRoom.handoverPending
+
 	activeRoom.Status = "stopped"
+	activeRoom.Position = 0
+	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.currentTrackID = ""
 	activeRoom.isTransitioning = false
-	activeRoom.mu.Unlock()
+	activeRoom.vcStreamActive = false
+	disk.SetPlaying(chatID, "")
+	room.ChatCache.ClearChat(chatID)
 
-	StopPlayback(bot, chatID)
+	if shouldLinger {
+		activeRoom.cancelLingerTimerLocked()
+		gen := activeRoom.lingerGen
+		aid := activeRoom.assistantID
+		activeRoom.lingerTimer = time.AfterFunc(vcIdleLingerDuration, func() {
+			activeRoom.mu.Lock()
+			if activeRoom.lingerGen != gen || activeRoom.Status != "stopped" || activeRoom.activeEngine != session.EngineVCAssistant {
+				activeRoom.mu.Unlock()
+				return
+			}
+			activeRoom.lingerTimer = nil
+			b := activeRoom.BotClient
+			activeRoom.mu.Unlock()
+			slog.Info("[VC] Idle linger expired; leaving Voice Chat", "chat_id", chatID, "assistant_id", aid, "linger_seconds", int(vcIdleLingerDuration.Seconds()))
+			Manager.Stop(b, chatID)
+		})
+		activeRoom.mu.Unlock()
+		slog.Info("[VC] Queue ended; keeping assistant in VC during idle linger", "chat_id", chatID, "assistant_id", aid, "linger_seconds", int(vcIdleLingerDuration.Seconds()))
+		HubInstance.BroadcastRoomState(bot, chatID)
+	} else {
+		activeRoom.mu.Unlock()
+		StopPlayback(bot, chatID)
+	}
 
 	if !alreadyStopped && bot != nil {
 		queueCompleteNotifierMu.RLock()

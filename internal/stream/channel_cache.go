@@ -237,11 +237,24 @@ func (tdChannelTransfer) UploadToChannel(_ context.Context, bot *td.Client, chan
 		return 0, "", fmt.Errorf("cache channel upload disabled")
 	}
 	caption := FormatCacheChannelCaption(cached, trackKey, fileHash)
+	title := strings.TrimSpace(cached.Name)
+	if title == "" {
+		title = "Unknown Track"
+	}
+	performer := strings.TrimSpace(cached.Channel)
+	if performer == "" {
+		performer = "Unknown Artist"
+	}
+	durationSec := max(cached.Duration, 0)
+	_ = performer
+	_ = durationSec
 
 	sent, err := bot.SendAudio(channelID, td.InputFileLocal{Path: filePath}, &td.SendAudioOpts{
 		Caption:   caption,
 		ParseMode: "HTML",
-		Title:     cached.Name,
+		Title:     title,
+		Performer: performer,
+		Duration:  int32(durationSec),
 	})
 	if err != nil {
 		return 0, "", err
@@ -480,11 +493,16 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 	transfer := u.transfer
 	u.mu.Unlock()
 
+	uploadPath := job.filePath
+	if prepared, prepErr := playbackPath(job.filePath); prepErr == nil && prepared != "" {
+		uploadPath = prepared
+	}
+
 	var msgID int64
 	var fileID string
 	for attempt := range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		msgID, fileID, err = transfer.UploadToChannel(ctx, job.bot, config.CacheChannelID, job.filePath, &job.cached, job.trackKey, fileHash)
+		msgID, fileID, err = transfer.UploadToChannel(ctx, job.bot, config.CacheChannelID, uploadPath, &job.cached, job.trackKey, fileHash)
 		cancel()
 		if err == nil {
 			break

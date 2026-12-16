@@ -259,6 +259,27 @@ func isInviteRetryableError(err error) bool {
 	return false
 }
 
+// PrewarmVCAssistantForChat warms up the assistant session and group membership in parallel with audio download.
+func PrewarmVCAssistantForChat(bot *td.Client, chatID int64) {
+	if chatID >= 0 {
+		return
+	}
+	pool := assistant.DefaultPool()
+	if !pool.HasAssistants() || pool.Driver() == nil {
+		return
+	}
+	if HubInstance.HasActiveMusicListeners(chatID, activeWebListenerHeartbeatWindow) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var inviteLink string
+	if groupInviteResolver != nil {
+		inviteLink = groupInviteResolver(bot, chatID)
+	}
+	_ = pool.PrepareChat(ctx, chatID, inviteLink)
+}
+
 func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assistant.Pool, req assistant.PlayRequest) (*assistant.Account, error) {
 	if req.InviteLink == "" && groupInviteResolver != nil {
 		req.InviteLink = groupInviteResolver(bot, req.ChatID)
@@ -561,6 +582,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	snap := snapshotFromTrack(song, requesterID)
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	activeRoom.cancelLingerTimerLocked()
 	gen := activeRoom.nextPlaybackGenLocked()
 	localEngine := activeRoom.activeEngine
 	localHandle := activeRoom.leaseHandle

@@ -52,6 +52,15 @@ class RecheckPayload(BaseModel):
     chatId: int
 
 
+class PreparePayload(BaseModel):
+    assistantId: str = ""
+    sessionString: str = ""
+    chatId: int
+    inviteLink: str = ""
+    invite_link: str = ""
+    chat_invite_link: str = ""
+
+
 def create_app(
     pool: SessionPool | None = None,
     webhook: WebhookEmitter | None = None,
@@ -180,6 +189,11 @@ def create_app(
     @app.post("/leave", dependencies=[Depends(require_auth)])
     async def leave(payload: ChatActionPayload) -> dict[str, Any]:
         return await worker.leave(payload.assistantId, payload.chatId)
+
+    @app.post("/vc/prepare", dependencies=[Depends(require_auth)])
+    @app.post("/prepare", dependencies=[Depends(require_auth)])
+    async def prepare(payload: PreparePayload) -> dict[str, Any]:
+        return await worker.prepare(payload.model_dump())
 
     @app.post("/vc/check", dependencies=[Depends(require_auth)])
     @app.post("/recheck", dependencies=[Depends(require_auth)])

@@ -79,6 +79,8 @@ type RoomState struct {
 	BotClient       *td.Client
 	graceTimer      *time.Timer
 	trackEndTimer   *time.Timer
+	lingerTimer     *time.Timer
+	lingerGen       uint64
 	currentTrackID      string
 	lastFinishedTrackID string
 	lastFinishedAt      time.Time
@@ -99,6 +101,14 @@ type RoomState struct {
 	vcBanCooldownUntil  time.Time
 	vcBanRetryCount     int
 	heartbeatCancel     context.CancelFunc
+}
+
+func (r *RoomState) cancelLingerTimerLocked() {
+	r.lingerGen++
+	if r.lingerTimer != nil {
+		r.lingerTimer.Stop()
+		r.lingerTimer = nil
+	}
 }
 
 func (r *RoomState) nextPlaybackGenLocked() uint64 {
@@ -374,6 +384,7 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.mu.Lock()
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
+	activeRoom.cancelLingerTimerLocked()
 	activeRoom.stopLeaseHeartbeatLocked()
 	prevEngine := activeRoom.activeEngine
 	prevAssistant := activeRoom.assistantID

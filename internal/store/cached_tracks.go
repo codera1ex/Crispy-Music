@@ -31,6 +31,8 @@ type CachedTrack struct {
 	ChannelID   int64     `bson:"channel_id" json:"channelId"`
 	MessageID   int64     `bson:"message_id" json:"messageId"`
 	FileID      string    `bson:"file_id,omitempty" json:"fileId,omitempty"`
+	Thumbnail   string    `bson:"thumbnail,omitempty" json:"thumbnail,omitempty"`
+	Platform    string    `bson:"platform,omitempty" json:"platform,omitempty"`
 	CreatedAt   time.Time `bson:"created_at" json:"createdAt"`
 }
 
@@ -157,7 +159,7 @@ func (idx *FileCacheIndex) rebuildSecondaryLocked() {
 	idx.byHash = make(map[string][]*CachedTrack, len(idx.byKey))
 	idx.byTitleClean = make(map[string][]*CachedTrack, len(idx.byKey))
 	for _, rec := range idx.byKey {
-		if rec == nil {
+		if rec == nil || strings.HasPrefix(rec.TrackKey, "query:") {
 			continue
 		}
 		if rec.MetaKey != "" {
@@ -354,6 +356,55 @@ func (db *Database) ensureCacheIndex() *FileCacheIndex {
 		db.cacheIndex = NewMemoryCacheIndex()
 	}
 	return db.cacheIndex
+}
+
+// NormalizeSearchQueryKey returns a canonical "query:<normalized>" key for persistent search indexing.
+func NormalizeSearchQueryKey(query string) string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+	if len(fields) == 0 {
+		return ""
+	}
+	return "query:" + strings.Join(fields, " ")
+}
+
+// GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.
+func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*CachedTrack, error) {
+	key := NormalizeSearchQueryKey(query)
+	if db == nil || key == "" {
+		return nil, nil
+	}
+	idx := db.ensureCacheIndex()
+	idx.mu.RLock()
+	rec := idx.byKey[key]
+	idx.mu.RUnlock()
+	if rec == nil || strings.TrimSpace(rec.FileID) == "" {
+		return nil, nil
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+// SaveQueryTrackMapping persists a normalized search query -> videoID/metadata mapping on disk.
+func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, title, artist string, durationSec int32, thumbnail, platform string) error {
+	key := NormalizeSearchQueryKey(query)
+	vid := strings.TrimSpace(videoID)
+	if db == nil || key == "" || vid == "" {
+		return nil
+	}
+	idx := db.ensureCacheIndex()
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	idx.byKey[key] = &CachedTrack{
+		TrackKey:    key,
+		FileID:      vid,
+		Title:       strings.TrimSpace(title),
+		Artist:      strings.TrimSpace(artist),
+		DurationSec: durationSec,
+		Thumbnail:   strings.TrimSpace(thumbnail),
+		Platform:    strings.TrimSpace(platform),
+		CreatedAt:   time.Now().UTC(),
+	}
+	return idx.saveLocked()
 }
 
 // GetCachedTrack retrieves a cached track entry by exact normalized track_key.

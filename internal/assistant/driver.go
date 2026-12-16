@@ -34,6 +34,19 @@ type PlayRequest struct {
 	InviteLink    string  `json:"inviteLink,omitempty"`
 }
 
+// PrepareRequest warms up an assistant session and group peer/membership ahead of playback.
+type PrepareRequest struct {
+	ChatID        int64  `json:"chatId"`
+	AssistantID   string `json:"assistantId"`
+	SessionString string `json:"sessionString"`
+	InviteLink    string `json:"inviteLink,omitempty"`
+}
+
+// Preparer is an optional Driver capability for pre-joining/warming a chat while audio downloads.
+type Preparer interface {
+	Prepare(ctx context.Context, req PrepareRequest) error
+}
+
 // Driver abstracts the low-level Telegram Voice Chat assistant streamer (e.g. an external ntgcalls/py-tgcalls bridge).
 type Driver interface {
 	Play(ctx context.Context, req PlayRequest) error
@@ -120,6 +133,10 @@ func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out 
 
 func (d *BridgeDriver) Play(ctx context.Context, req PlayRequest) error {
 	return d.postJSON(ctx, "/vc/play", req, nil)
+}
+
+func (d *BridgeDriver) Prepare(ctx context.Context, req PrepareRequest) error {
+	return d.postJSON(ctx, "/vc/prepare", req, nil)
 }
 
 func (d *BridgeDriver) Pause(ctx context.Context, assistantID string, chatID int64) error {

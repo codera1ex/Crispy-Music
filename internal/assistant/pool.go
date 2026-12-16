@@ -419,6 +419,28 @@ func (p *Pool) IsRestrictedForChat(assistantID string, chatID int64) (*GroupRest
 	return &cp, true
 }
 
+// PrepareChat warms up the top candidate assistant session and group membership in parallel with download.
+func (p *Pool) PrepareChat(ctx context.Context, chatID int64, inviteLink string) error {
+	if p == nil || p.driver == nil {
+		return ErrBridgeNotConfigured
+	}
+	prep, ok := p.driver.(Preparer)
+	if !ok {
+		return nil
+	}
+	candidates, err := p.SelectCandidates(chatID)
+	if err != nil || len(candidates) == 0 {
+		return err
+	}
+	acc := candidates[0]
+	return prep.Prepare(ctx, PrepareRequest{
+		ChatID:        chatID,
+		AssistantID:   acc.ID,
+		SessionString: acc.SessionString,
+		InviteLink:    inviteLink,
+	})
+}
+
 // PlayWithFailover tries healthy candidates in order, failing over cleanly and never banning on transient/ambiguous errors.
 func (p *Pool) PlayWithFailover(ctx context.Context, req PlayRequest, makeReq func(acc *Account) PlayRequest) (*Account, error) {
 	if p.driver == nil {
