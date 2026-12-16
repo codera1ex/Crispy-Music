@@ -15,16 +15,23 @@ import (
 	"image/png"
 	"math"
 	"sort"
+	"sync"
 	"unicode"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
 )
 
 const (
-	gridImageSize   = 640
-	gridOuterMargin = 24
-	gridCellSize    = (gridImageSize - 2*gridOuterMargin) / GridSize // 74px
-	gridBoardSpan   = gridCellSize * GridSize                        // 592px
-	gridCornerRad   = 14
-	capsuleRadius   = 21.0
+	gridImageSize   = 960
+	gridOuterMargin = 32
+	gridCellSize    = (gridImageSize - 2*gridOuterMargin) / GridSize // 112px
+	gridBoardSpan   = gridCellSize * GridSize                        // 896px
+	gridCornerRad   = 20
+	capsuleRadius   = 32.0
+	gridFontSizePt  = 44.0
 )
 
 var (
@@ -33,24 +40,48 @@ var (
 	gridBorderColor = color.NRGBA{R: 203, G: 213, B: 225, A: 255}
 	gridLetterColor = color.NRGBA{R: 30, G: 41, B: 59, A: 255} // #1E293B
 
-	// Rotating semi-transparent pastel palette for found word capsules (alpha ~110).
+	// Rotating semi-transparent pastel palette for found word capsules (alpha ~115).
 	pastelHighlightPalette = []color.NRGBA{
-		{R: 244, G: 114, B: 182, A: 110}, // soft pink
-		{R: 96, G: 165, B: 250, A: 110},  // soft blue
-		{R: 74, G: 222, B: 128, A: 110},  // soft green
-		{R: 251, G: 146, B: 60, A: 110},  // soft orange
-		{R: 167, G: 139, B: 250, A: 110}, // soft purple
-		{R: 45, G: 212, B: 191, A: 110},  // soft teal
+		{R: 244, G: 114, B: 182, A: 115}, // soft pink
+		{R: 96, G: 165, B: 250, A: 115},  // soft blue
+		{R: 74, G: 222, B: 128, A: 115},  // soft green
+		{R: 251, G: 146, B: 60, A: 115},  // soft orange
+		{R: 167, G: 139, B: 250, A: 115}, // soft purple
+		{R: 45, G: 212, B: 191, A: 115},  // soft teal
 	}
+
+	parsedGridFontOnce sync.Once
+	parsedGridFont     *opentype.Font
+	parsedGridFontErr  error
 )
 
-// RenderWordGridPNG renders the 8x8 Word Grid board as a crisp 640x640 PNG image.
-// Found words (both target and found bonus words) are highlighted with semi-transparent
-// pastel rounded capsules underneath dark uppercase letters.
+func loadGridFont() (*opentype.Font, error) {
+	parsedGridFontOnce.Do(func() {
+		parsedGridFont, parsedGridFontErr = opentype.Parse(gobold.TTF)
+	})
+	return parsedGridFont, parsedGridFontErr
+}
+
+// RenderWordGridPNG renders the 8x8 Word Grid board as a crisp 960x960 PNG image
+// using anti-aliased gobold TrueType typography and semi-transparent pastel capsules.
 func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 	if summary == nil {
 		return nil, errors.New("nil round summary")
 	}
+
+	otf, err := loadGridFont()
+	if err != nil {
+		return nil, err
+	}
+	face, err := opentype.NewFace(otf, &opentype.FaceOptions{
+		Size:    gridFontSizePt,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer face.Close()
 
 	img := image.NewRGBA(image.Rect(0, 0, gridImageSize, gridImageSize))
 	draw.Draw(img, img.Bounds(), &image.Uniform{C: gridBgColor}, image.Point{}, draw.Src)
@@ -87,15 +118,32 @@ func RenderWordGridPNG(summary *RoundSummary) ([]byte, error) {
 		drawCapsule(img, x1, y1, x2, y2, capsuleRadius, col)
 	}
 
-	// Draw uppercase letters on top of grid lines and pastel capsules.
+	// Draw anti-aliased uppercase letters on top of grid lines and pastel capsules.
+	drawer := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(gridLetterColor),
+		Face: face,
+	}
 	for r := 0; r < GridSize; r++ {
 		for c := 0; c < GridSize; c++ {
-			ch := summary.Grid[r][c]
+			ch := unicode.ToUpper(summary.Grid[r][c])
 			if ch == 0 {
 				continue
 			}
 			cx, cy := cellCenter(r, c)
-			drawLetterCentered(img, ch, int(math.Round(cx)), int(math.Round(cy)), 4, gridLetterColor)
+			bounds, _, ok := face.GlyphBounds(ch)
+			if !ok {
+				drawer.Dot = fixed.Point26_6{
+					X: fixed.I(int(math.Round(cx))) - fixed.I(14),
+					Y: fixed.I(int(math.Round(cy))) + fixed.I(16),
+				}
+			} else {
+				drawer.Dot = fixed.Point26_6{
+					X: fixed.I(int(math.Round(cx))) - (bounds.Min.X+bounds.Max.X)/2,
+					Y: fixed.I(int(math.Round(cy))) - (bounds.Min.Y+bounds.Max.Y)/2,
+				}
+			}
+			drawer.DrawString(string(ch))
 		}
 	}
 
@@ -118,28 +166,32 @@ func drawGridLinesAndRoundedBorder(img *image.RGBA) {
 	x1 := gridOuterMargin + gridBoardSpan
 	y1 := gridOuterMargin + gridBoardSpan
 
-	// Internal 1px vertical & horizontal grid lines clipped to the rounded rectangle.
+	// Internal 2px vertical & horizontal grid lines clipped to the rounded rectangle.
 	for i := 1; i < GridSize; i++ {
 		gx := x0 + i*gridCellSize
-		for y := y0 + 1; y < y1; y++ {
-			if insideRoundedRect(gx, y, x0, y0, x1, y1, gridCornerRad) {
-				img.Set(gx, y, gridLineColor)
+		for y := y0 + 2; y < y1-1; y++ {
+			for dx := 0; dx < 2; dx++ {
+				if insideRoundedRect(gx+dx, y, x0, y0, x1, y1, gridCornerRad) {
+					img.Set(gx+dx, y, gridLineColor)
+				}
 			}
 		}
 		gy := y0 + i*gridCellSize
-		for x := x0 + 1; x < x1; x++ {
-			if insideRoundedRect(x, gy, x0, y0, x1, y1, gridCornerRad) {
-				img.Set(x, gy, gridLineColor)
+		for x := x0 + 2; x < x1-1; x++ {
+			for dy := 0; dy < 2; dy++ {
+				if insideRoundedRect(x, gy+dy, x0, y0, x1, y1, gridCornerRad) {
+					img.Set(x, gy+dy, gridLineColor)
+				}
 			}
 		}
 	}
 
-	// Outer 2px rounded border.
-	for y := y0 - 2; y <= y1+2; y++ {
-		for x := x0 - 2; x <= x1+2; x++ {
+	// Outer 2.5px anti-aliased rounded border.
+	for y := y0 - 3; y <= y1+3; y++ {
+		for x := x0 - 3; x <= x1+3; x++ {
 			d := roundedRectSignedDist(float64(x), float64(y), float64(x0), float64(y0), float64(x1), float64(y1), float64(gridCornerRad))
-			if d >= -1.2 && d <= 1.2 {
-				alpha := 1.0 - math.Abs(d)/1.2
+			if d >= -1.5 && d <= 1.5 {
+				alpha := 1.0 - math.Abs(d)/1.5
 				if alpha > 0 {
 					c := gridBorderColor
 					c.A = uint8(float64(c.A) * alpha)
@@ -205,10 +257,10 @@ func drawCapsule(img *image.RGBA, x1, y1, x2, y2, radius float64, c color.NRGBA)
 			projX := x1 + t*dx
 			projY := y1 + t*dy
 			dist := math.Hypot(px-projX, py-projY)
-			if dist <= radius-0.5 {
+			if dist <= radius-0.75 {
 				blendPixel(img, x, y, c)
-			} else if dist < radius+0.5 {
-				coverage := radius + 0.5 - dist
+			} else if dist < radius+0.75 {
+				coverage := (radius + 0.75 - dist) / 1.5
 				edge := c
 				edge.A = uint8(float64(c.A) * coverage)
 				blendPixel(img, x, y, edge)
@@ -228,63 +280,4 @@ func blendPixel(img *image.RGBA, x, y int, src color.NRGBA) {
 	g := (uint32(src.G)*sa + uint32(dst.G)*inv) / 255
 	b := (uint32(src.B)*sa + uint32(dst.B)*inv) / 255
 	img.SetRGBA(x, y, color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 255})
-}
-
-func drawLetterCentered(img *image.RGBA, ch rune, cx, cy, scale int, col color.NRGBA) {
-	upper := unicode.ToUpper(ch)
-	glyph, ok := bitmapFont5x7[upper]
-	if !ok {
-		glyph = bitmapFont5x7['?']
-	}
-	w := 5 * scale
-	h := 7 * scale
-	startX := cx - w/2
-	startY := cy - h/2
-
-	for row := 0; row < 7; row++ {
-		bits := glyph[row]
-		for c := 0; c < 5; c++ {
-			if (bits & (1 << (4 - c))) == 0 {
-				continue
-			}
-			px0 := startX + c*scale
-			py0 := startY + row*scale
-			for dy := 0; dy < scale; dy++ {
-				for dx := 0; dx < scale; dx++ {
-					blendPixel(img, px0+dx, py0+dy, col)
-				}
-			}
-		}
-	}
-}
-
-// 5x7 crisp bold uppercase bitmap font for A-Z.
-var bitmapFont5x7 = map[rune][7]uint8{
-	'A': {0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001},
-	'B': {0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110},
-	'C': {0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110},
-	'D': {0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110},
-	'E': {0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111},
-	'F': {0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000},
-	'G': {0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111},
-	'H': {0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001},
-	'I': {0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110},
-	'J': {0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100},
-	'K': {0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001},
-	'L': {0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111},
-	'M': {0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001},
-	'N': {0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001},
-	'O': {0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110},
-	'P': {0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000},
-	'Q': {0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101},
-	'R': {0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001},
-	'S': {0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110},
-	'T': {0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100},
-	'U': {0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110},
-	'V': {0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100},
-	'W': {0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001},
-	'X': {0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001},
-	'Y': {0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100},
-	'Z': {0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111},
-	'?': {0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100},
 }

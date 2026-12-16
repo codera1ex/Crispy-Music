@@ -13,27 +13,39 @@ import (
 
 // GameManager coordinates active per-chat Word Grid rounds without holding a global lock during gameplay.
 type GameManager struct {
-	mu           sync.RWMutex
-	games        map[int64]*WordGridGame
-	roundTimeout time.Duration
-	editInterval time.Duration
+	mu              sync.RWMutex
+	games           map[int64]*WordGridGame
+	lastEndedAt     map[int64]time.Time
+	roundTimeout    time.Duration
+	editInterval    time.Duration
+	newGameCooldown time.Duration
 }
 
 // DefaultManager is the global Word Grid game manager.
-var DefaultManager = NewGameManager(DefaultRoundTimeout, BoardEditInterval)
+var DefaultManager = NewGameManagerWithCooldown(DefaultRoundTimeout, BoardEditInterval, DefaultNewGameCooldown)
 
 // NewGameManager constructs a GameManager with configurable round timeout and board edit debounce interval.
 func NewGameManager(roundTimeout, editInterval time.Duration) *GameManager {
+	return NewGameManagerWithCooldown(roundTimeout, editInterval, 0)
+}
+
+// NewGameManagerWithCooldown constructs a GameManager with a per-chat post-round cooldown.
+func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time.Duration) *GameManager {
 	if roundTimeout <= 0 {
 		roundTimeout = DefaultRoundTimeout
 	}
 	if editInterval <= 0 {
 		editInterval = BoardEditInterval
 	}
+	if newGameCooldown < 0 {
+		newGameCooldown = 0
+	}
 	return &GameManager{
-		games:        make(map[int64]*WordGridGame),
-		roundTimeout: roundTimeout,
-		editInterval: editInterval,
+		games:           make(map[int64]*WordGridGame),
+		lastEndedAt:     make(map[int64]time.Time),
+		roundTimeout:    roundTimeout,
+		editInterval:    editInterval,
+		newGameCooldown: newGameCooldown,
 	}
 }
 
@@ -65,9 +77,15 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	}
 	m.mu.RLock()
 	existing := m.games[chatID]
+	endedAt := m.lastEndedAt[chatID]
 	m.mu.RUnlock()
 	if existing != nil {
 		return nil, ErrGameAlreadyActive
+	}
+	if m.newGameCooldown > 0 && !endedAt.IsZero() {
+		if elapsed := time.Since(endedAt); elapsed < m.newGameCooldown {
+			return nil, &CooldownError{Remaining: m.newGameCooldown - elapsed}
+		}
 	}
 
 	game, err := NewWordGridGame(chatID, nil)
@@ -81,6 +99,13 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 		m.mu.Unlock()
 		return nil, ErrGameAlreadyActive
 	}
+	if m.newGameCooldown > 0 && !m.lastEndedAt[chatID].IsZero() {
+		if elapsed := time.Since(m.lastEndedAt[chatID]); elapsed < m.newGameCooldown {
+			rem := m.newGameCooldown - elapsed
+			m.mu.Unlock()
+			return nil, &CooldownError{Remaining: rem}
+		}
+	}
 	m.games[chatID] = game
 	m.mu.Unlock()
 
@@ -89,6 +114,48 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 	game.mu.Unlock()
 
 	return game, nil
+}
+
+// SetStarter records the Telegram user ID who started the active round.
+func (m *GameManager) SetStarter(chatID, userID int64) {
+	g := m.getGame(chatID)
+	if g == nil || userID == 0 {
+		return
+	}
+	g.mu.Lock()
+	g.StartedBy = userID
+	g.mu.Unlock()
+}
+
+// IsStarter returns true if userID started the active round in chatID.
+func (m *GameManager) IsStarter(chatID, userID int64) bool {
+	if userID == 0 {
+		return false
+	}
+	g := m.getGame(chatID)
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	ok := g.StartedBy == userID
+	g.mu.Unlock()
+	return ok
+}
+
+// SwapFeedbackMessageID atomically replaces LastFeedbackMsgID for chatID and returns the previous ID.
+func (m *GameManager) SwapFeedbackMessageID(chatID, newMsgID int64) int64 {
+	g := m.getGame(chatID)
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.Ended {
+		return 0
+	}
+	prev := g.LastFeedbackMsgID
+	g.LastFeedbackMsgID = newMsgID
+	return prev
 }
 
 // SetBoardMessageID records the Telegram message ID of the posted grid board.
@@ -142,6 +209,7 @@ func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 	g := m.games[chatID]
 	if g != nil {
 		delete(m.games, chatID)
+		m.lastEndedAt[chatID] = time.Now()
 	}
 	m.mu.Unlock()
 
@@ -198,6 +266,7 @@ func (m *GameManager) ProcessGuess(
 		m.mu.Lock()
 		if m.games[chatID] == g {
 			delete(m.games, chatID)
+			m.lastEndedAt[chatID] = time.Now()
 		}
 		m.mu.Unlock()
 		return outcome, summary
@@ -239,6 +308,7 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 		return
 	}
 	delete(m.games, chatID)
+	m.lastEndedAt[chatID] = time.Now()
 	m.mu.Unlock()
 
 	target.mu.Lock()
@@ -258,12 +328,25 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 }
 
 func (m *GameManager) scheduleBoardEditLocked(g *WordGridGame, onBoardEdit func(summary *RoundSummary)) {
-	if onBoardEdit == nil || g.boardEditTimer != nil {
+	if onBoardEdit == nil {
 		return
 	}
-	delay := m.editInterval
 	if g.lastBoardEdit.IsZero() || time.Since(g.lastBoardEdit) >= m.editInterval {
-		// Wait a short coalescing window or flush cleanly at most once per editInterval.
+		if g.boardEditTimer != nil {
+			g.boardEditTimer.Stop()
+			g.boardEditTimer = nil
+		}
+		g.dirtyBoard = false
+		g.lastBoardEdit = time.Now()
+		summary := g.SummaryLocked(false)
+		go onBoardEdit(summary)
+		return
+	}
+	if g.boardEditTimer != nil {
+		return
+	}
+	delay := m.editInterval - time.Since(g.lastBoardEdit)
+	if delay <= 0 {
 		delay = m.editInterval
 	}
 	g.boardEditTimer = time.AfterFunc(delay, func() {

@@ -26,16 +26,10 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		_, err := c.SendMessage(m.ChatId, "⚠ <b>Word Grid</b> can only be played in group chats.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
-	if !isGroupHelpAdmin(c, m) {
-		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can start a Word Grid round.", &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-		})
-		return err
-	}
 
 	game, err := games.DefaultManager.StartGame(m.ChatId, func(_ int64, summary *games.RoundSummary) {
 		go func() {
+			deleteWordGridMessage(c, summary.ChatID, summary.LastFeedbackMsgID)
 			editWordGridBoardMedia(c, summary, false)
 			postWordGridSummary(c, summary)
 		}()
@@ -48,9 +42,20 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			})
 			return sendErr
 		}
+		var cdErr *games.CooldownError
+		if errors.As(err, &cdErr) {
+			secs := int(cdErr.Remaining.Seconds()) + 1
+			_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ Please wait <b>%ds</b> before starting a new Word Grid round.", secs), &gotdbot.SendMessageOpts{
+				ParseMode: "HTML",
+				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			})
+			return sendErr
+		}
 		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not start Word Grid right now. Please try again.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
+
+	games.DefaultManager.SetStarter(m.ChatId, m.SenderID())
 
 	gameSummary := game.Summary()
 	caption := formatWordGridBoardHTML(gameSummary)
@@ -66,8 +71,8 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		msg, sendErr = c.SendPhoto(m.ChatId, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
 			Caption:     caption,
 			ParseMode:   "HTML",
-			Width:       640,
-			Height:      640,
+			Width:       960,
+			Height:      960,
 			ReplyMarkup: markup,
 		})
 	} else {
@@ -98,8 +103,8 @@ func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		_, err := c.SendMessage(m.ChatId, "⚠ <b>Word Grid</b> can only be managed in group chats.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
-	if !isGroupHelpAdmin(c, m) {
-		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can end a Word Grid round.", &gotdbot.SendMessageOpts{
+	if !isGroupHelpAdmin(c, m) && !games.DefaultManager.IsStarter(m.ChatId, m.SenderID()) {
+		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins or Starter Only</b> · Only group administrators or the player who started the round can end it.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -115,7 +120,8 @@ func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return err
 	}
 
-	editWordGridBoardMedia(c, summary, false)
+	deleteWordGridMessage(c, summary.ChatID, summary.LastFeedbackMsgID)
+	_ = editWordGridBoardMedia(c, summary, false)
 	postWordGridSummary(c, summary)
 	return nil
 }
@@ -127,24 +133,34 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	summary, remaining, ok := games.DefaultManager.TryAcquireMediaRefresh(cb.ChatId, wordGridRefreshCooldown)
 	if !ok {
 		if remaining > 0 {
-			waitSecs := int(remaining.Seconds()) + 1
-			_ = cb.Answer(c, fmt.Sprintf("Please wait %ds before refreshing the grid.", waitSecs), &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+			_ = cb.Answer(c, "⏳ Please wait a moment...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 			return nil
 		}
-		_ = cb.Answer(c, "No active Word Grid round.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		_ = cb.Answer(c, "🏁 This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 		return nil
 	}
+
+	// Answer immediately so Telegram never shows a loading timeout or "could not reply" error.
+	_ = cb.Answer(c, "🔄 Grid updated!", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 
 	if summary.BoardMessageID == 0 {
 		summary.BoardMessageID = cb.MessageId
 	}
-
-	if err := editWordGridBoardMedia(c, summary, true); err != nil {
-		_ = cb.Answer(c, "Could not refresh grid right now.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-		return nil
-	}
-	_ = cb.Answer(c, "Grid refreshed!", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+	_ = editWordGridBoardMedia(c, summary, true)
 	return nil
+}
+
+func extractWordGridGuessText(m *gotdbot.Message) string {
+	if m == nil {
+		return ""
+	}
+	if text := strings.TrimSpace(m.Text()); text != "" {
+		return text
+	}
+	if mt, ok := m.Content.(*gotdbot.MessageText); ok && mt != nil && mt.Text != nil {
+		return strings.TrimSpace(mt.Text.Text)
+	}
+	return ""
 }
 
 func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) error {
@@ -155,8 +171,8 @@ func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) er
 	if m.IsOutgoing || m.ChatId >= 0 || !games.DefaultManager.HasActiveGame(m.ChatId) {
 		return gotdbot.ContinueGroups
 	}
-	text := strings.TrimSpace(m.Text())
-	if !games.IsQuickWordCandidate(text) {
+	text := extractWordGridGuessText(m)
+	if text == "" || strings.HasPrefix(text, "/") || !games.IsQuickWordCandidate(text) {
 		return gotdbot.ContinueGroups
 	}
 
@@ -177,32 +193,63 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 		playerName,
 		playerID,
 		func(summary *games.RoundSummary) {
-			editWordGridBoardCaption(c, summary)
+			_ = editWordGridBoardMedia(c, summary, true)
 		},
 	)
 
-	if outcome.Result != games.GuessTargetHit && outcome.Result != games.GuessBonusHit {
-		// GuessInvalid and GuessAlreadyFound are ignored silently to avoid chat spam.
-		return
+	var sent *gotdbot.Message
+	switch outcome.Result {
+	case games.GuessTargetHit, games.GuessBonusHit:
+		boardMsgID := games.DefaultManager.GetBoardMessageID(m.ChatId)
+		if boardMsgID == 0 && completedSummary != nil {
+			boardMsgID = completedSummary.BoardMessageID
+		}
+		unlockCard := formatWordUnlockedHTML(playerName, outcome.Word, outcome.Points, outcome.Result == games.GuessBonusHit)
+		sent, _ = c.SendMessage(m.ChatId, unlockCard, &gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ReplyMarkup:           goToGridKeyboard(m.ChatId, boardMsgID),
+		})
+	case games.GuessAlreadyFound:
+		finder := strings.TrimSpace(outcome.FoundBy)
+		if finder == "" {
+			finder = "another player"
+		}
+		msg := fmt.Sprintf("⚠️ <code>%s</code> was already found by <b>%s</b>!", html.EscapeString(outcome.Word), html.EscapeString(finder))
+		sent, _ = c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+	default:
+		norm := strings.ToUpper(strings.TrimSpace(word))
+		msg := fmt.Sprintf("❌ <code>%s</code> is not in this grid!", html.EscapeString(norm))
+		sent, _ = c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
 	}
 
-	boardMsgID := games.DefaultManager.GetBoardMessageID(m.ChatId)
-	if boardMsgID == 0 && completedSummary != nil {
-		boardMsgID = completedSummary.BoardMessageID
+	if sent != nil && sent.Id != 0 {
+		if prevMsgID := games.DefaultManager.SwapFeedbackMessageID(m.ChatId, sent.Id); prevMsgID != 0 && prevMsgID != sent.Id {
+			deleteWordGridMessage(c, m.ChatId, prevMsgID)
+		}
 	}
-
-	unlockCard := formatWordUnlockedHTML(playerName, outcome.Word, outcome.Points, outcome.Result == games.GuessBonusHit)
-	_, _ = c.SendMessage(m.ChatId, unlockCard, &gotdbot.SendMessageOpts{
-		ParseMode:             "HTML",
-		DisableWebPagePreview: true,
-		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-		ReplyMarkup:           goToGridKeyboard(m.ChatId, boardMsgID),
-	})
 
 	if completedSummary != nil {
-		editWordGridBoardMedia(c, completedSummary, false)
+		deleteWordGridMessage(c, m.ChatId, completedSummary.LastFeedbackMsgID)
+		_ = editWordGridBoardMedia(c, completedSummary, false)
 		postWordGridSummary(c, completedSummary)
 	}
+}
+
+func deleteWordGridMessage(c *gotdbot.Client, chatID, msgID int64) {
+	if c == nil || chatID == 0 || msgID == 0 {
+		return
+	}
+	_ = c.DeleteMessages(chatID, []int64{msgID}, &gotdbot.DeleteMessagesOpts{Revoke: true})
 }
 
 func writeWordGridTempPNG(summary *games.RoundSummary) (string, error) {
@@ -225,25 +272,6 @@ func writeWordGridTempPNG(summary *games.RoundSummary) (string, error) {
 		return "", err
 	}
 	return path, nil
-}
-
-func editWordGridBoardCaption(c *gotdbot.Client, summary *games.RoundSummary) {
-	if c == nil || summary == nil || summary.ChatID == 0 || summary.BoardMessageID == 0 {
-		return
-	}
-	caption := formatWordGridBoardHTML(summary)
-	markup := wordGridBoardKeyboard()
-	_, err := c.EditMessageCaption(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageCaptionOpts{
-		ParseMode:   "HTML",
-		ReplyMarkup: markup,
-	})
-	if err != nil {
-		_, _ = c.EditMessageText(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
-			ParseMode:             "HTML",
-			DisableWebPagePreview: true,
-			ReplyMarkup:           markup,
-		})
-	}
 }
 
 func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keepButton bool) error {
@@ -342,8 +370,11 @@ func formatWordUnlockedHTML(playerName, word string, points int, isBonus bool) s
 
 func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	var b strings.Builder
-	b.WriteString("🧩 <b>WORD GRID CHALLENGE</b>\n\n")
-	b.WriteString("Find these words:\n")
+	b.WriteString("🧩 <b>WORD GRID CHALLENGE</b>\n")
+	if summary != nil && summary.Category != "" {
+		fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n", html.EscapeString(summary.Category))
+	}
+	b.WriteString("\nFind these words:\n")
 	hints := summary.FormatMaskedHints()
 	if hints != "" {
 		b.WriteString(html.EscapeString(hints))
@@ -361,12 +392,16 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 	var b strings.Builder
 	switch {
 	case summary.TimedOut:
-		b.WriteString("⏱ <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴇxᴘɪʀᴇᴅ</b>\n\n")
+		b.WriteString("⏱ <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴇxᴘɪʀᴇᴅ</b>\n")
 	case summary.TargetsFound >= summary.TotalTargets:
-		b.WriteString("🏆 <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴄᴏᴍᴘʟᴇᴛᴇ!</b>\n\n")
+		b.WriteString("🏆 <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴄᴏᴍᴘʟᴇᴛᴇ!</b>\n")
 	default:
-		b.WriteString("🏁 <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴇɴᴅᴇᴅ</b>\n\n")
+		b.WriteString("🏁 <b>ᴡᴏʀᴅ ɢʀɪᴅ · ʀᴏᴜɴᴅ ᴇɴᴅᴇᴅ</b>\n")
 	}
+	if summary.Category != "" {
+		fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n", html.EscapeString(summary.Category))
+	}
+	b.WriteByte('\n')
 
 	fmt.Fprintf(&b, "📊 <b>Progress:</b> %d/%d target words · %d/%d bonus words\n\n",
 		summary.TargetsFound, summary.TotalTargets, summary.BonusFound, summary.TotalBonus)

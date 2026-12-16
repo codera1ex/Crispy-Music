@@ -8,6 +8,7 @@ package games
 
 import (
 	"bytes"
+	"errors"
 	"image/png"
 	"math/rand/v2"
 	"strings"
@@ -87,9 +88,9 @@ func TestValidatePlacedWordScoringDuplicatesAndFiller(t *testing.T) {
 	if bOut.Result != GuessBonusHit || bOut.Points != 2 || bOut.TargetsFound != 0 || bOut.Completed {
 		t.Fatalf("unexpected bonus hit outcome: %+v", bOut)
 	}
-	// Duplicate bonus word -> GuessAlreadyFound.
-	if dup := ValidatePlacedWord(game, bonusWord, "Alice", 1); dup.Result != GuessAlreadyFound || dup.Points != 0 {
-		t.Fatalf("expected GuessAlreadyFound for duplicate bonus word, got %+v", dup)
+	// Duplicate bonus word -> GuessAlreadyFound with FoundBy populated.
+	if dup := ValidatePlacedWord(game, bonusWord, "Alice", 1); dup.Result != GuessAlreadyFound || dup.Points != 0 || dup.FoundBy != "Bob" {
+		t.Fatalf("expected GuessAlreadyFound by Bob for duplicate bonus word, got %+v", dup)
 	}
 
 	// Target words: 1st = +3, 2nd..9th = +2, 10th = +5 + Completed.
@@ -141,15 +142,16 @@ func TestIsQuickWordCandidateAndManagerDebounceTimeout(t *testing.T) {
 		t.Fatalf("expected ErrGameAlreadyActive, got %v", dupErr)
 	}
 
-	// Two rapid guesses coalesce into 1 debounced board edit.
+	// Three rapid guesses fire 1 immediate edit and coalesce the remaining two into 1 trailing edit.
 	var edits atomic.Int32
 	onEdit := func(_ *RoundSummary) { edits.Add(1) }
 	mgr.ProcessGuess(-100999, g.TargetOrder[0], "Alice", 1, onEdit)
 	mgr.ProcessGuess(-100999, g.TargetOrder[1], "Bob", 2, onEdit)
+	mgr.ProcessGuess(-100999, g.TargetOrder[2], "Cara", 3, onEdit)
 
 	time.Sleep(50 * time.Millisecond)
-	if edits.Load() != 1 {
-		t.Fatalf("expected 2 rapid guesses to coalesce into 1 board edit, got %d", edits.Load())
+	if edits.Load() != 2 {
+		t.Fatalf("expected 3 rapid guesses to coalesce into 2 board edits (1 immediate + 1 trailing), got %d", edits.Load())
 	}
 
 	// Wait for inactivity timeout to fire and clean up.
@@ -193,7 +195,7 @@ func TestFormatMaskedHintsAndRenderWordGridPNG(t *testing.T) {
 		}
 	}
 
-	// Initial PNG renders cleanly at 640x640.
+	// Initial PNG renders cleanly at 960x960 using gobold.
 	initialPNG, err := RenderWordGridPNG(initialSummary)
 	if err != nil || len(initialPNG) == 0 {
 		t.Fatalf("RenderWordGridPNG initial failed: err=%v len=%d", err, len(initialPNG))
@@ -202,8 +204,8 @@ func TestFormatMaskedHintsAndRenderWordGridPNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("png.DecodeConfig initial failed: %v", err)
 	}
-	if cfg.Width != gridImageSize || cfg.Height != gridImageSize {
-		t.Fatalf("expected %dx%d PNG, got %dx%d", gridImageSize, gridImageSize, cfg.Width, cfg.Height)
+	if cfg.Width != gridImageSize || cfg.Height != gridImageSize || gridImageSize != 960 {
+		t.Fatalf("expected 960x960 PNG, got %dx%d", cfg.Width, cfg.Height)
 	}
 
 	// Mark one target word and one bonus word as found.
@@ -226,5 +228,54 @@ func TestFormatMaskedHintsAndRenderWordGridPNG(t *testing.T) {
 	}
 	if bytes.Equal(initialPNG, updatedPNG) {
 		t.Fatal("expected updated PNG with pastel capsules to differ from initial PNG")
+	}
+}
+
+func TestCategoriesStarterFeedbackTrackingAndCooldown(t *testing.T) {
+	if len(WordCategories) < 8 {
+		t.Fatalf("expected at least 8 word categories, got %d", len(WordCategories))
+	}
+	for _, cat := range WordCategories {
+		if cat.Name == "" || len(cat.Words) < 20 {
+			t.Fatalf("category %q invalid (words=%d)", cat.Name, len(cat.Words))
+		}
+	}
+
+	mgr := NewGameManagerWithCooldown(time.Minute, 10*time.Millisecond, 30*time.Second)
+	g, err := mgr.StartGame(-100321, nil)
+	if err != nil {
+		t.Fatalf("StartGame failed: %v", err)
+	}
+	if g.Category == "" {
+		t.Fatal("expected non-empty Category on WordGridGame")
+	}
+
+	// Starter tracking (open /new, starter or admin /endgame).
+	mgr.SetStarter(-100321, 4242)
+	if !mgr.IsStarter(-100321, 4242) || mgr.IsStarter(-100321, 9999) {
+		t.Fatal("starter tracking mismatch")
+	}
+
+	// LastFeedbackMsgID swap tracking.
+	if prev := mgr.SwapFeedbackMessageID(-100321, 101); prev != 0 {
+		t.Fatalf("expected initial prev feedback id 0, got %d", prev)
+	}
+	if prev := mgr.SwapFeedbackMessageID(-100321, 202); prev != 101 {
+		t.Fatalf("expected prev feedback id 101, got %d", prev)
+	}
+
+	summary, ok := mgr.EndGame(-100321)
+	if !ok || summary == nil {
+		t.Fatal("EndGame failed")
+	}
+	if summary.Category != g.Category || summary.LastFeedbackMsgID != 202 {
+		t.Fatalf("unexpected summary metadata: category=%q feedback=%d", summary.Category, summary.LastFeedbackMsgID)
+	}
+
+	// 30s per-chat cooldown blocks immediate restart.
+	_, cdErr := mgr.StartGame(-100321, nil)
+	var cooldown *CooldownError
+	if !errors.As(cdErr, &cooldown) || cooldown.Remaining <= 0 {
+		t.Fatalf("expected CooldownError after EndGame, got %v", cdErr)
 	}
 }
