@@ -394,6 +394,22 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 
 	data := cb.DataString()
+	if data == "wg_end" {
+		if !isGroupAdminUserID(c, cb.ChatId, cb.SenderUserId) && !games.DefaultManager.IsStarter(cb.ChatId, cb.SenderUserId) {
+			_ = cb.Answer(c, "⛔ Only admins or the round starter can end this round.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		summary, ok := games.DefaultManager.EndGame(cb.ChatId)
+		if !ok || summary == nil {
+			_ = cb.Answer(c, "🏁 This round has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+			return nil
+		}
+		_ = cb.Answer(c, "🛑 Round ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
+		_ = editWordGridBoardMedia(c, summary, false, true)
+		postWordGridSummary(c, summary)
+		return nil
+	}
+
 	if data == "wg_new" {
 		err := startWordGridRound(c, cb.ChatId, cb.SenderUserId, 0)
 		if err != nil {
@@ -663,10 +679,11 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	if coinNote := settleWordGridRound(summary); coinNote != "" {
 		text += "\n\n" + html.EscapeString(coinNote)
 	}
+	_, botUsername := botIdentity(c)
 	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
-		ReplyMarkup:           playAgainKeyboard(),
+		ReplyMarkup:           playAgainKeyboard(botUsername),
 	})
 }
 
@@ -676,20 +693,25 @@ func wordGridBoardKeyboardForClient(c *gotdbot.Client) *gotdbot.ReplyMarkupInlin
 }
 
 func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
-	row := []gotdbot.InlineKeyboardButton{
-		{
-			Text:  "🔄 Refresh Grid",
-			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
-			Style: gotdbot.ButtonStylePrimary{},
-		},
-	}
+	var row []gotdbot.InlineKeyboardButton
 	if botUsername != "" {
 		row = append(row, gotdbot.InlineKeyboardButton{
 			Text:  "📖 Rules",
 			Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
 			Style: gotdbot.ButtonStyleDefault{},
 		})
+	} else {
+		row = append(row, gotdbot.InlineKeyboardButton{
+			Text:  "🔄 Refresh",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
+			Style: gotdbot.ButtonStyleDefault{},
+		})
 	}
+	row = append(row, gotdbot.InlineKeyboardButton{
+		Text:  "🛑 End Round",
+		Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end")},
+		Style: gotdbot.ButtonStyleDanger{},
+	})
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{row},
 	}
@@ -731,17 +753,23 @@ func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
 	return err
 }
 
-func playAgainKeyboard() *gotdbot.ReplyMarkupInlineKeyboard {
-	return &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{
-			{
-				{
-					Text:  "🎮 Play Again",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_new")},
-					Style: gotdbot.ButtonStylePrimary{},
-				},
-			},
+func playAgainKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
+	row := []gotdbot.InlineKeyboardButton{
+		{
+			Text:  "🎮 Play Again",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_new")},
+			Style: gotdbot.ButtonStylePrimary{},
 		},
+	}
+	if botUsername != "" {
+		row = append(row, gotdbot.InlineKeyboardButton{
+			Text:  "📖 Rules",
+			Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
+			Style: gotdbot.ButtonStyleDefault{},
+		})
+	}
+	return &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{row},
 	}
 }
 
@@ -776,69 +804,83 @@ func goToGridKeyboard(chatID, boardMsgID int64) *gotdbot.ReplyMarkupInlineKeyboa
 }
 
 func formatWordUnlockedHTML(playerName string, outcome games.GuessOutcome, isBonus bool) string {
-	header := "💎 <b>WORD UNLOCKED!</b>"
+	var b strings.Builder
 	if isBonus {
-		header = "🌟 <b>BONUS WORD UNLOCKED!</b>"
+		fmt.Fprintf(&b, "✨ <b>Bonus Word!</b> <b>%s</b> found <code>%s</code>  <b>+%d</b>\n",
+			html.EscapeString(playerName), html.EscapeString(outcome.Word), outcome.Points)
+	} else {
+		fmt.Fprintf(&b, "🎯 <b>%s</b> unlocked <code>%s</code>  <b>+%d</b>\n",
+			html.EscapeString(playerName), html.EscapeString(outcome.Word), outcome.Points)
 	}
 
-	breakdown := fmt.Sprintf("+%d pts", outcome.BasePoints)
+	var milestones []string
 	if outcome.FirstBlood && outcome.FirstBloodBonus > 0 {
-		breakdown += fmt.Sprintf(" · ⚡ First Blood +%d", outcome.FirstBloodBonus)
+		milestones = append(milestones, fmt.Sprintf("⚡ First Blood (+%d)", outcome.FirstBloodBonus))
 	}
 	if outcome.StreakCount >= 2 && outcome.StreakBonus > 0 {
-		breakdown += fmt.Sprintf(" · 🔥 Streak x%d +%d", outcome.StreakCount, outcome.StreakBonus)
+		milestones = append(milestones, fmt.Sprintf("🔥 %dx Streak (+%d)", outcome.StreakCount, outcome.StreakBonus))
+	}
+	if len(milestones) > 0 {
+		b.WriteString(strings.Join(milestones, "  ·  "))
+		b.WriteByte('\n')
 	}
 
-	var b strings.Builder
-	b.WriteString(header)
-	b.WriteString("\n\n")
-	fmt.Fprintf(&b, "👤 <b>%s</b>\n\n", html.EscapeString(playerName))
-	fmt.Fprintf(&b, "<b>WORD:</b> <code>%s</code>\n", html.EscapeString(outcome.Word))
-	fmt.Fprintf(&b, "<b>POINTS:</b> +%d 💎 <i>(%s)</i>\n", outcome.Points, breakdown)
 	if outcome.PlayerRank > 0 {
-		fmt.Fprintf(&b, "🏅 <b>Rank #%d</b> · %d pts total\n", outcome.PlayerRank, outcome.PlayerTotalPoints)
+		fmt.Fprintf(&b, "🧩 %d/%d words  ·  🏅 #%d (%d pts)",
+			outcome.TargetsFound, outcome.TotalTargets, outcome.PlayerRank, outcome.PlayerTotalPoints)
+	} else {
+		fmt.Fprintf(&b, "🧩 %d/%d words", outcome.TargetsFound, outcome.TotalTargets)
 	}
-	fmt.Fprintf(&b, "📊 <b>Progress:</b> %d/%d Main Words", outcome.TargetsFound, outcome.TotalTargets)
 	return b.String()
 }
 
-func formatProgressBar(found, total int) string {
-	const width = 10
-	if total <= 0 {
-		return strings.Repeat("▱", width)
+func formatTimeLeft(deadline time.Time) string {
+	if deadline.IsZero() {
+		return "15m"
 	}
-	filled := (found * width) / total
-	if filled < 0 {
-		filled = 0
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return "0s"
 	}
-	if filled > width {
-		filled = width
+	secs := int(rem.Round(time.Second).Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
 	}
-	return strings.Repeat("▰", filled) + strings.Repeat("▱", width-filled)
+	mins := secs / 60
+	remSecs := secs % 60
+	if mins >= 5 || remSecs == 0 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return fmt.Sprintf("%dm %ds", mins, remSecs)
 }
 
 func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	if summary == nil {
-		return "🧩 <b>WORD GRID CHALLENGE</b>"
+		return "🎯 <b>Word Grid</b>"
 	}
-	var b strings.Builder
-	b.WriteString("🧩 <b>WORD GRID CHALLENGE</b>\n")
-	if summary.Category != "" {
-		fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n", html.EscapeString(summary.Category))
-	}
-	if summary.FinalMinuteClue {
-		b.WriteString("💡 <b>Final Minute Clue Active!</b> Last letters revealed!\n")
+	diff := strings.ToUpper(strings.TrimSpace(summary.Difficulty))
+	if diff == "" {
+		diff = "NORMAL"
 	}
 
-	fmt.Fprintf(&b, "\n%s <b>%d/%d</b>", formatProgressBar(summary.TargetsFound, summary.TotalTargets), summary.TargetsFound, summary.TotalTargets)
-	if summary.BonusFound > 0 {
-		fmt.Fprintf(&b, " · 🌟 <b>%d</b> bonus", summary.BonusFound)
+	var b strings.Builder
+	if summary.Category != "" {
+		fmt.Fprintf(&b, "🎯 <b>Word Grid</b> · <code>%s</code>  <code>%s</code>\n", html.EscapeString(summary.Category), html.EscapeString(diff))
+	} else {
+		fmt.Fprintf(&b, "🎯 <b>Word Grid</b>  <code>%s</code>\n", html.EscapeString(diff))
 	}
-	b.WriteString("\n\nFind these words:\n")
-	hints := summary.FormatMaskedHints()
-	if hints != "" {
+
+	fmt.Fprintf(&b, "🧩 <b>%d/%d</b> words  ·  ⏳ <b>%s</b>", summary.TargetsFound, summary.TotalTargets, formatTimeLeft(summary.Deadline))
+	if summary.BonusFound > 0 {
+		fmt.Fprintf(&b, "  ·  ✨ <b>%d</b> bonus", summary.BonusFound)
+	}
+	if summary.FinalMinuteClue {
+		b.WriteString("  ·  💡 Clue active")
+	}
+
+	if hints := summary.FormatMaskedHints(); hints != "" {
+		b.WriteString("\n\n")
 		b.WriteString(html.EscapeString(hints))
-		b.WriteString("\n")
 	}
 
 	if len(summary.Leaderboard) > 0 {
@@ -850,14 +892,13 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 		parts := make([]string, 0, limit)
 		for i := 0; i < limit; i++ {
 			ps := summary.Leaderboard[i]
-			parts = append(parts, fmt.Sprintf("%s %s · %d pts", medals[i], html.EscapeString(ps.Name), ps.Points))
+			parts = append(parts, fmt.Sprintf("%s %s · <b>%d</b>", medals[i], html.EscapeString(ps.Name), ps.Points))
 		}
-		b.WriteString("\n🏆 <b>Top Scorers:</b> ")
-		b.WriteString(strings.Join(parts, " | "))
-		b.WriteByte('\n')
+		b.WriteString("\n\n")
+		b.WriteString(strings.Join(parts, "  |  "))
 	}
 
-	b.WriteString("\nTap 🔄 Refresh Grid to mark!")
+	b.WriteString("\n\n💬 Type any word in chat to solve")
 	return b.String()
 }
 
@@ -881,79 +922,61 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 	var b strings.Builder
 	switch {
 	case summary.TargetsFound >= summary.TotalTargets:
-		b.WriteString("🏆 <b>ROUND COMPLETE!</b> — All 10 Words Unlocked!\n")
+		b.WriteString("🏆 <b>Round Complete</b>")
 	case summary.TimedOut:
-		b.WriteString("⏰ <b>TIME'S UP!</b> — Round Finished\n")
+		b.WriteString("⏳ <b>Time's Up</b>")
 	default:
-		b.WriteString("🏁 <b>ROUND ENDED</b>\n")
+		b.WriteString("🛑 <b>Round Ended</b>")
 	}
 	if summary.Category != "" {
-		fmt.Fprintf(&b, "📂 <b>Category:</b> %s", html.EscapeString(summary.Category))
-		if summary.RoundDuration > 0 {
-			fmt.Fprintf(&b, " · ⏱ <b>%s</b>", formatRoundDuration(summary.RoundDuration))
-		}
-		b.WriteByte('\n')
-	} else if summary.RoundDuration > 0 {
-		fmt.Fprintf(&b, "⏱ <b>Duration:</b> %s\n", formatRoundDuration(summary.RoundDuration))
+		fmt.Fprintf(&b, " · <code>%s</code>", html.EscapeString(summary.Category))
 	}
-
-	fmt.Fprintf(&b, "📊 <b>Scoreboard:</b> %d/%d main words · %d/%d bonus words\n\n",
-		summary.TargetsFound, summary.TotalTargets, summary.BonusFound, summary.TotalBonus)
+	if summary.RoundDuration > 0 {
+		fmt.Fprintf(&b, "  (%s)", formatRoundDuration(summary.RoundDuration))
+	}
+	b.WriteString("\n\n")
 
 	if len(summary.Leaderboard) == 0 {
-		b.WriteString("<blockquote>No words were found this round.</blockquote>\n")
+		b.WriteString("No words were found this round.\n")
 	} else {
 		mvp := summary.Leaderboard[0]
-		fmt.Fprintf(&b, "👑 <b>MVP:</b> %s — <b>%d pts</b>\n", html.EscapeString(mvp.Name), mvp.Points)
+		fmt.Fprintf(&b, "👑 <b>MVP:</b> %s (<b>%d pts</b>)\n\n", html.EscapeString(mvp.Name), mvp.Points)
 		medals := [3]string{"🥇", "🥈", "🥉"}
-		b.WriteString("<blockquote>")
 		for i, ps := range summary.Leaderboard {
-			if i > 0 {
-				b.WriteByte('\n')
-			}
-			prefix := fmt.Sprintf("<b>#%d</b>", i+1)
+			prefix := "•"
 			if i < 3 {
 				prefix = medals[i]
 			}
-			line := fmt.Sprintf("%s %s — <b>%d pts</b> (%d words", prefix, html.EscapeString(ps.Name), ps.Points, ps.WordsFound)
+			line := fmt.Sprintf("%s <b>%s</b> — %d pts (%d words", prefix, html.EscapeString(ps.Name), ps.Points, ps.WordsFound)
 			if ps.BonusWordsFound > 0 {
-				line += fmt.Sprintf(" · 🌟 +%d bonus", ps.BonusWordsFound)
+				line += fmt.Sprintf(", ✨ +%d bonus", ps.BonusWordsFound)
 			}
-			line += ")"
+			line += ")\n"
 			b.WriteString(line)
 		}
-		b.WriteString("</blockquote>\n")
-	}
-
-	if len(summary.FoundTargets) > 0 {
-		b.WriteString("\n✅ <b>Unlocked Words:</b> ")
-		unlocked := make([]string, 0, len(summary.FoundTargets))
-		for _, pw := range summary.FoundTargets {
-			unlocked = append(unlocked, "<code>"+html.EscapeString(pw.Word)+"</code>")
-		}
-		b.WriteString(strings.Join(unlocked, ", "))
 	}
 
 	if len(summary.UnfoundTargets) > 0 {
-		b.WriteString("\n❌ <b>Missed Words:</b> ")
+		b.WriteString("\n<b>Missed:</b> ")
 		escaped := make([]string, 0, len(summary.UnfoundTargets))
 		for _, w := range summary.UnfoundTargets {
 			escaped = append(escaped, "<code>"+html.EscapeString(w)+"</code>")
 		}
 		b.WriteString(strings.Join(escaped, ", "))
+		b.WriteByte('\n')
 	}
 
-	allBonus := make([]string, 0, len(summary.FoundBonus)+len(summary.UnfoundBonus))
-	for _, pw := range summary.FoundBonus {
-		allBonus = append(allBonus, "<code>"+html.EscapeString(pw.Word)+"</code>✓")
-	}
-	for _, w := range summary.UnfoundBonus {
-		allBonus = append(allBonus, "<code>"+html.EscapeString(w)+"</code>")
-	}
-	if len(allBonus) > 0 {
-		b.WriteString("\n🌟 <b>Bonus Words:</b> ")
+	if len(summary.FoundBonus)+len(summary.UnfoundBonus) > 0 {
+		allBonus := make([]string, 0, len(summary.FoundBonus)+len(summary.UnfoundBonus))
+		for _, pw := range summary.FoundBonus {
+			allBonus = append(allBonus, "<code>"+html.EscapeString(pw.Word)+"</code>✓")
+		}
+		for _, w := range summary.UnfoundBonus {
+			allBonus = append(allBonus, "<code>"+html.EscapeString(w)+"</code>")
+		}
+		b.WriteString("<b>Bonus:</b> ")
 		b.WriteString(strings.Join(allBonus, ", "))
 	}
 
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }

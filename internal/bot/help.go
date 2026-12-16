@@ -100,7 +100,14 @@ func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
 					Style: td.ButtonStyleDefault{},
 				},
 				{
-					Text:  "ʙᴀᴄᴋ",
+					Text:  "🎮 Word Grid",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "« Back",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_back")},
 					Style: td.ButtonStylePrimary{},
 				},
@@ -356,6 +363,31 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
+	if key == "help_wordgrid" {
+		_, botUsername := botIdentity(c)
+		capHTML, richHTML := buildWordGridHelpCard()
+		_ = cb.Answer(c, "Word Grid", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpWordGridKeyboard(botUsername))
+		return nil
+	}
+
+	if key == "help_wg_rules" {
+		rulesHTML := buildWordGridRulesHTML()
+		_ = cb.Answer(c, "Word Grid Rules", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{
+				{
+					{
+						Text:  "« Back",
+						Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
+						Style: td.ButtonStylePrimary{},
+					},
+				},
+			},
+		})
+		return nil
+	}
+
 	if def, ok := helpCategories[key]; ok {
 		captionHTML, richHTML, page, totalPages := renderCategoryPage(def, requestedPage)
 		_ = cb.Answer(c, def.Title, nil)
@@ -365,4 +397,47 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	_ = cb.Answer(c, "Unknown help category.", nil)
 	return nil
+}
+
+func buildWordGridHelpCard() (captionHTML, richHTML string) {
+	capHTML := "🎮 <b>Word Grid &amp; Coin Economy</b>\n\n" +
+		"<b>Game Commands (Group)</b>\n" +
+		"<blockquote><code>/new</code> — Start an 8×8 Word Grid round\n" +
+		"<code>/endgame</code> — Stop the active round (admins/starter)\n" +
+		"<code>/wgsettings</code> — Configure duration, difficulty, hints &amp; categories (admins)\n" +
+		"<code>/gridquiet</code> — Toggle invalid-guess alerts</blockquote>\n\n" +
+		"<b>Coin Wallet Commands (DM &amp; Group)</b>\n" +
+		"<blockquote><code>/balance</code> (<code>/coins</code>) — Check balance, daily cap &amp; recent activity\n" +
+		"<code>/topcoins</code> (<code>/rich</code>) — View global coin leaderboard</blockquote>"
+	return capHTML, capHTML
+}
+
+func helpWordGridKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
+	var rulesBtn td.InlineKeyboardButton
+	if botUsername != "" {
+		rulesBtn = td.InlineKeyboardButton{
+			Text:  "📖 Full Rules & Scoring",
+			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
+			Style: td.ButtonStyleDefault{},
+		}
+	} else {
+		rulesBtn = td.InlineKeyboardButton{
+			Text:  "📖 Full Rules & Scoring",
+			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wg_rules")},
+			Style: td.ButtonStyleDefault{},
+		}
+	}
+
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{rulesBtn},
+			{
+				{
+					Text:  "« Back",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_all")},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
 }

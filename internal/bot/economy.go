@@ -158,6 +158,7 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 	defer cancel()
 
 	var totalCredited int64
+	var earnerLines []string
 	var pending bool
 	for _, p := range elig.Payouts {
 		req := economy.CreditRequest{
@@ -189,14 +190,17 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 			}
 			continue
 		}
-		totalCredited += res.Credited
+		if res.Credited > 0 {
+			totalCredited += res.Credited
+			earnerLines = append(earnerLines, fmt.Sprintf("🪙 %s: +%d 🪙", p.Name, res.Credited))
+		}
 	}
 
 	if pending {
 		return "⏳ Coins pending (syncing in background)"
 	}
 	if totalCredited > 0 {
-		return fmt.Sprintf("🪙 +%d coins credited to qualified players!", totalCredited)
+		return strings.Join(earnerLines, "\n")
 	}
 	return "ℹ️ Daily/chat coin cap reached"
 }
@@ -257,28 +261,27 @@ func balanceHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	name := firstName(c, m)
 	var b strings.Builder
-	fmt.Fprintf(&b, "🪙 <b>%s's Wallet</b>\n\n", html.EscapeString(name))
-	fmt.Fprintf(&b, "🪙 <b>Balance:</b> <code>%d</code>\n", w.Balance)
-	fmt.Fprintf(&b, "📈 <b>Lifetime Earned:</b> <code>%d</code>\n", w.LifetimeEarned)
-	fmt.Fprintf(&b, "💸 <b>Lifetime Spent:</b> <code>%d</code>\n", w.LifetimeSpent)
-	fmt.Fprintf(&b, "📅 <b>Today's Progress:</b> <code>%d / %d</code> 🪙\n", w.DailyEarned, cfg.DailyCoinCap)
+	fmt.Fprintf(&b, "🪙 <b>%s</b>\n\n", html.EscapeString(name))
+	fmt.Fprintf(&b, "<b>Balance:</b> <code>%d</code> 🪙\n", w.Balance)
+	fmt.Fprintf(&b, "<b>Today's Cap:</b> <code>%d / %d</code> 🪙\n", w.DailyEarned, cfg.DailyCoinCap)
+	fmt.Fprintf(&b, "<b>Lifetime:</b> <code>+%d</code> earned  ·  <code>-%d</code> spent\n", w.LifetimeEarned, w.LifetimeSpent)
 	if w.Frozen {
-		fmt.Fprintf(&b, "🧊 <b>Status:</b> <code>FROZEN</code> (%s)\n", html.EscapeString(w.FreezeReason))
+		fmt.Fprintf(&b, "🧊 <b>Frozen:</b> %s\n", html.EscapeString(w.FreezeReason))
 	}
 
 	if len(entries) > 0 {
-		b.WriteString("\n<b>Recent Activity:</b>\n<blockquote>")
-		for i, e := range entries {
-			if i > 0 {
-				b.WriteByte('\n')
-			}
+		b.WriteString("\n<b>Recent</b>\n")
+		for _, e := range entries {
 			sign := "+"
 			if e.Type == "debit" {
 				sign = "-"
 			}
-			fmt.Fprintf(&b, "%s%d 🪙 · <code>%s</code> · %s", sign, e.Amount, html.EscapeString(e.Reason), e.CreatedAt.UTC().Format("2006-01-02"))
+			label := e.Reason
+			if label == "wordgrid_round_reward" {
+				label = "Word Grid"
+			}
+			fmt.Fprintf(&b, "%s%d 🪙 · %s  <i>(%s)</i>\n", sign, e.Amount, html.EscapeString(label), e.CreatedAt.UTC().Format("01-02"))
 		}
-		b.WriteString("</blockquote>")
 	}
 
 	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
@@ -324,19 +327,15 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	medals := [3]string{"🥇", "🥈", "🥉"}
 	var b strings.Builder
-	b.WriteString("🏆 <b>Global Top Coin Holders</b>\n\n<blockquote>")
+	b.WriteString("🏆 <b>Top Coin Holders</b>\n\n")
 	for i, w := range wallets {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		prefix := fmt.Sprintf("<b>#%d</b>", i+1)
+		prefix := "•"
 		if i < 3 {
 			prefix = medals[i]
 		}
 		name := economyDisplayName(c, w.UserID)
-		fmt.Fprintf(&b, "%s %s — <b>%d</b> 🪙", prefix, html.EscapeString(name), w.Balance)
+		fmt.Fprintf(&b, "%s <b>%s</b> — <code>%d</code> 🪙\n", prefix, html.EscapeString(name), w.Balance)
 	}
-	b.WriteString("</blockquote>")
 
 	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",

@@ -20,16 +20,28 @@ func TestWordGridBoardKeyboardRulesDeepLinkAndHTML(t *testing.T) {
 	if kb == nil || len(kb.Rows) != 1 || len(kb.Rows[0]) != 2 {
 		t.Fatalf("expected 1 row with 2 buttons, got %+v", kb)
 	}
-	rulesBtn := kb.Rows[0][1]
+	rulesBtn := kb.Rows[0][0]
 	urlType, ok := rulesBtn.Type.(*gotdbot.InlineKeyboardButtonTypeUrl)
 	if !ok || urlType.Url != "https://t.me/melody_test_bot?start=wordgrid_rules" {
 		t.Fatalf("unexpected Rules button URL: %+v", rulesBtn.Type)
+	}
+	endBtn := kb.Rows[0][1]
+	cbType, ok := endBtn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback)
+	if !ok || string(cbType.Data) != "wg_end" {
+		t.Fatalf("unexpected End Round button callback: %+v", endBtn.Type)
 	}
 
 	rulesHTML := buildWordGridRulesHTML()
 	for _, want := range []string{"/new", "/endgame", "/balance", "/topcoins", "/wgsettings", "Points ≠ Coins", "+15 pts"} {
 		if !strings.Contains(rulesHTML, want) {
 			t.Fatalf("rules HTML missing %q", want)
+		}
+	}
+
+	helpCap, _ := buildWordGridHelpCard()
+	for _, want := range []string{"/new", "/endgame", "/wgsettings", "/gridquiet", "/balance", "/topcoins"} {
+		if !strings.Contains(helpCap, want) {
+			t.Fatalf("Word Grid help card missing %q", want)
 		}
 	}
 }

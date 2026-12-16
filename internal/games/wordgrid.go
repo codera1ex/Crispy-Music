@@ -163,6 +163,7 @@ type RoundSummary struct {
 	TotalBonus        int
 	FinalMinuteClue   bool
 	RoundDuration     time.Duration
+	Deadline          time.Time
 	TargetWords       []*PlacedWord
 	FoundTargets      []*PlacedWord
 	UnfoundTargets    []string
@@ -945,6 +946,7 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		TotalBonus:        len(g.BonusWords),
 		FinalMinuteClue:   g.FinalMinuteClue,
 		RoundDuration:     dur,
+		Deadline:          g.Deadline,
 		TargetWords:       targetWords,
 		FoundTargets:      foundTargets,
 		UnfoundTargets:    unfoundTargets,

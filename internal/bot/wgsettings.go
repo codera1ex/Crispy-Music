@@ -250,27 +250,27 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 }
 
 func formatWGSettingsMainHTML(s games.ChatSettings) string {
-	quietLabel := "ON (❌ replies shown)"
+	alertsLabel := "ON"
 	if s.QuietInvalid {
-		quietLabel = "OFF (silent invalid guesses)"
+		alertsLabel = "OFF"
 	}
 	diffNote := ""
 	if s.Difficulty == games.DifficultyEasy {
-		diffNote = "\n⚠️ <i>Easy difficulty rounds are NOT coin-eligible.</i>"
+		diffNote = "\n<i>Easy difficulty rounds are NOT coin-eligible.</i>"
 	}
 	return fmt.Sprintf(
-		"⚙️ <b>Word Grid Group Settings</b>\n\n"+
-			"⏱ <b>Round Duration:</b> <code>%d min</code>\n"+
-			"🎯 <b>Difficulty:</b> <code>%s</code>%s\n"+
-			"❌ <b>Invalid Guess Feedback:</b> <code>%s</code>\n"+
-			"📂 <b>Enabled Categories:</b> <code>%d / %d</code>\n\n"+
-			"<i>Changes apply starting from the next round.</i>",
+		"⚙️ <b>Word Grid Settings</b>\n\n"+
+			"⏱ <b>Duration:</b> <code>%d min</code>\n"+
+			"🎚 <b>Difficulty:</b> <code>%s</code>\n"+
+			"💬 <b>Invalid Alerts:</b> <code>%s</code>\n"+
+			"🗂 <b>Categories:</b> <code>%d / %d</code>%s\n\n"+
+			"<i>Changes apply from the next round.</i>",
 		s.RoundDurationMinutes,
 		html.EscapeString(strings.ToUpper(s.Difficulty)),
-		diffNote,
-		quietLabel,
+		alertsLabel,
 		len(s.EnabledCategoryNames()),
 		len(games.WordCategories),
+		diffNote,
 	)
 }
 
@@ -313,10 +313,10 @@ func wgSettingsMainKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 		}
 	}
 
-	quietLabel := "❌ Feedback: ON"
+	quietLabel := "💬 Alerts: ON"
 	var quietStyle gotdbot.ButtonStyle = gotdbot.ButtonStylePrimary{}
 	if s.QuietInvalid {
-		quietLabel = "🔇 Feedback: OFF"
+		quietLabel = "🔇 Alerts: OFF"
 		quietStyle = gotdbot.ButtonStyleDefault{}
 	}
 
@@ -331,14 +331,14 @@ func wgSettingsMainKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 					Style: quietStyle,
 				},
 				{
-					Text:  fmt.Sprintf("📂 Categories (%d)", len(s.EnabledCategoryNames())),
+					Text:  fmt.Sprintf("🗂 Categories (%d)", len(s.EnabledCategoryNames())),
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:cats")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 			},
 			{
 				{
-					Text:  "Close",
+					Text:  "✅ Done",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:close")},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -379,7 +379,7 @@ func wgSettingsCatsKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 			Style: gotdbot.ButtonStyleDefault{},
 		},
 		{
-			Text:  "Close",
+			Text:  "✅ Done",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wgs:close")},
 			Style: gotdbot.ButtonStyleDanger{},
 		},
