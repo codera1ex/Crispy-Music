@@ -514,7 +514,7 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	if strings.HasPrefix(data, "wg_lb:") {
 		return handleLeaderboardCallback(c, cb, strings.TrimPrefix(data, "wg_lb:"))
 	}
-	if data == "wg_badges" {
+	if data == "wg_badges" || strings.HasPrefix(data, "wg_badges:") {
 		return handleBadgesCallback(c, cb)
 	}
 	if data == "wg_mystats" {
@@ -954,9 +954,7 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	if badgeNote := formatRoundUnlockedBadgesHTML(summary); badgeNote != "" {
 		text += "\n\n" + badgeNote
 	}
-	if coinNote := settleWordGridRound(summary); coinNote != "" {
-		text += "\n\n" + html.EscapeString(coinNote)
-	}
+	_ = settleWordGridRound(summary)
 	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,

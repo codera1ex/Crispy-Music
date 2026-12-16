@@ -1170,8 +1170,15 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 			Rows: [][]gotdbot.InlineKeyboardButton{
 				{
 					{
-						Text:  "« ʙᴀᴄᴋ",
+						Text:  "« ʙᴀᴄᴋ ᴛᴏ sᴜᴍᴍᴀʀʏ",
 						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:summary:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+				{
+					{
+						Text:  "ᴄʟᴏsᴇ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:close:%d", uid))},
 						Style: gotdbot.ButtonStyleDefault{},
 					},
 				},
@@ -1203,8 +1210,15 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 			Rows: [][]gotdbot.InlineKeyboardButton{
 				{
 					{
-						Text:  "« ʙᴀᴄᴋ",
+						Text:  "« ʙᴀᴄᴋ ᴛᴏ sᴜᴍᴍᴀʀʏ",
 						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:summary:%d", uid))},
+						Style: gotdbot.ButtonStyleDefault{},
+					},
+				},
+				{
+					{
+						Text:  "ᴄʟᴏsᴇ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_badges:close:%d", uid))},
 						Style: gotdbot.ButtonStyleDefault{},
 					},
 				},
