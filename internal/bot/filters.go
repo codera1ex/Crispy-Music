@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
+	td "github.com/AshokShau/gotdbot"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
-	td "github.com/AshokShau/gotdbot"
 )
 
 func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg string)) bool {
@@ -53,7 +53,9 @@ func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg s
 }
 
 func deleteCmd(c *td.Client, m *td.Message) {
-	if m == nil || m.IsPrivate() { return }
+	if m == nil || m.IsPrivate() {
+		return
+	}
 	if store.Instance.GetCmdDelete(m.ChatId) {
 		_ = m.Delete(c, &td.DeleteMessagesOpts{Revoke: true})
 	}
@@ -63,16 +65,22 @@ func adminMode(c *td.Client, m *td.Message) bool {
 	if !ensureForceSub(c, m) {
 		return false
 	}
-	if m.IsPrivate() { return true }
+	if m.IsPrivate() {
+		return true
+	}
 	chatID := m.ChatId
-	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) { return false }
+	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) {
+		return false
+	}
 	deleteCmd(c, m)
 	userID := m.SenderID()
 	switch store.Instance.GetAdminMode(chatID) {
 	case utils.Everyone:
 		return true
 	case utils.Admins:
-		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) { return true }
+		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) {
+			return true
+		}
 		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<blockquote>Only group admins or authorized DJs can use this control.</blockquote>", replyOpts)
 		return false
 	default:
@@ -85,15 +93,21 @@ func adminModeCB(c *td.Client, cb *td.UpdateNewCallbackQuery) bool {
 	if !ensureForceSubCB(c, cb) {
 		return false
 	}
-	if cb.IsPrivate() { return true }
+	if cb.IsPrivate() {
+		return true
+	}
 	chatID := cb.ChatId
-	if !checkBotAdmin(c, chatID, func(_, p string) { _ = cb.Answer(c, p, &td.CallbackAnswerOpts{ShowAlert: true}) }) { return false }
+	if !checkBotAdmin(c, chatID, func(_, p string) { _ = cb.Answer(c, p, &td.CallbackAnswerOpts{ShowAlert: true}) }) {
+		return false
+	}
 	userID := cb.SenderUserId
 	switch store.Instance.GetAdminMode(chatID) {
 	case utils.Everyone:
 		return true
 	case utils.Admins:
-		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) { return true }
+		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) {
+			return true
+		}
 		_ = cb.Answer(c, "You must be an administrator to use this action.", &td.CallbackAnswerOpts{ShowAlert: true})
 		return false
 	default:
@@ -106,13 +120,20 @@ func playMode(c *td.Client, m *td.Message) bool {
 	if !ensureForceSub(c, m) {
 		return false
 	}
-	if m.IsPrivate() { return true }
+	if m.IsPrivate() {
+		return true
+	}
 	chatID := m.ChatID()
-	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) { return false }
+	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) {
+		return false
+	}
 	deleteCmd(c, m)
 	if store.Instance.GetPlayMode(chatID) {
 		admins, err := room.GetAdmins(c, chatID, false)
-		if err != nil { c.Logger.Warn("getAdmins error", "error", err); return false }
+		if err != nil {
+			c.Logger.Warn("getAdmins error", "error", err)
+			return false
+		}
 		senderID := m.SenderID()
 		admin := slices.ContainsFunc(admins, func(a *td.ChatMember) bool { return SenderID(a.MemberId) == senderID })
 		if !admin && !store.Instance.IsAuthUser(chatID, senderID) {

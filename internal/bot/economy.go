@@ -627,7 +627,6 @@ func escrowDuelWager(duel *games.DuelSession) error {
 		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.ChallengerID),
 		UserID:   duel.ChallengerID,
 		ChatID:   duel.ChatID,
-		GameID:   duel.ID,
 		Amount:   duel.Wager,
 		Reason:   "duel_wager",
 	}); err != nil {
@@ -637,7 +636,6 @@ func escrowDuelWager(duel *games.DuelSession) error {
 		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.OpponentID),
 		UserID:   duel.OpponentID,
 		ChatID:   duel.ChatID,
-		GameID:   duel.ID,
 		Amount:   duel.Wager,
 		Reason:   "duel_wager",
 	}); err != nil {

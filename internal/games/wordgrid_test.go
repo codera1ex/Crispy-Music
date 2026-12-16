@@ -728,7 +728,7 @@ func TestGenerator5000SeedsAllDifficulties(t *testing.T) {
 }
 
 func TestAcquireHintCapRollbackAndCompletion(t *testing.T) {
-	mgr := NewGameManager(5*time.Minute, 0, nil)
+	mgr := NewGameManager(5*time.Minute, 0*time.Second)
 	chatID := int64(-100777888)
 	game, err := mgr.StartGame(chatID, nil)
 	if err != nil {
@@ -782,7 +782,7 @@ func TestAcquireHintCapRollbackAndCompletion(t *testing.T) {
 
 	// 4. Complete all target words; another player requesting a hint gets ErrNoUnfoundWords.
 	for _, w := range game.TargetOrder {
-		_, _ = mgr.ProcessGuess(chatID, w, 99, "Solver", nil, nil)
+		_, _ = mgr.ProcessGuess(chatID, w, "Solver", 99, nil)
 	}
 	if _, _, err := mgr.AcquireHint(chatID, 77, nil); !errors.Is(err, ErrNoUnfoundWords) {
 		t.Fatalf("expected ErrNoUnfoundWords after round ends, got %v", err)
@@ -817,17 +817,17 @@ func TestStatsStoreAndTelemetryTracker(t *testing.T) {
 		TotalTargets: 10,
 		BonusFound:   2,
 		Leaderboard: []PlayerScore{
-			{UserID: 101, Name: "Alice", TargetsFound: 7, BonusFound: 2, Points: 28, BestStreak: 4},
-			{UserID: 102, Name: "Bob", TargetsFound: 3, BonusFound: 0, Points: 9, BestStreak: 2},
+			{UserID: 101, Name: "Alice", WordsFound: 7, BonusWordsFound: 2, Points: 28, BestStreak: 4},
+			{UserID: 102, Name: "Bob", WordsFound: 3, BonusWordsFound: 0, Points: 9, BestStreak: 2},
 		},
 	}
 	ss.RecordRoundResult(ctx, summary)
 
-	alice := ss.GetPlayerStats(ctx, 101)
+	alice, _ := ss.GetPlayerStats(ctx, 101)
 	if alice == nil || alice.RoundsPlayed != 1 || alice.RoundsWon != 1 || alice.TargetsFound != 7 || alice.BonusFound != 2 || alice.BestStreak != 4 || alice.WeeklyPoints != 28 {
 		t.Fatalf("unexpected Alice stats: %+v", alice)
 	}
-	bob := ss.GetPlayerStats(ctx, 102)
+	bob, _ := ss.GetPlayerStats(ctx, 102)
 	if bob == nil || bob.RoundsPlayed != 1 || bob.RoundsWon != 0 || bob.TargetsFound != 3 || bob.WeeklyPoints != 9 {
 		t.Fatalf("unexpected Bob stats: %+v", bob)
 	}

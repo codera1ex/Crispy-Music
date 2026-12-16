@@ -369,7 +369,7 @@ func fetchWordGridGroupMemberCount(c *gotdbot.Client, chatID int64) int {
 	case *gotdbot.ChatTypeBasicGroup:
 		if t != nil && t.BasicGroupId != 0 {
 			if info, err := c.GetBasicGroupFullInfo(t.BasicGroupId); err == nil && info != nil {
-				return int(info.MemberCount)
+				return len(info.Members)
 			}
 		}
 	}

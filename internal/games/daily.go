@@ -100,8 +100,8 @@ type DailyManager struct {
 	coll     *mongo.Collection
 	salt     string
 	nowFn    func() time.Time
-	sessions map[string]*DailySession  // key: dateIST:userID
-	memStore map[string]*DailyAttempt  // fallback when db == nil, key: dateIST:userID
+	sessions map[string]*DailySession // key: dateIST:userID
+	memStore map[string]*DailyAttempt // fallback when db == nil, key: dateIST:userID
 	stats    *StatsStore
 	tel      *TelemetryTracker
 }

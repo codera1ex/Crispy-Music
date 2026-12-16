@@ -27,9 +27,9 @@ type StateStore interface {
 }
 
 type persistedState struct {
-	ActiveChats       []int64              `json:"activeChats"`
-	QuietChats        map[int64]bool       `json:"quietChats,omitempty"`
-	GroupCoinCooldown map[int64]time.Time  `json:"groupCoinCooldown,omitempty"`
+	ActiveChats       []int64             `json:"activeChats"`
+	QuietChats        map[int64]bool      `json:"quietChats,omitempty"`
+	GroupCoinCooldown map[int64]time.Time `json:"groupCoinCooldown,omitempty"`
 }
 
 // FileStateStore is a thread-safe, atomic-write JSON persistence store for Word Grid state.
@@ -214,28 +214,5 @@ func (s *FileStateStore) SetQuietInvalid(chatID int64, quiet bool) {
 	} else {
 		s.state.QuietChats[chatID] = true
 	}
-	s.saveLocked()
-}
-
-func (s *FileStateStore) GetGroupCoinCooldownAt(chatID int64) (time.Time, bool) {
-	if s == nil || chatID == 0 {
-		return time.Time{}, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ts, ok := s.state.GroupCoinCooldown[chatID]
-	return ts, ok
-}
-
-func (s *FileStateStore) SetGroupCoinCooldownAt(chatID int64, ts time.Time) {
-	if s == nil || chatID == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.GroupCoinCooldown == nil {
-		s.state.GroupCoinCooldown = make(map[int64]time.Time)
-	}
-	s.state.GroupCoinCooldown[chatID] = ts
 	s.saveLocked()
 }

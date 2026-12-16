@@ -354,12 +354,12 @@ func adminRoomsKeyboard(activeCount int) td.ReplyMarkup {
 }
 
 type cacheScanResult struct {
-	TempFiles   int
-	TempBytes   int64
-	ThumbFiles  int
-	ThumbBytes  int64
-	Removed     int
-	FreedBytes  int64
+	TempFiles  int
+	TempBytes  int64
+	ThumbFiles int
+	ThumbBytes int64
+	Removed    int
+	FreedBytes int64
 }
 
 func scanDownloadCache(clean bool) cacheScanResult {

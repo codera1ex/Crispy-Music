@@ -247,7 +247,7 @@ func TestHintSpendIdempotencyAndInsufficientBalance(t *testing.T) {
 		Amount:   cfg.HintCost,
 		Reason:   "wordgrid_hint",
 	})
-	if err != nil || res1.AlreadyApplied || res1.BalanceAfter != 2 {
+	if err != nil || res1.AlreadyApplied || res1.Balance != 2 {
 		t.Fatalf("unexpected first hint spend result: %+v err=%v", res1, err)
 	}
 
@@ -258,7 +258,7 @@ func TestHintSpendIdempotencyAndInsufficientBalance(t *testing.T) {
 		Amount:   cfg.HintCost,
 		Reason:   "wordgrid_hint",
 	})
-	if err != nil || !resDup.AlreadyApplied || resDup.BalanceAfter != 2 {
+	if err != nil || !resDup.AlreadyApplied || resDup.Balance != 2 {
 		t.Fatalf("unexpected duplicate hint spend result: %+v err=%v", resDup, err)
 	}
 

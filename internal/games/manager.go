@@ -64,14 +64,14 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 		clueWindow = 0
 	}
 	return &GameManager{
-		games:            make(map[int64]*WordGridGame),
-		lastEndedAt:      make(map[int64]time.Time),
-		recentCategories: make(map[int64][]string),
-		recentWords:      make(map[int64][]string),
-		roundTimeout:     roundTimeout,
-		finalClueWindow:  clueWindow,
-		editInterval:     editInterval,
-		newGameCooldown:  newGameCooldown,
+		games:             make(map[int64]*WordGridGame),
+		lastEndedAt:       make(map[int64]time.Time),
+		recentCategories:  make(map[int64][]string),
+		recentWords:       make(map[int64][]string),
+		roundTimeout:      roundTimeout,
+		finalClueWindow:   clueWindow,
+		editInterval:      editInterval,
+		newGameCooldown:   newGameCooldown,
 		onFinalClue:       make(map[int64]func(summary *RoundSummary)),
 		quietInvalid:      make(map[int64]bool),
 		groupCoinCooldown: make(map[int64]time.Time),

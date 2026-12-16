@@ -176,9 +176,8 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	fmt.Fprintf(&b, "👤 <b>Player:</b> %s  ·  📂 <b>%s</b>\n", html.EscapeString(name), html.EscapeString(g.Category))
 	fmt.Fprintf(&b, "<code>%s</code> <b>%d/10</b>\n\n", formatProgressBar(res.Session.TargetsFound, len(g.TargetOrder)), res.Session.TargetsFound)
 	b.WriteString("<b>Find these 10 words:</b>\n")
-	for _, line := range g.MaskedHintLinesLocked() {
-		b.WriteString("• ")
-		b.WriteString(html.EscapeString(line))
+	if hints := g.FormatMaskedHints(); hints != "" {
+		b.WriteString(html.EscapeString(hints))
 		b.WriteByte('\n')
 	}
 	b.WriteString("\n💬 <i>Type words directly in chat to solve your Daily Challenge!</i>")
@@ -725,9 +724,8 @@ func postDuelBoard(c *gotdbot.Client, sess *games.DuelSession) error {
 	}
 	fmt.Fprintf(&b, "📂 <b>Category:</b> %s\n\n", html.EscapeString(sess.Game.Category))
 	b.WriteString("<b>Target Words:</b>\n")
-	for _, line := range sess.Game.MaskedHintLinesLocked() {
-		b.WriteString("• ")
-		b.WriteString(html.EscapeString(line))
+	if hints := sess.Game.FormatMaskedHints(); hints != "" {
+		b.WriteString(html.EscapeString(hints))
 		b.WriteByte('\n')
 	}
 	caption := b.String()

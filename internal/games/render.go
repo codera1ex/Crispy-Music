@@ -32,8 +32,8 @@ const (
 	gridImageSize      = 960
 	gridLeftMargin     = 64
 	gridTopMargin      = 64
-	gridCellSize       = 104                         // (960 - 2*64) / 8 = 104px
-	gridBoardSpan      = gridCellSize * GridSize     // 832px
+	gridCellSize       = 104                     // (960 - 2*64) / 8 = 104px
+	gridBoardSpan      = gridCellSize * GridSize // 832px
 	gridCornerRad      = 20
 	capsuleRadius      = 30.0
 	gridFontSizePt     = 42.0
@@ -418,8 +418,8 @@ func insideRoundedRect(x, y, x0, y0, x1, y1, r int) bool {
 func roundedRectSignedDist(px, py, x0, y0, x1, y1, r float64) float64 {
 	cx := (x0 + x1) * 0.5
 	cy := (y0 + y1) * 0.5
-	hx := (x1 - x0)*0.5 - r
-	hy := (y1 - y0)*0.5 - r
+	hx := (x1-x0)*0.5 - r
+	hy := (y1-y0)*0.5 - r
 	dx := math.Abs(px-cx) - hx
 	dy := math.Abs(py-cy) - hy
 	ox := math.Max(dx, 0)

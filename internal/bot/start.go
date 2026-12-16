@@ -26,12 +26,12 @@ import (
 )
 
 const (
-	channelURL      = "https://t.me/pplitsme"
-	supportChatURL  = "https://t.me/halocaine"
-	bannersDir      = "internal/web/static/banners"
-	bannerWidth     = int32(1280)
-	bannerHeight    = int32(720)
-	loadingFrameMs  = 350 * time.Millisecond
+	channelURL     = "https://t.me/pplitsme"
+	supportChatURL = "https://t.me/halocaine"
+	bannersDir     = "internal/web/static/banners"
+	bannerWidth    = int32(1280)
+	bannerHeight   = int32(720)
+	loadingFrameMs = 350 * time.Millisecond
 )
 
 var (
