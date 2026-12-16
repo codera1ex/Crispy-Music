@@ -151,7 +151,7 @@ func TestDuelLifecycleWagerEscrowAndRace(t *testing.T) {
 			UserID:         uid,
 			ChatID:         -100777,
 			GameID:         "seed",
-			RequestedCoins: 50,
+			RequestedCoins: 20,
 		}); err != nil {
 			t.Fatalf("seed credit failed: %v", err)
 		}
