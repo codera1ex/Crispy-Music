@@ -21,7 +21,7 @@ const (
 	TargetWordCount        = 10
 	MinBonusWordCount      = 3
 	MaxBonusWordCount      = 5
-	MaxPlacementAttempts   = 1000
+	MaxPlacementAttempts   = 300
 	DefaultRoundTimeout    = 15 * time.Minute
 	FinalClueWindow        = 60 * time.Second
 	BoardEditInterval      = 1500 * time.Millisecond

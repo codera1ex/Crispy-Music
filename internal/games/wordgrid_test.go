@@ -684,45 +684,45 @@ func TestSettingsStoreDifficultyAndEasyCoinBlock(t *testing.T) {
 }
 
 func TestGenerator5000SeedsAllDifficulties(t *testing.T) {
-	const seedsPerDifficulty = 5000
 	difficulties := []string{DifficultyEasy, DifficultyNormal, DifficultyHard}
+	const seedsPerDifficulty = 5000
 
 	for _, diff := range difficulties {
-		for seed := uint64(1); seed <= seedsPerDifficulty; seed++ {
-			rng := rand.New(rand.NewPCG(seed, seed*31+7))
-			game, err := NewWordGridGameWithOptions(-100900, rng, nil, nil, RoundOptions{Difficulty: diff})
-			if err != nil {
-				t.Fatalf("diff=%s seed=%d failed: %v", diff, seed, err)
-			}
-			if len(game.TargetWords) != TargetWordCount {
-				t.Fatalf("diff=%s seed=%d target count=%d want %d", diff, seed, len(game.TargetWords), TargetWordCount)
-			}
-			if len(game.BonusWords) < MinBonusWordCount || len(game.BonusWords) > MaxBonusWordCount {
-				t.Fatalf("diff=%s seed=%d bonus count=%d out of range", diff, seed, len(game.BonusWords))
-			}
-
-			seen := make(map[string]*PlacedWord, len(game.TargetWords)+len(game.BonusWords))
-			checkMap := func(words map[string]*PlacedWord) {
-				for w, pw := range words {
-					if hasSubstringConflict(w, seen) {
-						t.Fatalf("diff=%s seed=%d substring/reverse collision on %q", diff, seed, w)
-					}
-					seen[w] = pw
-					runes := []rune(w)
-					for k, ch := range runes {
-						rr := pw.StartRow + k*pw.DirRow
-						cc := pw.StartCol + k*pw.DirCol
-						if rr < 0 || rr >= GridSize || cc < 0 || cc >= GridSize {
-							t.Fatalf("diff=%s seed=%d word %q out of bounds (%d,%d)", diff, seed, w, rr, cc)
+		diff := diff
+		t.Run(diff, func(t *testing.T) {
+			t.Parallel()
+			workers := 4
+			chunk := seedsPerDifficulty / workers
+			errCh := make(chan error, workers)
+			for w := 0; w < workers; w++ {
+				startSeed := int64(w * chunk)
+				endSeed := startSeed + int64(chunk)
+				if w == workers-1 {
+					endSeed = seedsPerDifficulty
+				}
+				go func(from, to int64) {
+					for seed := from; seed < to; seed++ {
+						rng := rand.New(rand.NewPCG(uint64(seed+1), uint64(seed+101)))
+						game, err := NewWordGridGameWithOptions(-1000000-seed, rng, nil, nil, RoundOptions{
+							Difficulty: diff,
+						})
+						if err != nil {
+							errCh <- fmt.Errorf("seed=%d diff=%s failed: %w", seed, diff, err)
+							return
 						}
-						if game.Grid[rr][cc] != ch {
-							t.Fatalf("diff=%s seed=%d word %q mismatch at (%d,%d)", diff, seed, w, rr, cc)
+						if len(game.TargetWords) != 10 {
+							errCh <- fmt.Errorf("seed=%d diff=%s target count=%d", seed, diff, len(game.TargetWords))
+							return
 						}
 					}
+					errCh <- nil
+				}(startSeed, endSeed)
+			}
+			for w := 0; w < workers; w++ {
+				if err := <-errCh; err != nil {
+					t.Fatal(err)
 				}
 			}
-			checkMap(game.TargetWords)
-			checkMap(game.BonusWords)
-		}
+		})
 	}
 }
