@@ -98,24 +98,24 @@ func dailyCompletedKeyboard(ownerID int64) *gotdbot.ReplyMarkupInlineKeyboard {
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "🏆 Results",
+					Text:  "ʀᴇsᴜʟᴛs",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
 				{
-					Text:  "🏅 Rankings",
+					Text:  "ʀᴀɴᴋɪɴɢs",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 			},
 			{
 				{
-					Text:  "📊 My Stats",
+					Text:  "ᴍʏ sᴛᴀᴛs",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_mystats")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 				{
-					Text:  "✖ Close",
+					Text:  "ᴄʟᴏsᴇ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(closeData)},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -126,13 +126,13 @@ func dailyCompletedKeyboard(ownerID int64) *gotdbot.ReplyMarkupInlineKeyboard {
 
 func dailyActiveBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
 	howToBtn := gotdbot.InlineKeyboardButton{
-		Text:  "📖 How to Play",
+		Text:  "ʜᴏᴡ ᴛᴏ ᴘʟᴀʏ",
 		Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_daily_rules")},
 		Style: gotdbot.ButtonStyleDefault{},
 	}
 	if botUsername != "" {
 		howToBtn = gotdbot.InlineKeyboardButton{
-			Text:  "📖 How to Play",
+			Text:  "ʜᴏᴡ ᴛᴏ ᴘʟᴀʏ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
 			Style: gotdbot.ButtonStyleDefault{},
 		}
@@ -141,7 +141,7 @@ func dailyActiveBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyb
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "💡 Hint",
+					Text:  "ʜɪɴᴛ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_daily_hint")},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
@@ -149,7 +149,7 @@ func dailyActiveBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyb
 			},
 			{
 				{
-					Text:  "✖ End Challenge",
+					Text:  "ᴇɴᴅ ᴄʜᴀʟʟᴇɴɢᴇ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_daily_end")},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -772,12 +772,12 @@ func sendDuelChallenge(
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "⚔️ Accept",
+					Text:  "ᴀᴄᴄᴇᴘᴛ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_duel_accept:" + sess.ID)},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
 				{
-					Text:  "✖ Decline",
+					Text:  "ᴅᴇᴄʟɪɴᴇ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_duel_decline:" + sess.ID)},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -1106,12 +1106,12 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "🔁 Rematch",
+					Text:  "ʀᴇᴍᴀᴛᴄʜ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(rematchData)},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
 				{
-					Text:  "🏆 Results",
+					Text:  "ʀᴇsᴜʟᴛs",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},

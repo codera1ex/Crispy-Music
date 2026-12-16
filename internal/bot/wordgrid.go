@@ -975,24 +975,24 @@ func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboar
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
-					Text:  "💡 Hint",
+					Text:  "ʜɪɴᴛ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_hint")},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
 				{
-					Text:  "🔄 Refresh",
+					Text:  "ʀᴇꜰʀᴇsʜ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 			},
 			{
 				{
-					Text:  "🏆 Leaderboard",
+					Text:  "ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 				{
-					Text:  "✖ End Game",
+					Text:  "ᴇɴᴅ ɢᴀᴍᴇ",
 					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end")},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
@@ -1269,7 +1269,7 @@ func playAgainKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
 			Style: gotdbot.ButtonStylePrimary{},
 		},
 		{
-			Text:  "🏆 Leaderboard",
+			Text:  "ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
 			Style: gotdbot.ButtonStyleDefault{},
 		},
