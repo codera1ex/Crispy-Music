@@ -25,6 +25,9 @@ func isGroupHelpAdmin(c *td.Client, m *td.Message) bool {
 	if userID == 0 {
 		return false
 	}
+	if c == nil {
+		return false
+	}
 	member, err := room.GetUserAdmin(c, m.ChatId, userID, false)
 	if err != nil || member == nil {
 		return false

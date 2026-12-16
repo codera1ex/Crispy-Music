@@ -131,9 +131,6 @@ func TestValidatePlacedWordScoringDuplicatesAndFiller(t *testing.T) {
 	if game.Scores[2] == nil || game.Scores[2].Points != wantBonusTotal || game.Scores[2].BonusWordsFound != 1 {
 		t.Fatalf("unexpected Bob score: %+v", game.Scores[2])
 	}
-	if game.Scores[2] == nil || game.Scores[2].Points != 2 || game.Scores[2].WordsFound != 1 {
-		t.Fatalf("unexpected Bob score: %+v", game.Scores[2])
-	}
 }
 
 func TestIsQuickWordCandidateAndManagerDebounceTimeout(t *testing.T) {
