@@ -7,7 +7,10 @@
 package games
 
 import (
+	"bytes"
+	"image/png"
 	"math/rand/v2"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,9 +42,17 @@ func TestNewWordGridGamePlacementAndBounds(t *testing.T) {
 	verifyPlaced := func(m map[string]*PlacedWord) {
 		for word, pw := range m {
 			runes := []rune(word)
+			if pw.StartRow != pw.Row || pw.StartCol != pw.Col {
+				t.Fatalf("word %q start (%d,%d) != (%d,%d)", word, pw.StartRow, pw.StartCol, pw.Row, pw.Col)
+			}
+			wantEndR := pw.StartRow + (len(runes)-1)*pw.DirRow
+			wantEndC := pw.StartCol + (len(runes)-1)*pw.DirCol
+			if pw.EndRow != wantEndR || pw.EndCol != wantEndC {
+				t.Fatalf("word %q end (%d,%d) != want (%d,%d)", word, pw.EndRow, pw.EndCol, wantEndR, wantEndC)
+			}
 			for k, ch := range runes {
-				rr := pw.Row + k*pw.DirRow
-				cc := pw.Col + k*pw.DirCol
+				rr := pw.StartRow + k*pw.DirRow
+				cc := pw.StartCol + k*pw.DirCol
 				if rr < 0 || rr >= GridSize || cc < 0 || cc >= GridSize {
 					t.Fatalf("word %q out of bounds at step %d: (%d,%d)", word, k, rr, cc)
 				}
@@ -145,5 +156,75 @@ func TestIsQuickWordCandidateAndManagerDebounceTimeout(t *testing.T) {
 	time.Sleep(110 * time.Millisecond)
 	if timeouts.Load() != 1 || mgr.HasActiveGame(-100999) {
 		t.Fatalf("expected timeout=1 and game cleaned up, got timeouts=%d active=%v", timeouts.Load(), mgr.HasActiveGame(-100999))
+	}
+}
+
+func TestFormatMaskedHintsAndRenderWordGridPNG(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1234, 5678))
+	game, err := NewWordGridGame(-100555, rng)
+	if err != nil {
+		t.Fatalf("NewWordGridGame failed: %v", err)
+	}
+
+	// Initial hints: all targets masked, sorted by length ascending, no bonus words leaked.
+	initialSummary := game.Summary()
+	initialHints := initialSummary.FormatMaskedHints()
+	lines := strings.Split(initialHints, "\n")
+	if len(lines) != TargetWordCount {
+		t.Fatalf("expected %d hint lines, got %d (%q)", TargetWordCount, len(lines), initialHints)
+	}
+	prevLen := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "✅ ") {
+			t.Fatalf("unexpected found marker on initial hint line %d: %q", i, line)
+		}
+		if !strings.Contains(line, "-") || !strings.Contains(line, "(") {
+			t.Fatalf("invalid masked hint format on line %d: %q", i, line)
+		}
+		pw := initialSummary.TargetWords[i]
+		if len(pw.Word) < prevLen {
+			t.Fatalf("hints not sorted by length ascending at %d: %d < %d", i, len(pw.Word), prevLen)
+		}
+		prevLen = len(pw.Word)
+	}
+	for _, bw := range game.BonusOrder {
+		if strings.Contains(initialHints, bw) {
+			t.Fatalf("bonus word %q leaked into masked hints", bw)
+		}
+	}
+
+	// Initial PNG renders cleanly at 640x640.
+	initialPNG, err := RenderWordGridPNG(initialSummary)
+	if err != nil || len(initialPNG) == 0 {
+		t.Fatalf("RenderWordGridPNG initial failed: err=%v len=%d", err, len(initialPNG))
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(initialPNG))
+	if err != nil {
+		t.Fatalf("png.DecodeConfig initial failed: %v", err)
+	}
+	if cfg.Width != gridImageSize || cfg.Height != gridImageSize {
+		t.Fatalf("expected %dx%d PNG, got %dx%d", gridImageSize, gridImageSize, cfg.Width, cfg.Height)
+	}
+
+	// Mark one target word and one bonus word as found.
+	foundTarget := game.TargetOrder[0]
+	ValidatePlacedWord(game, foundTarget, "Alice", 1)
+	ValidatePlacedWord(game, game.BonusOrder[0], "Bob", 2)
+
+	updatedSummary := game.Summary()
+	updatedHints := updatedSummary.FormatMaskedHints()
+	if !strings.Contains(updatedHints, "✅ "+foundTarget) {
+		t.Fatalf("expected found target %q in hints, got:\n%s", foundTarget, updatedHints)
+	}
+	if strings.Contains(updatedHints, game.BonusOrder[0]) {
+		t.Fatalf("found bonus word %q should stay hidden from hints", game.BonusOrder[0])
+	}
+
+	updatedPNG, err := RenderWordGridPNG(updatedSummary)
+	if err != nil || len(updatedPNG) == 0 {
+		t.Fatalf("RenderWordGridPNG updated failed: err=%v len=%d", err, len(updatedPNG))
+	}
+	if bytes.Equal(initialPNG, updatedPNG) {
+		t.Fatal("expected updated PNG with pastel capsules to differ from initial PNG")
 	}
 }

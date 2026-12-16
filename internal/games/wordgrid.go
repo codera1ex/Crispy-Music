@@ -52,16 +52,21 @@ type GuessOutcome struct {
 
 // PlacedWord records an exact placed word in the 8x8 grid registry.
 type PlacedWord struct {
-	Word      string
-	Row       int
-	Col       int
-	DirRow    int
-	DirCol    int
-	IsBonus   bool
-	Found     bool
-	FoundBy   string
-	FoundByID int64
-	Points    int
+	Word       string
+	Row        int
+	Col        int
+	StartRow   int
+	StartCol   int
+	EndRow     int
+	EndCol     int
+	DirRow     int
+	DirCol     int
+	IsBonus    bool
+	Found      bool
+	FoundOrder int
+	FoundBy    string
+	FoundByID  int64
+	Points     int
 }
 
 // PlayerScore tracks a player's points and words found in a single round.
@@ -87,22 +92,25 @@ type WordGridGame struct {
 	Scores            map[int64]*PlayerScore
 	Ended             bool
 
-	boardEditTimer  *time.Timer
-	lastBoardEdit   time.Time
-	dirtyBoard      bool
-	inactivityTimer *time.Timer
-	onTimeout       func(chatID int64, summary *RoundSummary)
+	boardEditTimer   *time.Timer
+	lastBoardEdit    time.Time
+	lastMediaRefresh time.Time
+	dirtyBoard       bool
+	inactivityTimer  *time.Timer
+	onTimeout        func(chatID int64, summary *RoundSummary)
 }
 
 // RoundSummary is an immutable snapshot used for final scorecards and board rendering.
 type RoundSummary struct {
 	ChatID         int64
 	BoardMessageID int64
+	Grid           [GridSize][GridSize]rune
 	GridText       string
 	TargetsFound   int
 	TotalTargets   int
 	BonusFound     int
 	TotalBonus     int
+	TargetWords    []*PlacedWord
 	FoundTargets   []*PlacedWord
 	UnfoundTargets []string
 	FoundBonus     []*PlacedWord
@@ -490,12 +498,16 @@ func tryPlaceWord(grid *[GridSize][GridSize]rune, word string, isBonus bool, rng
 				grid[r0+k*dr][c0+k*dc] = runes[k]
 			}
 			return &PlacedWord{
-				Word:    word,
-				Row:     r0,
-				Col:     c0,
-				DirRow:  dr,
-				DirCol:  dc,
-				IsBonus: isBonus,
+				Word:     word,
+				Row:      r0,
+				Col:      c0,
+				StartRow: r0,
+				StartCol: c0,
+				EndRow:   endR,
+				EndCol:   endC,
+				DirRow:   dr,
+				DirCol:   dc,
+				IsBonus:  isBonus,
 			}, true
 		}
 	}
@@ -521,6 +533,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		pw.FoundBy = playerName
 		pw.FoundByID = playerID
 		game.TargetsFoundCount++
+		pw.FoundOrder = game.TargetsFoundCount + game.BonusFoundCount
 
 		pts := 2
 		switch game.TargetsFoundCount {
@@ -553,6 +566,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		pw.FoundByID = playerID
 		pw.Points = 2
 		game.BonusFoundCount++
+		pw.FoundOrder = game.TargetsFoundCount + game.BonusFoundCount
 		recordPlayerScore(game, playerID, playerName, 2)
 
 		return GuessOutcome{
@@ -602,19 +616,41 @@ func (g *WordGridGame) FormatGrid() string {
 	return b.String()
 }
 
+// Summary returns a thread-safe RoundSummary snapshot of the current game state.
+func (g *WordGridGame) Summary() *RoundSummary {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.SummaryLocked(false)
+}
+
 // SummaryLocked builds an immutable RoundSummary snapshot. Caller must hold g.mu.
 func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
+	targetWords := make([]*PlacedWord, 0, len(g.TargetOrder))
 	foundTargets := make([]*PlacedWord, 0, g.TargetsFoundCount)
 	unfoundTargets := make([]string, 0, len(g.TargetWords))
 	for _, w := range g.TargetOrder {
 		pw := g.TargetWords[w]
-		if pw != nil && pw.Found {
+		if pw != nil {
 			cp := *pw
-			foundTargets = append(foundTargets, &cp)
+			targetWords = append(targetWords, &cp)
+			if pw.Found {
+				foundTargets = append(foundTargets, &cp)
+			} else {
+				unfoundTargets = append(unfoundTargets, w)
+			}
 		} else {
 			unfoundTargets = append(unfoundTargets, w)
 		}
 	}
+	sort.Slice(targetWords, func(i, j int) bool {
+		if len(targetWords[i].Word) != len(targetWords[j].Word) {
+			return len(targetWords[i].Word) < len(targetWords[j].Word)
+		}
+		return targetWords[i].Word < targetWords[j].Word
+	})
 
 	foundBonus := make([]*PlacedWord, 0, g.BonusFoundCount)
 	unfoundBonus := make([]string, 0, len(g.BonusWords))
@@ -647,11 +683,13 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 	return &RoundSummary{
 		ChatID:         g.ChatID,
 		BoardMessageID: g.BoardMessageID,
+		Grid:           g.Grid,
 		GridText:       g.FormatGrid(),
 		TargetsFound:   g.TargetsFoundCount,
 		TotalTargets:   len(g.TargetWords),
 		BonusFound:     g.BonusFoundCount,
 		TotalBonus:     len(g.BonusWords),
+		TargetWords:    targetWords,
 		FoundTargets:   foundTargets,
 		UnfoundTargets: unfoundTargets,
 		FoundBonus:     foundBonus,
@@ -659,4 +697,50 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		Leaderboard:    board,
 		TimedOut:       timedOut,
 	}
+}
+
+// FormatMaskedHints formats target words sorted by length ascending:
+// unfound words appear as `<FirstLetter><hyphens> (<len>)` (e.g. `K-- (3)`),
+// and found words appear as `✅ WORD`. Bonus words stay hidden during the round.
+func (s *RoundSummary) FormatMaskedHints() string {
+	if s == nil || len(s.TargetWords) == 0 {
+		return ""
+	}
+	words := make([]*PlacedWord, len(s.TargetWords))
+	copy(words, s.TargetWords)
+	sort.Slice(words, func(i, j int) bool {
+		if len(words[i].Word) != len(words[j].Word) {
+			return len(words[i].Word) < len(words[j].Word)
+		}
+		return words[i].Word < words[j].Word
+	})
+
+	lines := make([]string, 0, len(words))
+	for _, pw := range words {
+		if pw == nil || pw.Word == "" {
+			continue
+		}
+		if pw.Found {
+			lines = append(lines, "✅ "+pw.Word)
+			continue
+		}
+		runes := []rune(pw.Word)
+		hyphens := ""
+		if len(runes) > 1 {
+			hyphens = strings.Repeat("-", len(runes)-1)
+		}
+		lines = append(lines, fmt.Sprintf("%c%s (%d)", runes[0], hyphens, len(runes)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// FormatMaskedHints returns the masked hint lines for an active WordGridGame.
+func (g *WordGridGame) FormatMaskedHints() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	summary := g.SummaryLocked(false)
+	g.mu.Unlock()
+	return summary.FormatMaskedHints()
 }

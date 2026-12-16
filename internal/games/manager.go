@@ -102,6 +102,40 @@ func (m *GameManager) SetBoardMessageID(chatID, msgID int64) {
 	g.mu.Unlock()
 }
 
+// GetBoardMessageID returns the recorded Telegram message ID of the active grid board.
+func (m *GameManager) GetBoardMessageID(chatID int64) int64 {
+	g := m.getGame(chatID)
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	id := g.BoardMessageID
+	g.mu.Unlock()
+	return id
+}
+
+// TryAcquireMediaRefresh returns a RoundSummary snapshot if chatID has an active game and
+// the per-chat media refresh cooldown has elapsed. Otherwise it returns the remaining wait.
+func (m *GameManager) TryAcquireMediaRefresh(chatID int64, cooldown time.Duration) (*RoundSummary, time.Duration, bool) {
+	g := m.getGame(chatID)
+	if g == nil {
+		return nil, 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.Ended {
+		return nil, 0, false
+	}
+	if cooldown > 0 && !g.lastMediaRefresh.IsZero() {
+		elapsed := time.Since(g.lastMediaRefresh)
+		if elapsed < cooldown {
+			return nil, cooldown - elapsed, false
+		}
+	}
+	g.lastMediaRefresh = time.Now()
+	return g.SummaryLocked(false), 0, true
+}
+
 // EndGame terminates an active round early and returns its final RoundSummary.
 func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
 	m.mu.Lock()
