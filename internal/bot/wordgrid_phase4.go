@@ -90,8 +90,34 @@ func formatCountdown(d time.Duration) string {
 }
 
 func dailyCompletedKeyboard(ownerID int64) *gotdbot.ReplyMarkupInlineKeyboard {
-	_ = ownerID
-	return nil
+	return &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "ʀᴇsᴜʟᴛs",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+				{
+					Text:  "ʀᴀɴᴋɪɴɢs",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "ᴍʏ sᴛᴀᴛs",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_mystats")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+				{
+					Text:  "ᴄʟᴏsᴇ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("wg_close:%d", ownerID))},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+		},
+	}
 }
 
 func dailyActiveBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {

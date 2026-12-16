@@ -945,6 +945,7 @@ func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keep
 }
 
 func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
+	_, botUsername := botIdentity(c)
 	if c == nil || summary == nil || summary.ChatID == 0 {
 		return
 	}
@@ -958,6 +959,7 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
+		ReplyMarkup:           playAgainKeyboard(botUsername),
 	})
 }
 
