@@ -682,3 +682,47 @@ func TestSettingsStoreDifficultyAndEasyCoinBlock(t *testing.T) {
 	}
 	_, _ = mgr.EndGame(chatID)
 }
+
+func TestGenerator5000SeedsAllDifficulties(t *testing.T) {
+	const seedsPerDifficulty = 5000
+	difficulties := []string{DifficultyEasy, DifficultyNormal, DifficultyHard}
+
+	for _, diff := range difficulties {
+		for seed := uint64(1); seed <= seedsPerDifficulty; seed++ {
+			rng := rand.New(rand.NewPCG(seed, seed*31+7))
+			game, err := NewWordGridGameWithOptions(-100900, rng, nil, nil, RoundOptions{Difficulty: diff})
+			if err != nil {
+				t.Fatalf("diff=%s seed=%d failed: %v", diff, seed, err)
+			}
+			if len(game.TargetWords) != TargetWordCount {
+				t.Fatalf("diff=%s seed=%d target count=%d want %d", diff, seed, len(game.TargetWords), TargetWordCount)
+			}
+			if len(game.BonusWords) < MinBonusWordCount || len(game.BonusWords) > MaxBonusWordCount {
+				t.Fatalf("diff=%s seed=%d bonus count=%d out of range", diff, seed, len(game.BonusWords))
+			}
+
+			seen := make(map[string]*PlacedWord, len(game.TargetWords)+len(game.BonusWords))
+			checkMap := func(words map[string]*PlacedWord) {
+				for w, pw := range words {
+					if hasSubstringConflict(w, seen) {
+						t.Fatalf("diff=%s seed=%d substring/reverse collision on %q", diff, seed, w)
+					}
+					seen[w] = pw
+					runes := []rune(w)
+					for k, ch := range runes {
+						rr := pw.StartRow + k*pw.DirRow
+						cc := pw.StartCol + k*pw.DirCol
+						if rr < 0 || rr >= GridSize || cc < 0 || cc >= GridSize {
+							t.Fatalf("diff=%s seed=%d word %q out of bounds (%d,%d)", diff, seed, w, rr, cc)
+						}
+						if game.Grid[rr][cc] != ch {
+							t.Fatalf("diff=%s seed=%d word %q mismatch at (%d,%d)", diff, seed, w, rr, cc)
+						}
+					}
+				}
+			}
+			checkMap(game.TargetWords)
+			checkMap(game.BonusWords)
+		}
+	}
+}

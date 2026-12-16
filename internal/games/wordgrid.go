@@ -452,11 +452,6 @@ func NewWordGridGameWithOptions(
 		diff = DifficultyNormal
 	}
 
-	allowedDirs := directions8[:]
-	if diff == DifficultyEasy {
-		allowedDirs = [][2]int{{0, 1}, {1, 0}}
-	}
-
 	enabledPool := WordCategories
 	if len(opts.EnabledCategories) > 0 {
 		enabledSet := make(map[string]struct{}, len(opts.EnabledCategories))
@@ -487,8 +482,38 @@ func NewWordGridGameWithOptions(
 	if len(catPool) == 0 {
 		catPool = enabledPool
 	}
-	cat := catPool[rng.IntN(len(catPool))]
+	const maxResamples = 5
+	for resample := 0; resample < maxResamples; resample++ {
+		if game, ok := generateGridForDifficulty(chatID, rng, catPool, recentWords, diff); ok {
+			return game, nil
+		}
+	}
 
+	if diff == DifficultyHard {
+		const normalFallbackRetries = 3
+		for retry := 0; retry < normalFallbackRetries; retry++ {
+			if game, ok := generateGridForDifficulty(chatID, rng, catPool, recentWords, DifficultyNormal); ok {
+				return game, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("failed to generate 8x8 word grid after %d attempts", MaxPlacementAttempts)
+}
+
+func generateGridForDifficulty(
+	chatID int64,
+	rng *rand.Rand,
+	catPool []WordCategory,
+	recentWords map[string]struct{},
+	diff string,
+) (*WordGridGame, bool) {
+	allowedDirs := directions8[:]
+	if diff == DifficultyEasy {
+		allowedDirs = [][2]int{{0, 1}, {1, 0}}
+	}
+
+	cat := catPool[rng.IntN(len(catPool))]
 	freshWords := make([]string, 0, len(cat.Words))
 	fallbackWords := make([]string, 0, len(cat.Words))
 	for _, w := range cat.Words {
@@ -583,10 +608,10 @@ func NewWordGridGameWithOptions(
 			BonusWords:  bonuses,
 			BonusOrder:  bonusOrder,
 			Scores:      make(map[int64]*PlayerScore),
-		}, nil
+		}, true
 	}
 
-	return nil, fmt.Errorf("failed to generate 8x8 word grid after %d attempts", MaxPlacementAttempts)
+	return nil, false
 }
 
 func reverseWord(s string) string {
