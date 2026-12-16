@@ -1310,25 +1310,17 @@ func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
 }
 
 func playAgainKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
-	row := []gotdbot.InlineKeyboardButton{
-		{
-			Text:  "ᴘʟᴀʏ ᴀɢᴀɪɴ",
-			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_new")},
-			Style: gotdbot.ButtonStylePrimary{},
-		},
-		{
-			Text:  "ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ",
-			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
-			Style: gotdbot.ButtonStyleDefault{},
-		},
-		{
-			Text:  "ʙᴀᴅɢᴇs",
-			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_badges")},
-			Style: gotdbot.ButtonStyleDefault{},
-		},
-	}
+	_ = botUsername
 	return &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{row},
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:weekly")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+		},
 	}
 }
 
@@ -1364,17 +1356,17 @@ func goToGridKeyboard(chatID, boardMsgID int64) *gotdbot.ReplyMarkupInlineKeyboa
 
 func formatWordUnlockedHTML(playerName string, outcome games.GuessOutcome, isBonus bool) string {
 	var b strings.Builder
-	b.WriteString("💎 <b>ᴡᴏʀᴅ ᴜɴʟᴏᴄᴋᴇᴅ!</b>\n\n")
-	fmt.Fprintf(&b, "👤 <b>%s</b>\n\n", html.EscapeString(playerName))
-	fmt.Fprintf(&b, "<b>WORD:</b> <code>%s</code>\n", html.EscapeString(outcome.Word))
-	fmt.Fprintf(&b, "<b>POINTS:</b> +%d 💎", outcome.Points)
+	b.WriteString("💎 <b>ᴡᴏʀᴅ ᴜɴʟᴏᴄᴋᴇᴅ!</b>\n\n<blockquote>")
+	fmt.Fprintf(&b, "👤 <b>%s</b>\n", html.EscapeString(playerName))
+	fmt.Fprintf(&b, "• Word: <code>%s</code>\n", html.EscapeString(outcome.Word))
+	fmt.Fprintf(&b, "• Points: <b>+%d</b> 💎", outcome.Points)
 	if isBonus {
 		b.WriteString(" <i>(Bonus)</i>")
 	}
 	if outcome.StreakCount >= 2 && outcome.StreakBonus > 0 {
 		fmt.Fprintf(&b, " · 🔥 %dx", outcome.StreakCount)
 	}
-	fmt.Fprintf(&b, "\n<i>Found: %d/%d</i>", outcome.TargetsFound, outcome.TotalTargets)
+	fmt.Fprintf(&b, "\n• Progress: <b>%d/%d</b></blockquote>", outcome.TargetsFound, outcome.TotalTargets)
 	return b.String()
 }
 
