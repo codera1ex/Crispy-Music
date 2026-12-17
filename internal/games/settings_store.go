@@ -160,35 +160,43 @@ func (s *ChatSettingsStore) EnsureIndexes(ctx context.Context) error {
 // GetSettings returns normalized settings for chatID, reading from cache then MongoDB,
 // degrading gracefully to defaults when db is nil or unreachable.
 func (s *ChatSettingsStore) GetSettings(ctx context.Context, chatID int64) ChatSettings {
+	settings, _ := s.GetSettingsWithError(ctx, chatID)
+	return settings
+}
+
+// GetSettingsWithError returns normalized settings for chatID along with any MongoDB lookup error
+// (ErrNoDocuments is treated as non-error default settings).
+func (s *ChatSettingsStore) GetSettingsWithError(ctx context.Context, chatID int64) (ChatSettings, error) {
 	def := DefaultChatSettings(chatID)
 	if s == nil || chatID == 0 {
-		return def
+		return def, nil
 	}
 
 	s.mu.RLock()
 	cached, ok := s.cache[chatID]
 	s.mu.RUnlock()
 	if ok {
-		return cached
+		return cached, nil
 	}
 
 	if s.db == nil {
-		return def
+		return def, nil
 	}
 
 	var doc ChatSettings
 	err := s.coll.FindOne(ctx, bson.M{"chat_id": chatID}).Decode(&doc)
 	if err != nil {
-		if !errors.Is(err, mongo.ErrNoDocuments) {
-			slog.Warn("[WordGrid][Settings] FindOne failed; using defaults", "chat_id", chatID, "error", err)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return def, nil
 		}
-		return def
+		slog.Warn("[WordGrid][Settings] FindOne failed; using defaults", "chat_id", chatID, "error", err)
+		return def, err
 	}
 	doc = normalizeChatSettings(doc)
 	s.mu.Lock()
 	s.cache[chatID] = doc
 	s.mu.Unlock()
-	return doc
+	return doc, nil
 }
 
 // SaveSettings updates the write-through cache and persists settings to MongoDB (if configured).

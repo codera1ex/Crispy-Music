@@ -305,20 +305,22 @@ func (m *GameManager) IsQuietInvalid(chatID int64) bool {
 	}
 	if settingsStore != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		s := settingsStore.GetSettings(ctx, chatID)
+		s, err := settingsStore.GetSettingsWithError(ctx, chatID)
 		cancel()
-		m.mu.Lock()
-		if len(m.quietInvalid) > maxTrackedHistoryChats {
-			for cid := range m.quietInvalid {
-				if cid != chatID {
-					delete(m.quietInvalid, cid)
-					break
+		if err == nil {
+			m.mu.Lock()
+			if len(m.quietInvalid) > maxTrackedHistoryChats {
+				for cid := range m.quietInvalid {
+					if cid != chatID {
+						delete(m.quietInvalid, cid)
+						break
+					}
 				}
 			}
+			m.quietInvalid[chatID] = s.QuietInvalid
+			m.mu.Unlock()
+			return s.QuietInvalid
 		}
-		m.quietInvalid[chatID] = s.QuietInvalid
-		m.mu.Unlock()
-		return s.QuietInvalid
 	}
 	if store != nil {
 		if persisted, ok := store.GetQuietInvalid(chatID); ok {
@@ -350,11 +352,15 @@ func (m *GameManager) SetQuietInvalid(chatID int64, quiet bool) {
 	settingsStore := m.settingsStore
 	m.mu.Unlock()
 	if settingsStore != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cur := settingsStore.GetSettings(ctx, chatID)
-		cur.QuietInvalid = quiet
-		settingsStore.SaveSettings(ctx, cur)
-		cancel()
+		rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cur, err := settingsStore.GetSettingsWithError(rCtx, chatID)
+		rCancel()
+		if err == nil {
+			cur.QuietInvalid = quiet
+			wCtx, wCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			settingsStore.SaveSettings(wCtx, cur)
+			wCancel()
+		}
 	}
 	if store != nil {
 		store.SetQuietInvalid(chatID, quiet)
