@@ -164,8 +164,8 @@
 
     const setLat = (id, nId, stat) => {
       const s = stat || {};
-      document.getElementById(id).textContent = s.samples > 0 ? `${s.p50Ms} / ${s.p95Ms}` : "unavailable";
-      document.getElementById(nId).textContent = `${s.samples ?? 0} samples`;
+      document.getElementById(id).textContent = s.samples > 0 ? `${s.p50Ms} / ${s.p95Ms}` : "—";
+      document.getElementById(nId).textContent = s.samples > 0 ? `${s.samples} samples` : "No samples yet";
     };
     setLat("lat-search", "lat-search-n", m.searchLatency);
     setLat("lat-download", "lat-download-n", m.downloadLatency);
@@ -334,6 +334,14 @@
   }
 
   function renderOps(data) {
+    if (data.role) {
+      state.role = data.role;
+      const roleEl = document.getElementById("role-badge");
+      if (roleEl) {
+        roleEl.textContent = data.role.toUpperCase();
+        roleEl.className = `badge ${data.role === "owner" ? "badge-owner" : data.role === "sudo" ? "badge-sudo" : "badge-muted"}`;
+      }
+    }
     const rt = data.runtime || {};
     const mem = rt.memory || {};
     document.getElementById("ops-uptime").textContent = formatTTL(rt.uptimeSec || 0);
@@ -481,6 +489,11 @@
   }
 
   async function loadCurrentTab() {
+    const refreshBtn = document.getElementById("refresh-btn");
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add("is-loading");
+    }
     try {
       if (state.tab === "overview") {
         const data = await apiGet("/api/admin/overview");
@@ -501,7 +514,13 @@
         const data = await apiGet(`/api/admin/chats?page=${state.chatsPage}&limit=${state.chatsLimit}&q=${q}`);
         renderChats(data);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.classList.remove("is-loading");
+      }
+    }
   }
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -550,24 +569,32 @@
     loadCurrentTab();
   });
 
-  document.getElementById("ctrl-maint-save").addEventListener("click", async () => {
+  document.getElementById("ctrl-maint-save").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
     const enabled = document.getElementById("ctrl-maint-toggle").checked;
     const reason = document.getElementById("ctrl-maint-reason").value.trim();
+    btn.disabled = true;
     try {
       const res = await apiPost("/api/admin/controls/maintenance", { enabled, reason });
-      showToast(`Maintenance mode ${res.maintenance.enabled ? "enabled" : "disabled"}.`, false);
+      showToast(`Runtime maintenance flag ${res.maintenance.enabled ? "enabled" : "disabled"}.`, false);
       loadCurrentTab();
     } catch (err) {
       showToast(err.message || "Failed to update maintenance state", true);
+    } finally {
+      btn.disabled = state.role !== "owner";
     }
   });
 
-  document.getElementById("ctrl-flush-btn").addEventListener("click", async () => {
+  document.getElementById("ctrl-flush-btn").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
     try {
       const res = await apiPost("/api/admin/controls/cache/flush", {});
       showToast(`Lookup cache flushed (${res.cleared ?? 0} entries cleared).`, false);
     } catch (err) {
       showToast(err.message || "Failed to flush cache", true);
+    } finally {
+      btn.disabled = state.role !== "owner";
     }
   });
 

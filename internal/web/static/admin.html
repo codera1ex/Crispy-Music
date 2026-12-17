@@ -8,6 +8,15 @@
   <link rel="stylesheet" href="/static/admin.css" />
 </head>
 <body>
+  <div class="bubble-layer" aria-hidden="true">
+    <span class="glass-bubble bubble-1"></span>
+    <span class="glass-bubble bubble-2"></span>
+    <span class="glass-bubble bubble-3"></span>
+    <span class="glass-bubble bubble-4"></span>
+    <span class="glass-bubble bubble-5"></span>
+    <span class="glass-bubble bubble-6"></span>
+  </div>
+
   <main class="shell">
     <header class="topbar glass-card">
       <div class="brand">
@@ -190,10 +199,10 @@
 
       <article class="glass-card section-card">
         <div class="section-head">
-          <h2>Maintenance Mode</h2>
+          <h2>Runtime Maintenance Flag</h2>
           <span class="chip">Owner Only</span>
         </div>
-        <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can execute write controls.</p>
+        <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can update the runtime maintenance flag.</p>
         <div class="control-form">
           <label class="toggle-row" for="ctrl-maint-toggle">
             <span>Enable Maintenance Mode</span>
