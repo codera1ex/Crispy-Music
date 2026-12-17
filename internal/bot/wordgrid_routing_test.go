@@ -8,10 +8,12 @@ package bot
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/AshokShau/gotdbot"
 	"github.com/codera1ex/crispy-music/internal/games"
 )
 
@@ -390,5 +392,71 @@ func TestCanCloseWordGridCardAuthorization(t *testing.T) {
 	}
 	if canCloseWordGridCard(nil, grpChat, 0, ownerID) {
 		t.Fatal("invalid senderID=0 must not be allowed to close card")
+	}
+}
+
+func TestWordGridHelpCardAndAllTimeLeaderboardTab(t *testing.T) {
+	capHTML, _ := buildWordGridHelpCard()
+	for _, cmd := range []string{"/new", "/grid", "/hint", "/define", "/scorecard", "/endgame", "/daily", "/enddaily", "/duel", "/accept", "/leaderboard", "/badges", "/mystats", "/wgsettings"} {
+		if !strings.Contains(capHTML, cmd) {
+			t.Fatalf("buildWordGridHelpCard missing command %q", cmd)
+		}
+	}
+
+	kb := leaderboardTabKeyboard("global:alltime", true)
+	if kb == nil || len(kb.Rows) < 2 {
+		t.Fatalf("expected at least 2 rows in leaderboardTabKeyboard, got %+v", kb)
+	}
+	foundAllTime := false
+	for _, row := range kb.Rows {
+		for _, btn := range row {
+			if cb, ok := btn.Type.(*gotdbot.InlineKeyboardButtonTypeCallback); ok && string(cb.Data) == "wg_lb:global:alltime" {
+				foundAllTime = true
+			}
+		}
+	}
+	if !foundAllTime {
+		t.Fatal("expected wg_lb:global:alltime button in leaderboardTabKeyboard")
+	}
+}
+
+func TestDailyMediaLockAndDuelRematchActiveGuard(t *testing.T) {
+	mu1 := getWordGridDailyMediaLock(12345)
+	mu2 := getWordGridDailyMediaLock(12345)
+	if mu1 != mu2 {
+		t.Fatal("expected deterministic shard mutex for identical userID")
+	}
+
+	dm := games.NewDuelManager(nil, nil)
+	const chatID = int64(-1009911)
+	if _, err := dm.CreateChallenge(chatID, 11, "P1", 22, "P2", "", 0, nil); err != nil {
+		t.Fatalf("CreateChallenge failed: %v", err)
+	}
+	if !dm.HasActiveDuelInChat(chatID) {
+		t.Fatal("expected HasActiveDuelInChat=true while duel challenge is pending")
+	}
+}
+
+func TestRecoverWordGridPanicAndWagerValidationBounds(t *testing.T) {
+	// BUG-09: recoverWordGridPanic must catch panics cleanly without crashing.
+	didRecover := false
+	func() {
+		defer func() {
+			didRecover = true
+		}()
+		defer recoverWordGridPanic("unit_test")
+		panic("boom")
+	}()
+	if !didRecover {
+		t.Fatal("expected goroutine helper to continue after recoverWordGridPanic")
+	}
+
+	// BUG-12: DuelMaxWager constant is 100 and Help Word Grid keyboard uses Small Caps.
+	if games.DuelMaxWager != 100 {
+		t.Fatalf("expected DuelMaxWager=100, got %d", games.DuelMaxWager)
+	}
+	kb := helpWordGridKeyboard("testbot")
+	if kb == nil || len(kb.Rows) < 2 || kb.Rows[0][0].Text != "ꜰᴜʟʟ ʀᴜʟᴇs & sᴄᴏʀɪɴɢ" || kb.Rows[1][0].Text != "« ʙᴀᴄᴋ" {
+		t.Fatalf("expected Small Caps labels on helpWordGridKeyboard, got %+v", kb)
 	}
 }

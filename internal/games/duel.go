@@ -52,8 +52,10 @@ type DuelSession struct {
 	FoundByUser      map[int64]map[string]bool
 	ScoreByUser      map[int64]int
 	TargetsByUser    map[int64]int
+	StreakByUser     map[int64]int
 	LastWordAt       map[int64]time.Time
 	BoardMsgID       int64
+	BoardIsText      bool
 	CreatedAt        time.Time
 	StartedAt        time.Time
 	ExpiresAt        time.Time
@@ -77,6 +79,9 @@ type DuelSummary struct {
 	TargetsChallenger int
 	TargetsOpponent   int
 	TimedOut          bool
+	BoardMsgID        int64
+	BoardIsText       bool
+	BoardSummary      *RoundSummary
 	NewBadges         map[int64][]BadgeDefinition
 }
 
@@ -339,6 +344,7 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 	cur.Game = game
 	cur.FoundByUser[cur.ChallengerID] = make(map[string]bool)
 	cur.FoundByUser[cur.OpponentID] = make(map[string]bool)
+	cur.StreakByUser = make(map[int64]int)
 	cur.StartedAt = time.Now()
 	cur.ExpiresAt = cur.StartedAt.Add(m.roundDur)
 
@@ -393,12 +399,18 @@ func (m *DuelManager) HasActiveParticipant(chatID, userID int64) bool {
 
 // SetDuelBoardMessageID records the Telegram board message ID for an active duel.
 func (m *DuelManager) SetDuelBoardMessageID(chatID int64, msgID int64) {
+	m.SetDuelBoardMessage(chatID, msgID, false)
+}
+
+// SetDuelBoardMessage records the Telegram board message ID and text-fallback flag for an active duel.
+func (m *DuelManager) SetDuelBoardMessage(chatID, msgID int64, boardIsText bool) {
 	if m == nil || chatID == 0 || msgID == 0 {
 		return
 	}
 	m.mu.Lock()
 	if d := m.duels[chatID]; d != nil {
 		d.BoardMsgID = msgID
+		d.BoardIsText = boardIsText
 	}
 	m.mu.Unlock()
 }
@@ -452,6 +464,9 @@ func (m *DuelManager) ProcessDuelGuess(chatID, userID int64, userName, word stri
 	pwTarget := d.Game.TargetWords[norm]
 	pwBonus := d.Game.BonusWords[norm]
 	if pwTarget == nil && pwBonus == nil {
+		if d.StreakByUser != nil {
+			d.StreakByUser[userID] = 0
+		}
 		res := DuelGuessResult{
 			Matched:      false,
 			Word:         norm,
@@ -465,10 +480,12 @@ func (m *DuelManager) ProcessDuelGuess(chatID, userID int64, userName, word stri
 
 	foundSet[norm] = true
 	isBonus := pwBonus != nil
-	pts := len(norm)
-	if isBonus {
-		pts += 2
-	} else {
+	if d.StreakByUser == nil {
+		d.StreakByUser = make(map[int64]int)
+	}
+	d.StreakByUser[userID]++
+	pts := ScoreWordMatch(norm, isBonus, d.StreakByUser[userID])
+	if !isBonus {
 		d.TargetsByUser[userID]++
 	}
 	d.ScoreByUser[userID] += pts
@@ -553,6 +570,30 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		}
 	}
 
+	var boardSummary *RoundSummary
+	if d.Game != nil && d.BoardMsgID > 0 {
+		d.Game.mu.Lock()
+		for w, pw := range d.Game.TargetWords {
+			if pw != nil && (d.FoundByUser[d.ChallengerID][w] || d.FoundByUser[d.OpponentID][w]) {
+				pw.Found = true
+			}
+		}
+		for w, pw := range d.Game.BonusWords {
+			if pw != nil && (d.FoundByUser[d.ChallengerID][w] || d.FoundByUser[d.OpponentID][w]) {
+				pw.Found = true
+			}
+		}
+		boardSummary = d.Game.SummaryLocked(timedOut)
+		d.Game.mu.Unlock()
+		if boardSummary != nil {
+			boardSummary.ChatID = chatID
+			boardSummary.BoardMessageID = d.BoardMsgID
+			boardSummary.BoardIsText = d.BoardIsText
+			boardSummary.ModeLabel = "1v1 DUEL"
+			boardSummary.RevealAll = true
+		}
+	}
+
 	summary := &DuelSummary{
 		DuelID:            d.ID,
 		ChatID:            chatID,
@@ -569,6 +610,9 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		TargetsChallenger: tc,
 		TargetsOpponent:   to,
 		TimedOut:          timedOut,
+		BoardMsgID:        d.BoardMsgID,
+		BoardIsText:       d.BoardIsText,
+		BoardSummary:      boardSummary,
 	}
 	stats := m.stats
 	tel := m.tel

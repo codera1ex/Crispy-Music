@@ -473,3 +473,192 @@ func TestDailyLeaderboardReadsFileStateStoreAfterRestart(t *testing.T) {
 		t.Fatalf("expected persisted daily leaderboard entry after restart, got %+v err=%v", entries, err)
 	}
 }
+
+func TestScoreWordMatchUnifiedAcrossModes(t *testing.T) {
+	if got := ScoreWordMatch("PLANET", false, 1); got != 2 {
+		t.Fatalf("expected base target score 2, got %d", got)
+	}
+	if got := ScoreWordMatch("PLANET", false, 2); got != 2+StreakBonus {
+		t.Fatalf("expected target+streak score %d, got %d", 2+StreakBonus, got)
+	}
+	if got := ScoreWordMatch("ORBIT", true, 1); got != BonusWordPoints {
+		t.Fatalf("expected bonus score %d, got %d", BonusWordPoints, got)
+	}
+}
+
+func TestBuildDailyBoardRenderStateMonotonicEditSeqRace(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, istZone)
+	dm := NewDailyManager(nil, nil, nil)
+	dm.SetNowFuncForTest(func() time.Time { return now })
+
+	const uid = int64(4002)
+	res, err := dm.StartOrResumeDaily(ctx, uid, "RenderRace", uid)
+	if err != nil || res.Game == nil {
+		t.Fatalf("StartOrResumeDaily failed: %v", err)
+	}
+	dm.SetBoardMessageID(uid, 888001)
+
+	targets := append([]string(nil), res.Game.TargetOrder...)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var lastSeq uint64
+	go func() {
+		defer wg.Done()
+		for _, w := range targets[:5] {
+			gr, handled := dm.ProcessDailyGuess(ctx, uid, "RenderRace", w)
+			if handled && gr.RenderState != nil {
+				if gr.RenderState.EditSeq <= lastSeq {
+					t.Errorf("expected monotonic EditSeq > %d, got %d", lastSeq, gr.RenderState.EditSeq)
+				}
+				lastSeq = gr.RenderState.EditSeq
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			if st, ok := dm.BuildDailyBoardRenderState(uid, "2026-12-16"); ok && st != nil {
+				_ = st.ToRoundSummary()
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestDailyAndDuelStreakScoringAndBoardIsText(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 18, 30, 0, 0, istZone)
+	dm := NewDailyManager(nil, nil, nil)
+	dm.SetNowFuncForTest(func() time.Time { return now })
+
+	const uid = int64(4010)
+	res, err := dm.StartOrResumeDaily(ctx, uid, "StreakUser", uid)
+	if err != nil || res.Game == nil || len(res.Game.TargetOrder) < 3 {
+		t.Fatalf("StartOrResumeDaily failed: %v", err)
+	}
+	w1, w2, w3 := res.Game.TargetOrder[0], res.Game.TargetOrder[1], res.Game.TargetOrder[2]
+
+	gr1, ok := dm.ProcessDailyGuess(ctx, uid, "StreakUser", w1)
+	if !ok || !gr1.Matched || gr1.Points != ScoreWordMatch(w1, false, 1) {
+		t.Fatalf("expected 1st daily hit without streak bonus, got %+v", gr1)
+	}
+	gr2, ok := dm.ProcessDailyGuess(ctx, uid, "StreakUser", w2)
+	if !ok || !gr2.Matched || gr2.Points != ScoreWordMatch(w2, false, 2) {
+		t.Fatalf("expected 2nd consecutive daily hit with streak bonus, got %+v", gr2)
+	}
+	// Wrong guess resets streak.
+	miss, ok := dm.ProcessDailyGuess(ctx, uid, "StreakUser", "ZZZZZZ")
+	if !ok || miss.Matched {
+		t.Fatalf("expected daily miss, got %+v", miss)
+	}
+	gr3, ok := dm.ProcessDailyGuess(ctx, uid, "StreakUser", w3)
+	if !ok || !gr3.Matched || gr3.Points != ScoreWordMatch(w3, false, 1) {
+		t.Fatalf("expected daily hit after miss to reset streak to 1, got %+v", gr3)
+	}
+
+	// Verify SetBoardMessageIDWithSnapshot & IsDailyBoardEditCurrent.
+	prev, snap := dm.SetBoardMessageIDWithSnapshot(uid, 9001)
+	if prev != 0 || snap == nil || snap.UserID != uid || snap.BoardMsgID != 9001 {
+		t.Fatalf("unexpected SetBoardMessageIDWithSnapshot result: prev=%d snap=%+v", prev, snap)
+	}
+	if !dm.IsDailyBoardEditCurrent(uid, "2026-12-16", snap.EditSeq) {
+		t.Fatal("expected current EditSeq to pass IsDailyBoardEditCurrent")
+	}
+	if snap.EditSeq > 0 && dm.IsDailyBoardEditCurrent(uid, "2026-12-16", snap.EditSeq-1) {
+		t.Fatal("expected stale EditSeq to fail IsDailyBoardEditCurrent")
+	}
+
+	// Verify Duel consecutive streak + BoardIsText propagation.
+	duelMgr := NewDuelManager(nil, nil)
+	const chatID = int64(-1004010)
+	sess, err := duelMgr.CreateChallenge(chatID, 101, "Alpha", 102, "Beta", "", 0, nil)
+	if err != nil {
+		t.Fatalf("CreateChallenge failed: %v", err)
+	}
+	active, err := duelMgr.AcceptChallengeWithRollback(chatID, sess.ID, 102, "Beta", "", nil, nil, nil)
+	if err != nil || active.Game == nil || len(active.Game.TargetOrder) < 2 {
+		t.Fatalf("AcceptChallengeWithRollback failed: %v", err)
+	}
+	duelMgr.SetDuelBoardMessage(chatID, 7777, true)
+
+	dw1, dw2 := active.Game.TargetOrder[0], active.Game.TargetOrder[1]
+	dgr1, handled := duelMgr.ProcessDuelGuess(chatID, 101, "Alpha", dw1)
+	if !handled || !dgr1.Matched || dgr1.Points != ScoreWordMatch(dw1, false, 1) {
+		t.Fatalf("expected 1st duel hit without streak bonus, got %+v", dgr1)
+	}
+	dgr2, handled := duelMgr.ProcessDuelGuess(chatID, 101, "Alpha", dw2)
+	if !handled || !dgr2.Matched || dgr2.Points != ScoreWordMatch(dw2, false, 2) {
+		t.Fatalf("expected 2nd consecutive duel hit with streak bonus, got %+v", dgr2)
+	}
+
+	summary, finished := duelMgr.FinishDuel(chatID, sess.ID, false)
+	if !finished || summary == nil || !summary.BoardIsText {
+		t.Fatalf("expected DuelSummary with BoardIsText=true, got %+v (finished=%v)", summary, finished)
+	}
+}
+
+func TestPass2CoinMemberGateSpeedDemonAndConcurrentStart(t *testing.T) {
+	// BUG-03: MemberCount == 0 must NOT bypass MinGroupMembers gate.
+	elig := CalculateRoundCoinPayouts(&RoundSummary{
+		Difficulty:  DifficultyNormal,
+		MemberCount: 0,
+		Leaderboard: []PlayerScore{
+			{UserID: 1, Name: "A", BasePoints: 10, WordsFound: 5},
+			{UserID: 2, Name: "B", BasePoints: 10, WordsFound: 5},
+		},
+	}, CoinRules{PointsPerCoin: 5, RoundCoinCap: 10, MinRewardPlayers: 2, MinPlayerBasePoints: 5, MinGroupMembers: 5})
+	if elig.Eligible {
+		t.Fatalf("expected MemberCount=0 to be ineligible for coins, got %+v", elig)
+	}
+
+	// BUG-08: SpeedDemon unlocks for winner in multiplayer round under 45s & Target == 1.
+	ss := NewStatsStore(nil)
+	badgesMap := ss.RecordRoundSummary(context.Background(), &RoundSummary{
+		ChatID:        -100555,
+		TotalTargets:  10,
+		TargetsFound:  10,
+		RoundDuration: 30 * time.Second,
+		Leaderboard: []PlayerScore{
+			{UserID: 101, Name: "FastWinner", Points: 25, WordsFound: 7},
+			{UserID: 102, Name: "RunnerUp", Points: 10, WordsFound: 3},
+		},
+	})
+	foundSpeed := false
+	for _, b := range badgesMap[101] {
+		if b.ID == BadgeSpeedDemon {
+			foundSpeed = true
+		}
+	}
+	if !foundSpeed {
+		t.Fatalf("expected BadgeSpeedDemon to unlock for winner in multiplayer <45s round, got %+v", badgesMap[101])
+	}
+	if def, ok := BadgeByID(BadgeSpeedDemon); !ok || def.Target != 1 {
+		t.Fatalf("expected BadgeSpeedDemon Target=1, got %+v", def)
+	}
+
+	// BUG-11: Concurrent StartGameWithStarter in same chat must only succeed once.
+	gm := NewGameManager(5*time.Minute, 0)
+	const chatID = int64(-100777)
+	var (
+		wg        sync.WaitGroup
+		okCount   int
+		mu        sync.Mutex
+	)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if _, err := gm.StartGameWithStarter(chatID, int64(1000+idx), nil); err == nil {
+				mu.Lock()
+				okCount++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if okCount != 1 {
+		t.Fatalf("expected exactly 1 StartGameWithStarter to succeed concurrently, got %d", okCount)
+	}
+	gm.AbortGame(chatID)
+}

@@ -713,6 +713,19 @@ func tryPlaceWordDirs(grid *[GridSize][GridSize]rune, word string, isBonus bool,
 	return nil, false
 }
 
+// ScoreWordMatch computes the deterministic point value for a matched word across all game modes.
+func ScoreWordMatch(word string, isBonus bool, combo int) int {
+	_ = word
+	base := 2
+	if isBonus {
+		base = BonusWordPoints
+	}
+	if combo >= 2 {
+		base += StreakBonus
+	}
+	return base
+}
+
 // ValidatePlacedWord validates a normalized guess strictly against the game's placement registry.
 // Caller must hold game.mu (or invoke in single-threaded tests).
 func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID int64) GuessOutcome {
@@ -735,6 +748,11 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		game.TargetsFoundCount++
 		pw.FoundOrder = game.TargetsFoundCount + game.BonusFoundCount
 
+		fbBonus := 0
+		if isFirstBlood {
+			fbBonus = FirstBloodBonus
+		}
+		streakCount, streakBonus := advanceStreakLocked(game, playerID)
 		basePts := 2
 		switch game.TargetsFoundCount {
 		case 1:
@@ -742,13 +760,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 		case len(game.TargetWords):
 			basePts = 5
 		}
-
-		fbBonus := 0
-		if isFirstBlood {
-			fbBonus = FirstBloodBonus
-		}
-		streakCount, streakBonus := advanceStreakLocked(game, playerID)
-		totalPts := basePts + fbBonus + streakBonus
+		totalPts := ScoreWordMatch(norm, false, streakCount) + (basePts - 2) + fbBonus
 		pw.Points = totalPts
 		recordPlayerScore(game, playerID, playerName, basePts, totalPts, false)
 		playerPts, playerRank := playerStatsLocked(game, playerID)
@@ -789,7 +801,7 @@ func ValidatePlacedWord(game *WordGridGame, word, playerName string, playerID in
 			fbBonus = FirstBloodBonus
 		}
 		streakCount, streakBonus := advanceStreakLocked(game, playerID)
-		totalPts := basePts + fbBonus + streakBonus
+		totalPts := ScoreWordMatch(norm, true, streakCount) + fbBonus
 		pw.Points = totalPts
 		recordPlayerScore(game, playerID, playerName, basePts, totalPts, true)
 		playerPts, playerRank := playerStatsLocked(game, playerID)
@@ -1106,7 +1118,7 @@ func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligi
 		}
 	}
 
-	if summary.MemberCount > 0 && summary.MemberCount < rules.MinGroupMembers {
+	if summary.MemberCount < rules.MinGroupMembers {
 		return CoinEligibility{
 			Reason: fmt.Sprintf("Coins require %d+ group members", rules.MinGroupMembers),
 		}

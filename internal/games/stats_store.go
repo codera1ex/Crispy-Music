@@ -247,7 +247,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 				RoundCompleted:    roundFinishedNaturally,
 				RoundBestStreak:   bestRoundStreak,
 				RoundSolveSeconds: solveSec,
-				AllTargetsSolved:  allSolved && len(summary.Leaderboard) == 1,
+				AllTargetsSolved:  allSolved && (idx == 0 || len(summary.Leaderboard) == 1),
 			})
 			for _, b := range newBadges {
 				st.UnlockedBadges = append(st.UnlockedBadges, b.ID)
@@ -267,7 +267,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 				if ps.Name != "" {
 					cs.Name = ps.Name
 				}
-				cs.RoundsPlayed++
+				cs.RoundsPlayed += playedInc
 				cs.RoundsWon += won
 				cs.TargetsFound += ps.WordsFound
 				cs.BonusFound += ps.BonusWordsFound
@@ -290,14 +290,16 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			continue
 		}
 
-		// MongoDB update: global player stats + per-chat stats.
+		// Atomic MongoDB aggregation-pipeline update for global player stats (no read-modify-write race).
 		cur, _ := s.GetPlayerStats(ctx, ps.UserID)
-		nextWeekly := ps.Points
-		if cur != nil && cur.WeekKey == week {
-			nextWeekly = cur.WeeklyPoints + ps.Points
-		}
-		nextBest := bestRoundStreak
 		nextCurWinStreak := 0
+		if cur != nil && won == 1 {
+			nextCurWinStreak = cur.CurrentStreak + 1
+		} else if won == 1 {
+			nextCurWinStreak = 1
+		}
+		candidateBest := max(bestRoundStreak, nextCurWinStreak)
+
 		sim := &PlayerStats{
 			UserID:       ps.UserID,
 			RoundsPlayed: playedInc,
@@ -305,7 +307,7 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			TargetsFound: ps.WordsFound,
 			BonusFound:   ps.BonusWordsFound,
 			TotalPoints:  ps.Points,
-			BestStreak:   bestRoundStreak,
+			BestStreak:   candidateBest,
 		}
 		if cur != nil {
 			sim.RoundsPlayed += cur.RoundsPlayed
@@ -316,55 +318,52 @@ func (s *StatsStore) RecordRoundSummary(ctx context.Context, summary *RoundSumma
 			sim.DailyStreak = cur.DailyStreak
 			sim.DuelWins = cur.DuelWins
 			sim.UnlockedBadges = append([]string(nil), cur.UnlockedBadges...)
-			if cur.BestStreak > nextBest {
-				nextBest = cur.BestStreak
+			if cur.BestStreak > sim.BestStreak {
+				sim.BestStreak = cur.BestStreak
 			}
-			if won == 1 {
-				nextCurWinStreak = cur.CurrentStreak + 1
-			}
-		} else if won == 1 {
-			nextCurWinStreak = 1
 		}
-		if nextCurWinStreak > nextBest {
-			nextBest = nextCurWinStreak
-		}
-		sim.BestStreak = nextBest
 
 		newBadges := EvaluateNewBadges(sim, BadgeEvalContext{
 			RoundCompleted:    roundFinishedNaturally,
 			RoundBestStreak:   bestRoundStreak,
 			RoundSolveSeconds: solveSec,
-			AllTargetsSolved:  allSolved && len(summary.Leaderboard) == 1,
+			AllTargetsSolved:  allSolved && (idx == 0 || len(summary.Leaderboard) == 1),
 		})
 		badgeIDs := make([]string, 0, len(newBadges))
 		for _, b := range newBadges {
 			badgeIDs = append(badgeIDs, b.ID)
 		}
 
-		update := bson.M{
-			"$set": bson.M{
-				"user_id":        ps.UserID,
-				"name":           ps.Name,
-				"best_streak":    nextBest,
-				"current_streak": nextCurWinStreak,
-				"weekly_points":  nextWeekly,
-				"week_key":       week,
-				"updated_at":     now,
+		currentWeeklyExpr := bson.M{
+			"$cond": bson.A{
+				bson.M{"$eq": bson.A{"$week_key", week}},
+				bson.M{"$ifNull": bson.A{"$weekly_points", 0}},
+				0,
 			},
-			"$inc": bson.M{
-				"rounds_played": playedInc,
-				"rounds_won":    won,
-				"targets_found": ps.WordsFound,
-				"bonus_found":   ps.BonusWordsFound,
-				"total_points":  ps.Points,
-			},
+		}
+		setStage := bson.M{
+			"user_id":        ps.UserID,
+			"name":           ps.Name,
+			"best_streak":    bson.M{"$max": bson.A{bson.M{"$ifNull": bson.A{"$best_streak", 0}}, candidateBest}},
+			"current_streak": nextCurWinStreak,
+			"weekly_points":  bson.M{"$add": bson.A{currentWeeklyExpr, ps.Points}},
+			"week_key":       week,
+			"rounds_played":  bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$rounds_played", 0}}, playedInc}},
+			"rounds_won":     bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$rounds_won", 0}}, won}},
+			"targets_found":  bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$targets_found", 0}}, ps.WordsFound}},
+			"bonus_found":    bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$bonus_found", 0}}, ps.BonusWordsFound}},
+			"total_points":   bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$total_points", 0}}, ps.Points}},
+			"updated_at":     now,
 		}
 		if len(badgeIDs) > 0 {
-			update["$addToSet"] = bson.M{
-				"unlocked_badges": bson.M{"$each": badgeIDs},
+			setStage["unlocked_badges"] = bson.M{
+				"$setUnion": bson.A{
+					bson.M{"$ifNull": bson.A{"$unlocked_badges", bson.A{}}},
+					badgeIDs,
+				},
 			}
 		}
-		if _, err := s.coll.UpdateOne(ctx, bson.M{"user_id": ps.UserID}, update, options.UpdateOne().SetUpsert(true)); err != nil {
+		if _, err := s.coll.UpdateOne(ctx, bson.M{"user_id": ps.UserID}, bson.A{bson.M{"$set": setStage}}, options.UpdateOne().SetUpsert(true)); err != nil {
 			slog.Warn("[WordGrid][Stats] Failed to update player stats", "user_id", ps.UserID, "error", err)
 		} else if len(newBadges) > 0 {
 			unlockedByUser[ps.UserID] = newBadges

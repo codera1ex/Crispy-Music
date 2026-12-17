@@ -64,8 +64,53 @@ type DailySession struct {
 	Score          int
 	StartedAt      time.Time
 	LastActivityAt time.Time
+	LastPhotoEdit  time.Time
+	EditSeq        uint64
 	BoardMsgID     int64
+	Streak         int
 	Completed      bool
+}
+
+// DailyBoardRenderState is an immutable snapshot used to render and edit the Daily Challenge board PNG safely.
+type DailyBoardRenderState struct {
+	DateIST      string
+	UserID       int64
+	Difficulty   string
+	Category     string
+	Grid         [GridSize][GridSize]rune
+	Placements   []*PlacedWord
+	FoundTargets []*PlacedWord
+	FoundBonus   []*PlacedWord
+	TotalTargets int
+	TargetsFound int
+	Score        int
+	BoardMsgID   int64
+	ChatID       int64
+	EditSeq      uint64
+	Completed    bool
+}
+
+// ToRoundSummary converts DailyBoardRenderState into a RoundSummary for RenderWordGridPNGContext.
+func (s *DailyBoardRenderState) ToRoundSummary() *RoundSummary {
+	if s == nil {
+		return nil
+	}
+	return &RoundSummary{
+		ChatID:         s.ChatID,
+		Difficulty:     s.Difficulty,
+		Category:       s.Category,
+		BoardMessageID: s.BoardMsgID,
+		EditSeq:        s.EditSeq,
+		Grid:           s.Grid,
+		TargetsFound:   s.TargetsFound,
+		TotalTargets:   s.TotalTargets,
+		BonusFound:     len(s.FoundBonus),
+		TargetWords:    s.Placements,
+		FoundTargets:   s.FoundTargets,
+		FoundBonus:     s.FoundBonus,
+		RevealAll:      s.Completed,
+		ModeLabel:      "DAILY",
+	}
 }
 
 // DailyStartResult is an immutable snapshot returned when a user runs /daily.
@@ -104,6 +149,7 @@ type DailyGuessResult struct {
 	DailyStreak      int
 	NewBadges        []BadgeDefinition
 	Attempt          *DailyAttempt
+	RenderState      *DailyBoardRenderState
 }
 
 // DailyManager manages deterministic daily grids, single-attempt persistence, and active personal sessions.
@@ -466,10 +512,80 @@ func (m *DailyManager) pruneStaleDatesLocked(dateIST string) {
 	}
 }
 
-// SetBoardMessageID safely records the posted Telegram board message ID under m.mu and returns the previous ID.
+// BuildDailyBoardRenderState returns an immutable snapshot of userID's Daily Challenge board for PNG rendering.
+func (m *DailyManager) BuildDailyBoardRenderState(userID int64, dateIST string) (*DailyBoardRenderState, bool) {
+	if m == nil || userID <= 0 {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if dateIST == "" {
+		dateIST = DailyDateIST(m.nowFn())
+	}
+	key := dailyAttemptKey(dateIST, userID)
+	sess := m.sessions[key]
+	if sess == nil || sess.Game == nil {
+		return nil, false
+	}
+	return buildDailyRenderStateLocked(sess), true
+}
+
+func buildDailyRenderStateLocked(sess *DailySession) *DailyBoardRenderState {
+	if sess == nil || sess.Game == nil {
+		return nil
+	}
+	g := sess.Game
+	placements := make([]*PlacedWord, 0, len(g.TargetOrder))
+	foundTargets := make([]*PlacedWord, 0, sess.TargetsFound)
+	for idx, w := range g.TargetOrder {
+		if pw := g.TargetWords[w]; pw != nil {
+			cp := *pw
+			if sess.FoundWords[w] {
+				cp.Found = true
+				cp.FoundOrder = idx + 1
+				foundTargets = append(foundTargets, &cp)
+			}
+			placements = append(placements, &cp)
+		}
+	}
+	foundBonus := make([]*PlacedWord, 0, sess.BonusFound)
+	for idx, w := range g.BonusOrder {
+		if pw := g.BonusWords[w]; pw != nil && sess.FoundWords[w] {
+			cp := *pw
+			cp.Found = true
+			cp.FoundOrder = len(g.TargetOrder) + idx + 1
+			foundBonus = append(foundBonus, &cp)
+		}
+	}
+	return &DailyBoardRenderState{
+		DateIST:      sess.DateIST,
+		UserID:       sess.UserID,
+		Difficulty:   g.Difficulty,
+		Category:     g.Category,
+		Grid:         g.Grid,
+		Placements:   placements,
+		FoundTargets: foundTargets,
+		FoundBonus:   foundBonus,
+		TotalTargets: len(g.TargetWords),
+		TargetsFound: sess.TargetsFound,
+		Score:        sess.Score,
+		BoardMsgID:   sess.BoardMsgID,
+		ChatID:       sess.ChatID,
+		EditSeq:      sess.EditSeq,
+		Completed:    sess.Completed,
+	}
+}
+// SetBoardMessageID records the latest board message ID for userID's active Daily Challenge.
 func (m *DailyManager) SetBoardMessageID(userID, msgID int64) int64 {
+	prev, _ := m.SetBoardMessageIDWithSnapshot(userID, msgID)
+	return prev
+}
+
+// SetBoardMessageIDWithSnapshot records msgID on userID's active Daily Challenge and returns
+// the previous board message ID alongside an immutable render snapshot.
+func (m *DailyManager) SetBoardMessageIDWithSnapshot(userID, msgID int64) (int64, *DailyBoardRenderState) {
 	if m == nil || userID <= 0 || msgID == 0 {
-		return 0
+		return 0, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -477,9 +593,26 @@ func (m *DailyManager) SetBoardMessageID(userID, msgID int64) int64 {
 	if sess := m.sessions[dailyAttemptKey(dateIST, userID)]; sess != nil {
 		prev := sess.BoardMsgID
 		sess.BoardMsgID = msgID
-		return prev
+		return prev, buildDailyRenderStateLocked(sess)
 	}
-	return 0
+	return 0, nil
+}
+
+// IsDailyBoardEditCurrent returns true if editSeq is at least the latest board edit sequence for userID.
+func (m *DailyManager) IsDailyBoardEditCurrent(userID int64, dateIST string, editSeq uint64) bool {
+	if m == nil || userID <= 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if dateIST == "" {
+		dateIST = DailyDateIST(m.nowFn())
+	}
+	sess := m.sessions[dailyAttemptKey(dateIST, userID)]
+	if sess == nil {
+		return false
+	}
+	return editSeq >= sess.EditSeq
 }
 
 // HasActiveSession returns true if userID currently has an unfinished, non-expired Daily Challenge session for today.
@@ -617,6 +750,7 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 	pwTarget := sess.Game.TargetWords[norm]
 	pwBonus := sess.Game.BonusWords[norm]
 	if pwTarget == nil && pwBonus == nil {
+		sess.Streak = 0
 		m.mu.Unlock()
 		return DailyGuessResult{
 			Matched:      false,
@@ -629,14 +763,17 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 
 	sess.FoundWords[norm] = true
 	isBonus := pwBonus != nil
-	pts := len(norm)
+	sess.Streak++
+	pts := ScoreWordMatch(norm, isBonus, sess.Streak)
 	if isBonus {
 		sess.BonusFound++
-		pts += 2
 	} else {
 		sess.TargetsFound++
 	}
 	sess.Score += pts
+	sess.EditSeq++
+	sess.LastPhotoEdit = now
+	renderSnap := buildDailyRenderStateLocked(sess)
 
 	totalTargets := len(sess.Game.TargetWords)
 	completed := sess.TargetsFound >= totalTargets
@@ -676,6 +813,7 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 		Completed:    completed,
 		SolveSeconds: solveSec,
 		Attempt:      att,
+		RenderState:  renderSnap,
 	}
 
 	if completed && att != nil {

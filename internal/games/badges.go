@@ -51,8 +51,13 @@ var AllBadges = []BadgeDefinition{
 		ID:          BadgeSpeedDemon,
 		Title:       "Flash Solver",
 		Emoji:       "⚡",
+<<<<<<< HEAD
 		Description: "Clear all 10 target words in under 45 seconds.",
 		Target:      45,
+=======
+		Description: "Solve all 10 target words in under 45 seconds",
+		Target:      1,
+>>>>>>> 3b9954e (fix(wordgrid,economy): Phases C-E + Pass-1 & Pass-2 audit fixes)
 	},
 	{
 		ID:          BadgeDaily7,

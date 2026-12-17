@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,16 @@ const (
 )
 
 var errDuelConflictInChat = errors.New("a 1v1 duel is currently active in this chat")
+
+func recoverWordGridPanic(label string) {
+	if r := recover(); r != nil {
+		slog.Error("[WordGrid] Recovered panic in async goroutine",
+			"context", label,
+			"panic", r,
+			"stack", string(debug.Stack()),
+		)
+	}
+}
 
 func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 	fileStore := games.NewFileStateStore(filepath.Join("data", "wordgrid_state.json"))
@@ -94,6 +105,7 @@ func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 	}
 
 	go func(chats []int64, as *games.ActiveGameStore) {
+		defer recoverWordGridPanic("startup_recovery")
 		time.Sleep(2 * time.Second)
 		restored := make(map[int64]bool)
 		if as != nil {
@@ -159,6 +171,7 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 				return
 			}
 			go func() {
+				defer recoverWordGridPanic("restore_timeout")
 				_ = editWordGridBoardMedia(c, summary, false, true)
 				postWordGridSummary(c, summary)
 			}()
@@ -221,9 +234,10 @@ func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 const wordGridLockShards = 256
 
 var (
-	wordGridGuessLockPool [wordGridLockShards]sync.Mutex
-	wordGridMediaLockPool [wordGridLockShards]sync.Mutex
-	wordGridUserLockPool  [wordGridLockShards]sync.Mutex
+	wordGridGuessLockPool      [wordGridLockShards]sync.Mutex
+	wordGridMediaLockPool      [wordGridLockShards]sync.Mutex
+	wordGridUserLockPool       [wordGridLockShards]sync.Mutex
+	wordGridDailyMediaLockPool [wordGridLockShards]sync.Mutex
 )
 
 func getWordGridGuessLock(chatID int64) *sync.Mutex {
@@ -236,6 +250,10 @@ func getWordGridMediaLock(chatID int64) *sync.Mutex {
 
 func getWordGridUserLock(userID int64) *sync.Mutex {
 	return &wordGridUserLockPool[uint64(userID)&(wordGridLockShards-1)]
+}
+
+func getWordGridDailyMediaLock(userID int64) *sync.Mutex {
+	return &wordGridDailyMediaLockPool[uint64(userID)&(wordGridLockShards-1)]
 }
 
 func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -314,6 +332,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
+		defer recoverWordGridPanic("grid_command")
 		caption := formatWordGridBoardHTML(snap)
 		markup := wordGridBoardKeyboardForClient(c)
 		var (
@@ -427,6 +446,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 		tel.Emit(games.EventRoundStarted, chatID, starterID, 1)
 	}
 	go func(cid int64) {
+		defer recoverWordGridPanic("fetch_member_count")
 		if count := fetchWordGridGroupMemberCount(c, cid); count > 0 {
 			games.DefaultManager.SetMemberCount(cid, count)
 		}
@@ -619,6 +639,7 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 		}
 		_ = cb.Answer(c, "🔄 Refreshing grid...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 		go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
+			defer recoverWordGridPanic("refresh_callback")
 			caption := formatWordGridBoardHTML(snap)
 			markup := wordGridBoardKeyboardForClient(c)
 			var (
@@ -751,15 +772,24 @@ func handleWordGridGuess(c *gotdbot.Client, update *gotdbot.UpdateNewMessage) er
 	if text == "" || strings.HasPrefix(text, "/") || !games.IsQuickWordCandidate(text) {
 		return gotdbot.ContinueGroups
 	}
-	slog.Info("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", uid, "route", route, "text", text)
+	slog.Debug("[WordGrid] Raw group msg", "chat_id", m.ChatId, "user_id", uid, "route", route, "text", text)
 
 	switch route {
 	case routeDuel:
-		go processDuelGuessAsync(c, m, text)
+		go func() {
+			defer recoverWordGridPanic("duel_guess")
+			processDuelGuessAsync(c, m, text)
+		}()
 	case routeGroup:
-		go processWordGridGuessAsync(c, m, text)
+		go func() {
+			defer recoverWordGridPanic("group_guess")
+			processWordGridGuessAsync(c, m, text)
+		}()
 	case routeDaily:
-		go processDailyGuessAsync(c, m, text)
+		go func() {
+			defer recoverWordGridPanic("daily_guess")
+			processDailyGuessAsync(c, m, text)
+		}()
 	}
 	return gotdbot.ContinueGroups
 }
@@ -769,67 +799,70 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 		return
 	}
 
-	// Serialize guess processing per chat so unlock/feedback replies remain ordered.
+	// Serialize guess state mutation per chat without holding the lock across network/render/DB I/O.
 	guessMu := getWordGridGuessLock(m.ChatId)
 	guessMu.Lock()
-	defer guessMu.Unlock()
 
 	if !games.DefaultManager.HasActiveGame(m.ChatId) {
+		guessMu.Unlock()
 		return
 	}
 
 	playerName := firstName(c, m)
 	playerID := m.SenderID()
 
+	var boardUpdateSummary *games.RoundSummary
 	outcome, completedSummary := games.DefaultManager.ProcessGuess(
 		m.ChatId,
 		word,
 		playerName,
 		playerID,
 		func(summary *games.RoundSummary) {
-			_ = editWordGridBoardMedia(c, summary, true, false)
+			boardUpdateSummary = summary
 		},
 	)
 
 	// Re-check active game for non-completion guesses so late goroutines never post orphaned replies after round end.
 	if completedSummary == nil && !games.DefaultManager.HasActiveGame(m.ChatId) {
+		guessMu.Unlock()
 		return
 	}
 
+	var (
+		replyText   string
+		replyMarkup gotdbot.ReplyMarkup
+	)
 	switch outcome.Result {
 	case games.GuessTargetHit, games.GuessBonusHit:
 		boardMsgID := games.DefaultManager.GetBoardMessageID(m.ChatId)
 		if boardMsgID == 0 && completedSummary != nil {
 			boardMsgID = completedSummary.BoardMessageID
 		}
-		unlockCard := formatWordUnlockedHTML(playerName, outcome, outcome.Result == games.GuessBonusHit)
-		_, _ = c.SendMessage(m.ChatId, unlockCard, &gotdbot.SendMessageOpts{
-			ParseMode:             "HTML",
-			DisableWebPagePreview: true,
-			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-			ReplyMarkup:           goToGridKeyboard(m.ChatId, boardMsgID),
-		})
+		replyText = formatWordUnlockedHTML(playerName, outcome, outcome.Result == games.GuessBonusHit)
+		replyMarkup = goToGridKeyboard(m.ChatId, boardMsgID)
 	case games.GuessAlreadyFound:
 		finder := strings.TrimSpace(outcome.FoundBy)
 		if finder == "" {
 			finder = "another player"
 		}
-		msg := fmt.Sprintf("♻️ <code>%s</code> was already found by <b>%s</b>!", html.EscapeString(outcome.Word), html.EscapeString(finder))
-		_, _ = c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
-			ParseMode:             "HTML",
-			DisableWebPagePreview: true,
-			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
-		})
+		replyText = fmt.Sprintf("♻️ <code>%s</code> was already found by <b>%s</b>!", html.EscapeString(outcome.Word), html.EscapeString(finder))
 	default:
-		if games.DefaultManager.IsQuietInvalid(m.ChatId) {
-			break
+		if !games.DefaultManager.IsQuietInvalid(m.ChatId) {
+			norm := strings.ToUpper(strings.TrimSpace(word))
+			replyText = fmt.Sprintf("❌ <code>%s</code> is not in this grid!", html.EscapeString(norm))
 		}
-		norm := strings.ToUpper(strings.TrimSpace(word))
-		msg := fmt.Sprintf("❌ <code>%s</code> is not in this grid!", html.EscapeString(norm))
-		_, _ = c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
+	}
+	guessMu.Unlock()
+
+	if boardUpdateSummary != nil && completedSummary == nil {
+		_ = editWordGridBoardMedia(c, boardUpdateSummary, true, false)
+	}
+	if replyText != "" {
+		_, _ = c.SendMessage(m.ChatId, replyText, &gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+			ReplyMarkup:           replyMarkup,
 		})
 	}
 
@@ -949,6 +982,9 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	_, botUsername := botIdentity(c)
 	if c == nil || summary == nil || summary.ChatID == 0 {
 		return
+	}
+	if summary.MemberCount == 0 && summary.ChatID < 0 {
+		summary.MemberCount = fetchWordGridGroupMemberCount(c, summary.ChatID)
 	}
 	text := formatWordGridSummaryHTML(summary)
 	if badgeNote := formatRoundUnlockedBadgesHTML(summary); badgeNote != "" {

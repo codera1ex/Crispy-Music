@@ -23,6 +23,7 @@ const (
 type GameManager struct {
 	mu                sync.RWMutex
 	games             map[int64]*WordGridGame
+	startingGames     map[int64]bool
 	lastEndedAt       map[int64]time.Time
 	recentCategories  map[int64][]string
 	recentWords       map[int64][]string
@@ -65,6 +66,7 @@ func NewGameManagerWithCooldown(roundTimeout, editInterval, newGameCooldown time
 	}
 	return &GameManager{
 		games:             make(map[int64]*WordGridGame),
+		startingGames:     make(map[int64]bool),
 		lastEndedAt:       make(map[int64]time.Time),
 		recentCategories:  make(map[int64][]string),
 		recentWords:       make(map[int64][]string),
@@ -304,6 +306,14 @@ func (m *GameManager) IsQuietInvalid(chatID int64) bool {
 	if settingsStore != nil {
 		s := settingsStore.GetSettings(context.Background(), chatID)
 		m.mu.Lock()
+		if len(m.quietInvalid) > maxTrackedHistoryChats {
+			for cid := range m.quietInvalid {
+				if cid != chatID {
+					delete(m.quietInvalid, cid)
+					break
+				}
+			}
+		}
 		m.quietInvalid[chatID] = s.QuietInvalid
 		m.mu.Unlock()
 		return s.QuietInvalid
@@ -311,6 +321,14 @@ func (m *GameManager) IsQuietInvalid(chatID int64) bool {
 	if store != nil {
 		if persisted, ok := store.GetQuietInvalid(chatID); ok {
 			m.mu.Lock()
+			if len(m.quietInvalid) > maxTrackedHistoryChats {
+				for cid := range m.quietInvalid {
+					if cid != chatID {
+						delete(m.quietInvalid, cid)
+						break
+					}
+				}
+			}
 			m.quietInvalid[chatID] = persisted
 			m.mu.Unlock()
 			return persisted
@@ -381,22 +399,33 @@ func (m *GameManager) StartGameWithStarter(chatID, starterID int64, onTimeout fu
 	if m == nil || chatID == 0 {
 		return nil, ErrGameAlreadyActive
 	}
-	m.mu.RLock()
-	existing := m.games[chatID]
+	m.mu.Lock()
+	if m.startingGames == nil {
+		m.startingGames = make(map[int64]bool)
+	}
+	if m.games[chatID] != nil || m.startingGames[chatID] {
+		m.mu.Unlock()
+		return nil, ErrGameAlreadyActive
+	}
 	endedAt := m.lastEndedAt[chatID]
+	if m.newGameCooldown > 0 && !endedAt.IsZero() {
+		if elapsed := time.Since(endedAt); elapsed < m.newGameCooldown {
+			rem := m.newGameCooldown - elapsed
+			m.mu.Unlock()
+			return nil, &CooldownError{Remaining: rem}
+		}
+	}
+	m.startingGames[chatID] = true
 	recentCats := append([]string(nil), m.recentCategories[chatID]...)
 	recentWordList := append([]string(nil), m.recentWords[chatID]...)
 	settingsStore := m.settingsStore
-	m.mu.RUnlock()
+	m.mu.Unlock()
 
-	if existing != nil {
-		return nil, ErrGameAlreadyActive
-	}
-	if m.newGameCooldown > 0 && !endedAt.IsZero() {
-		if elapsed := time.Since(endedAt); elapsed < m.newGameCooldown {
-			return nil, &CooldownError{Remaining: m.newGameCooldown - elapsed}
-		}
-	}
+	defer func() {
+		m.mu.Lock()
+		delete(m.startingGames, chatID)
+		m.mu.Unlock()
+	}()
 
 	recentWordSet := make(map[string]struct{}, len(recentWordList))
 	for _, w := range recentWordList {
@@ -565,6 +594,13 @@ func (m *GameManager) TryClaimGroupCoinCooldown(chatID int64, cooldown time.Dura
 		}
 	}
 	now := time.Now()
+	if len(m.groupCoinCooldown) > maxTrackedHistoryChats {
+		for cid, ts := range m.groupCoinCooldown {
+			if now.Sub(ts) >= cooldown {
+				delete(m.groupCoinCooldown, cid)
+			}
+		}
+	}
 	m.groupCoinCooldown[chatID] = now
 	m.mu.Unlock()
 	if store != nil {

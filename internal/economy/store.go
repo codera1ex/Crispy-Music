@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	walletsCollectionName   = "economy_wallets"
-	ledgerCollectionName    = "economy_ledger"
-	chatDailyCollectionName = "economy_chat_daily"
-	maxAppliedRewardIDs     = 50
+	walletsCollectionName        = "economy_wallets"
+	ledgerCollectionName         = "economy_ledger"
+	chatDailyCollectionName      = "economy_chat_daily"
+	pendingRetriesCollectionName = "economy_pending_retries"
+	maxAppliedRewardIDs          = 50
 )
 
 var (
@@ -121,9 +122,10 @@ type Store struct {
 	db  *mongo.Database
 	cfg Config
 
-	wallets   *mongo.Collection
-	ledger    *mongo.Collection
-	chatDaily *mongo.Collection
+	wallets        *mongo.Collection
+	ledger         *mongo.Collection
+	chatDaily      *mongo.Collection
+	pendingRetries *mongo.Collection
 
 	memMu        sync.Mutex
 	memWallets   map[int64]*Wallet
@@ -151,6 +153,7 @@ func NewStore(db *mongo.Database, cfg Config) *Store {
 		s.wallets = db.Collection(walletsCollectionName)
 		s.ledger = db.Collection(ledgerCollectionName)
 		s.chatDaily = db.Collection(chatDailyCollectionName)
+		s.pendingRetries = db.Collection(pendingRetriesCollectionName)
 	}
 	return s
 }
@@ -192,6 +195,14 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if s.pendingRetries != nil {
+		if _, err := s.pendingRetries.Indexes().CreateOne(ctx, mongo.IndexModel{
+			Keys:    bson.D{{Key: "reward_id", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -210,7 +221,7 @@ func (s *Store) CreditRoundReward(ctx context.Context, req CreditRequest) (Credi
 	if req.RequestedCoins <= 0 {
 		w, _ := s.GetWallet(ctx, req.UserID)
 		if w == nil {
-			return CreditResult{DailyDate: todayUTC()}, nil
+			return CreditResult{DailyDate: todayIST()}, nil
 		}
 		return CreditResult{Balance: w.Balance, DailyEarned: w.DailyEarned, DailyDate: w.DailyDate, Frozen: w.Frozen}, nil
 	}
@@ -224,7 +235,7 @@ func (s *Store) CreditRoundReward(ctx context.Context, req CreditRequest) (Credi
 	return s.creditMongo(ctx, req)
 }
 
-func todayUTC() string {
+func todayIST() string {
 	return time.Now().In(istZone).Format("2006-01-02")
 }
 
@@ -233,7 +244,7 @@ func (s *Store) creditMemory(req CreditRequest) CreditResult {
 	defer s.memMu.Unlock()
 
 	now := time.Now().UTC()
-	today := todayUTC()
+	today := todayIST()
 
 	w := s.memWallets[req.UserID]
 	if w == nil {
@@ -426,10 +437,36 @@ func (s *Store) refundMongoChatDaily(ctx context.Context, chatID, unused int64, 
 
 func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResult, error) {
 	now := time.Now().UTC()
-	today := todayUTC()
+	today := todayIST()
 
 	if err := s.ensureMongoWallet(ctx, req.UserID, now, today); err != nil {
 		return CreditResult{}, err
+	}
+
+	// Insert the unique reward_id ledger entry first as the atomic idempotency lock.
+	_, ledgerErr := s.ledger.InsertOne(ctx, LedgerEntry{
+		RewardID:  req.RewardID,
+		UserID:    req.UserID,
+		ChatID:    req.ChatID,
+		GameID:    req.GameID,
+		Type:      "credit",
+		Amount:    req.RequestedCoins,
+		Reason:    req.Reason,
+		Meta:      req.Meta,
+		CreatedAt: now,
+	})
+	if ledgerErr != nil {
+		if mongo.IsDuplicateKeyError(ledgerErr) {
+			existing, getErr := s.GetWallet(ctx, req.UserID)
+			if getErr != nil {
+				return CreditResult{}, getErr
+			}
+			if existing != nil {
+				return CreditResult{Balance: existing.Balance, DailyEarned: existing.DailyEarned, DailyDate: existing.DailyDate, AlreadyCredited: true}, nil
+			}
+			return CreditResult{AlreadyCredited: true}, nil
+		}
+		return CreditResult{}, ledgerErr
 	}
 
 	allowedCoins := req.RequestedCoins
@@ -437,6 +474,7 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	if !req.BypassCaps && req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
 		reserved, err := s.reserveMongoChatDaily(ctx, req.ChatID, req.RequestedCoins, today)
 		if err != nil {
+			_, _ = s.ledger.DeleteOne(ctx, bson.M{"reward_id": req.RewardID})
 			return CreditResult{}, err
 		}
 		if reserved < req.RequestedCoins {
@@ -446,9 +484,8 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	}
 
 	filter := bson.M{
-		"user_id":            req.UserID,
-		"frozen":             bson.M{"$ne": true},
-		"applied_reward_ids": bson.M{"$ne": req.RewardID},
+		"user_id": req.UserID,
+		"frozen":  bson.M{"$ne": true},
 	}
 
 	var pipeline bson.A
@@ -521,15 +558,13 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
 		}
+		_, _ = s.ledger.DeleteOne(ctx, bson.M{"reward_id": req.RewardID})
 		existing, getErr := s.GetWallet(ctx, req.UserID)
 		if getErr != nil {
 			return CreditResult{}, getErr
 		}
-		if existing != nil {
-			if existing.Frozen {
-				return CreditResult{Balance: existing.Balance, DailyEarned: existing.DailyEarned, DailyDate: existing.DailyDate, Frozen: true}, nil
-			}
-			return CreditResult{Balance: existing.Balance, DailyEarned: existing.DailyEarned, DailyDate: existing.DailyDate, AlreadyCredited: true}, nil
+		if existing != nil && existing.Frozen {
+			return CreditResult{Balance: existing.Balance, DailyEarned: existing.DailyEarned, DailyDate: existing.DailyDate, Frozen: true}, nil
 		}
 		return CreditResult{}, err
 	}
@@ -537,6 +572,7 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
 		}
+		_, _ = s.ledger.DeleteOne(ctx, bson.M{"reward_id": req.RewardID})
 		return CreditResult{}, err
 	}
 
@@ -544,20 +580,8 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	if !req.BypassCaps && req.ChatID != 0 && allowedCoins > actualCredited {
 		s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins-actualCredited, today)
 	}
-
-	_, ledgerErr := s.ledger.InsertOne(ctx, LedgerEntry{
-		RewardID:  req.RewardID,
-		UserID:    req.UserID,
-		ChatID:    req.ChatID,
-		GameID:    req.GameID,
-		Type:      "credit",
-		Amount:    actualCredited,
-		Reason:    req.Reason,
-		Meta:      req.Meta,
-		CreatedAt: now,
-	})
-	if ledgerErr != nil && !mongo.IsDuplicateKeyError(ledgerErr) {
-		return CreditResult{}, ledgerErr
+	if actualCredited != req.RequestedCoins {
+		_, _ = s.ledger.UpdateOne(ctx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"amount": actualCredited}})
 	}
 
 	return CreditResult{
@@ -636,17 +660,31 @@ func (s *Store) spendMemory(req SpendRequest) (SpendResult, error) {
 }
 
 func (s *Store) spendMongo(ctx context.Context, req SpendRequest) (SpendResult, error) {
-	var existingLedger LedgerEntry
-	if err := s.ledger.FindOne(ctx, bson.M{"reward_id": req.RewardID}).Decode(&existingLedger); err == nil {
-		w, _ := s.GetWallet(ctx, req.UserID)
-		bal := int64(0)
-		if w != nil {
-			bal = w.Balance
+	now := time.Now().UTC()
+
+	// Insert the unique reward_id ledger entry first as the atomic idempotency lock.
+	_, ledgerErr := s.ledger.InsertOne(ctx, LedgerEntry{
+		RewardID:  req.RewardID,
+		UserID:    req.UserID,
+		ChatID:    req.ChatID,
+		Type:      "debit",
+		Amount:    req.Amount,
+		Reason:    req.Reason,
+		Meta:      req.Meta,
+		CreatedAt: now,
+	})
+	if ledgerErr != nil {
+		if mongo.IsDuplicateKeyError(ledgerErr) {
+			w, _ := s.GetWallet(ctx, req.UserID)
+			bal := int64(0)
+			if w != nil {
+				bal = w.Balance
+			}
+			return SpendResult{Balance: bal, AlreadyApplied: true}, nil
 		}
-		return SpendResult{Balance: bal, AlreadyApplied: true}, nil
+		return SpendResult{}, ledgerErr
 	}
 
-	now := time.Now().UTC()
 	var after Wallet
 	err := s.wallets.FindOneAndUpdate(
 		ctx,
@@ -662,6 +700,7 @@ func (s *Store) spendMongo(ctx context.Context, req SpendRequest) (SpendResult, 
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(&after)
 	if errors.Is(err, mongo.ErrNoDocuments) {
+		_, _ = s.ledger.DeleteOne(ctx, bson.M{"reward_id": req.RewardID})
 		w, getErr := s.GetWallet(ctx, req.UserID)
 		if getErr != nil {
 			return SpendResult{}, getErr
@@ -672,22 +711,10 @@ func (s *Store) spendMongo(ctx context.Context, req SpendRequest) (SpendResult, 
 		return SpendResult{}, ErrInsufficientBalance
 	}
 	if err != nil {
+		_, _ = s.ledger.DeleteOne(ctx, bson.M{"reward_id": req.RewardID})
 		return SpendResult{}, err
 	}
 
-	_, ledgerErr := s.ledger.InsertOne(ctx, LedgerEntry{
-		RewardID:  req.RewardID,
-		UserID:    req.UserID,
-		ChatID:    req.ChatID,
-		Type:      "debit",
-		Amount:    req.Amount,
-		Reason:    req.Reason,
-		Meta:      req.Meta,
-		CreatedAt: now,
-	})
-	if ledgerErr != nil && !mongo.IsDuplicateKeyError(ledgerErr) {
-		return SpendResult{}, ledgerErr
-	}
 	return SpendResult{Debited: req.Amount, Balance: after.Balance}, nil
 }
 
@@ -696,7 +723,7 @@ func (s *Store) GetWallet(ctx context.Context, userID int64) (*Wallet, error) {
 	if s == nil || userID <= 0 {
 		return nil, ErrInvalidUser
 	}
-	today := todayUTC()
+	today := todayIST()
 	if s.db == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
@@ -816,7 +843,7 @@ func (s *Store) FreezeWallet(ctx context.Context, userID int64, reason string) e
 		return ErrInvalidUser
 	}
 	now := time.Now().UTC()
-	today := now.Format("2006-01-02")
+	today := todayIST()
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		reason = "admin_freeze"
@@ -884,7 +911,7 @@ func (s *Store) AdminAdjust(ctx context.Context, userID, delta int64, reason str
 		reason = "admin_adjust"
 	}
 	now := time.Now().UTC()
-	today := now.Format("2006-01-02")
+	today := todayIST()
 	rewardID := fmt.Sprintf("adj:%d:%d", userID, now.UnixNano())
 
 	if s.db == nil {
@@ -964,4 +991,88 @@ func (s *Store) AdminAdjust(ctx context.Context, userID, delta int64, reason str
 		return after.Balance, ledgerErr
 	}
 	return after.Balance, nil
+}
+
+// PendingRetry represents a persisted CreditRequest awaiting background retry after transient failure.
+type PendingRetry struct {
+	RewardID       string         `bson:"reward_id"`
+	UserID         int64          `bson:"user_id"`
+	ChatID         int64          `bson:"chat_id"`
+	GameID         string         `bson:"game_id,omitempty"`
+	RequestedCoins int64          `bson:"requested_coins"`
+	Reason         string         `bson:"reason"`
+	Meta           map[string]any `bson:"meta,omitempty"`
+	BypassCaps     bool           `bson:"bypass_caps,omitempty"`
+	CreatedAt      time.Time      `bson:"created_at"`
+}
+
+// EnqueuePendingRetry persists a failed CreditRequest in economy_pending_retries (no-op when db == nil).
+func (s *Store) EnqueuePendingRetry(ctx context.Context, req CreditRequest) error {
+	if s == nil || s.pendingRetries == nil || strings.TrimSpace(req.RewardID) == "" {
+		return nil
+	}
+	_, err := s.pendingRetries.UpdateOne(
+		ctx,
+		bson.M{"reward_id": req.RewardID},
+		bson.M{"$setOnInsert": PendingRetry{
+			RewardID:       req.RewardID,
+			UserID:         req.UserID,
+			ChatID:         req.ChatID,
+			GameID:         req.GameID,
+			RequestedCoins: req.RequestedCoins,
+			Reason:         req.Reason,
+			Meta:           req.Meta,
+			BypassCaps:     req.BypassCaps,
+			CreatedAt:      time.Now().UTC(),
+		}},
+		options.UpdateOne().SetUpsert(true),
+	)
+	return err
+}
+
+// ListPendingRetries returns up to limit persisted pending retry requests ordered oldest-first.
+func (s *Store) ListPendingRetries(ctx context.Context, limit int64) ([]CreditRequest, error) {
+	if s == nil || s.pendingRetries == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	cur, err := s.pendingRetries.Find(
+		ctx,
+		bson.M{},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}).SetLimit(limit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+
+	var docs []PendingRetry
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	out := make([]CreditRequest, 0, len(docs))
+	for _, d := range docs {
+		out = append(out, CreditRequest{
+			RewardID:       d.RewardID,
+			UserID:         d.UserID,
+			ChatID:         d.ChatID,
+			GameID:         d.GameID,
+			RequestedCoins: d.RequestedCoins,
+			Reason:         d.Reason,
+			Meta:           d.Meta,
+			BypassCaps:     d.BypassCaps,
+		})
+	}
+	return out, nil
+}
+
+// RemovePendingRetry deletes a settled pending retry by reward_id.
+func (s *Store) RemovePendingRetry(ctx context.Context, rewardID string) error {
+	if s == nil || s.pendingRetries == nil || strings.TrimSpace(rewardID) == "" {
+		return nil
+	}
+	_, err := s.pendingRetries.DeleteOne(ctx, bson.M{"reward_id": rewardID})
+	return err
 }

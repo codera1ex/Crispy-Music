@@ -70,6 +70,63 @@ func getEconomyStoreAndCfg() (*economy.Store, economy.Config) {
 	return s, cfg
 }
 
+func enqueueEconomyRetry(req economy.CreditRequest) {
+	if s, _ := getEconomyStoreAndCfg(); s != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+		if err := s.EnqueuePendingRetry(ctx, req); err != nil {
+			slog.Warn("[Economy][Retry] Failed to persist pending retry", "reward_id", req.RewardID, "error", err)
+		}
+		cancel()
+	}
+	select {
+	case ecoRetryQueue <- req:
+	default:
+		slog.Warn("[Economy] In-memory retry queue full; persisted retry will drain periodically", "reward_id", req.RewardID)
+	}
+}
+
+func settlePendingEconomyReq(s *economy.Store, req economy.CreditRequest) bool {
+	if s == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	res, err := s.CreditRoundReward(ctx, req)
+	cancel()
+	if err == nil {
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+		_ = s.RemovePendingRetry(rmCtx, req.RewardID)
+		rmCancel()
+		slog.Info("[Economy][Retry] Settled round reward",
+			"reward_id", req.RewardID,
+			"user_id", req.UserID,
+			"credited", res.Credited,
+			"already_credited", res.AlreadyCredited,
+		)
+		return true
+	}
+	slog.Warn("[Economy][Retry] Credit attempt failed",
+		"reward_id", req.RewardID,
+		"error", err,
+	)
+	return false
+}
+
+func drainPersistedEconomyRetries() {
+	s, _ := getEconomyStoreAndCfg()
+	if s == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	pending, err := s.ListPendingRetries(ctx, 50)
+	cancel()
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	for _, req := range pending {
+		settlePendingEconomyReq(s, req)
+	}
+}
+
 func runEconomyRetryWorker() {
 	backoffs := []time.Duration{
 		2 * time.Second,
@@ -78,35 +135,30 @@ func runEconomyRetryWorker() {
 		30 * time.Second,
 		60 * time.Second,
 	}
-	for req := range ecoRetryQueue {
-		s, _ := getEconomyStoreAndCfg()
-		if s == nil {
-			continue
-		}
-		var settled bool
-		for attempt := 0; attempt < ecoMaxRetries; attempt++ {
-			time.Sleep(backoffs[attempt])
-			ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
-			res, err := s.CreditRoundReward(ctx, req)
-			cancel()
-			if err == nil {
-				slog.Info("[Economy][Retry] Settled round reward",
-					"reward_id", req.RewardID,
-					"user_id", req.UserID,
-					"credited", res.Credited,
-					"already_credited", res.AlreadyCredited,
-				)
-				settled = true
-				break
+	drainPersistedEconomyRetries()
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			drainPersistedEconomyRetries()
+		case req := <-ecoRetryQueue:
+			s, _ := getEconomyStoreAndCfg()
+			if s == nil {
+				continue
 			}
-			slog.Warn("[Economy][Retry] Credit attempt failed",
-				"reward_id", req.RewardID,
-				"attempt", attempt+1,
-				"error", err,
-			)
-		}
-		if !settled {
-			slog.Error("[Economy][Retry] Dropped settlement after max retries", "reward_id", req.RewardID, "user_id", req.UserID)
+			var settled bool
+			for attempt := 0; attempt < ecoMaxRetries; attempt++ {
+				time.Sleep(backoffs[attempt])
+				if settlePendingEconomyReq(s, req) {
+					settled = true
+					break
+				}
+			}
+			if !settled {
+				slog.Error("[Economy][Retry] Deferred settlement to persistent retry sweep after max immediate retries", "reward_id", req.RewardID, "user_id", req.UserID)
+			}
 		}
 	}
 }
@@ -183,11 +235,7 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 				"user_id", p.UserID,
 				"error", err,
 			)
-			select {
-			case ecoRetryQueue <- req:
-			default:
-				slog.Error("[Economy] Retry queue full; dropping", "reward_id", req.RewardID)
-			}
+			enqueueEconomyRetry(req)
 			continue
 		}
 		if res.Credited > 0 {
@@ -242,14 +290,14 @@ func spendWordGridHintCoins(chatID, userID int64, gameID string, hintNum int) (i
 	return cost, nil
 }
 
-func resolveTargetUserID(m *gotdbot.Message, arg string) int64 {
+func resolveTargetUserID(c *gotdbot.Client, m *gotdbot.Message, arg string) int64 {
 	if arg != "" {
 		if uid, err := strconv.ParseInt(strings.TrimSpace(arg), 10, 64); err == nil && uid > 0 {
 			return uid
 		}
 	}
-	if m != nil && m.ReplyToMessageID() != 0 {
-		if replied, err := m.GetRepliedMessage(nil); err == nil && replied != nil && replied.SenderID() > 0 {
+	if c != nil && m != nil && m.ReplyToMessageID() != 0 {
+		if replied, err := getRepliedMessage(c, m); err == nil && replied != nil && replied.SenderID() > 0 {
 			return replied.SenderID()
 		}
 	}
@@ -401,7 +449,7 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if len(args) > 0 {
 		arg = args[0]
 	}
-	uid := resolveTargetUserID(m, arg)
+	uid := resolveTargetUserID(c, m, arg)
 	if uid <= 0 && m.ReplyToMessageID() != 0 {
 		if replied, err := getRepliedMessage(c, m); err == nil && replied != nil {
 			uid = replied.SenderID()
@@ -653,10 +701,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 			BypassCaps:     true,
 		}
 		if _, rbErr := s.CreditRoundReward(ctx, rbReq); rbErr != nil {
-			select {
-			case ecoRetryQueue <- rbReq:
-			default:
-			}
+			enqueueEconomyRetry(rbReq)
 		}
 		return err
 	}
@@ -691,10 +736,7 @@ func rollbackDuelWager(duel *games.DuelSession) {
 			BypassCaps:     true,
 		}
 		if _, err := s.CreditRoundReward(ctx, req); err != nil {
-			select {
-			case ecoRetryQueue <- req:
-			default:
-			}
+			enqueueEconomyRetry(req)
 		}
 	}
 }
@@ -719,10 +761,7 @@ func refundWordGridHintCoins(chatID, userID int64, gameID string, hintNum int, a
 		BypassCaps:     true,
 	}
 	if _, err := s.CreditRoundReward(ctx, req); err != nil {
-		select {
-		case ecoRetryQueue <- req:
-		default:
-		}
+		enqueueEconomyRetry(req)
 	}
 }
 
@@ -756,10 +795,7 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 				if firstErr == nil {
 					firstErr = err
 				}
-				select {
-				case ecoRetryQueue <- req:
-				default:
-				}
+				enqueueEconomyRetry(req)
 			}
 		}
 		return firstErr
@@ -777,10 +813,7 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 	res, err := s.CreditRoundReward(ctx, req)
 	if err != nil {
 		slog.Warn("[Economy][Duel] Payout failed; enqueuing retry", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
-		select {
-		case ecoRetryQueue <- req:
-		default:
-		}
+		enqueueEconomyRetry(req)
 		return err
 	}
 	if res.Credited > 0 {
