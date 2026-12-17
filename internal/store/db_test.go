@@ -189,3 +189,21 @@ func TestEntityCountDeduplicationAndDeleteChat(t *testing.T) {
 		t.Fatalf("expected DeleteChat to evict chat from cache")
 	}
 }
+
+func TestNilDatabaseReadGuards(t *testing.T) {
+	var nilDB *Database
+	if chats, err := nilDB.GetAllChats(); err != nil || chats != nil {
+		t.Fatalf("expected nil, nil from nilDB.GetAllChats, got %v, %v", chats, err)
+	}
+	if users, err := nilDB.GetAllUsers(); err != nil || users != nil {
+		t.Fatalf("expected nil, nil from nilDB.GetAllUsers, got %v, %v", users, err)
+	}
+	if plists, err := nilDB.GetUserPlaylists(42); err != nil || plists != nil {
+		t.Fatalf("expected nil, nil from nilDB.GetUserPlaylists, got %v, %v", plists, err)
+	}
+
+	emptyDB := &Database{}
+	if plists, err := emptyDB.GetUserPlaylists(42); err != nil || plists != nil {
+		t.Fatalf("expected nil, nil from emptyDB.GetUserPlaylists, got %v, %v", plists, err)
+	}
+}

@@ -7,13 +7,14 @@
 package web
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/disk"
-	"github.com/codera1ex/crispy-music/internal/stream"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"embed"
 	"encoding/json"
+	"errors"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"html/template"
 	"io/fs"
 	"mime"
@@ -215,8 +216,22 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	http.HandleFunc("/api/share", func(w http.ResponseWriter, r *http.Request) { prepareShareHandler(bot, w, r) })
 	http.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
 
-	log.Info("[WebApp] Web App routes registered successfully")
-	go http.ListenAndServe("0.0.0.0:"+config.Port, nil)
+	srv := &http.Server{
+		Addr:              "0.0.0.0:" + config.Port,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	log.Info("[WebApp] Web App routes registered successfully", "addr", srv.Addr)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("[WebApp] Recovered panic in HTTP server", "panic", r)
+			}
+		}()
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("[WebApp] HTTP server stopped with error", "addr", srv.Addr, "error", err)
+		}
+	}()
 }
 
 func searchHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {

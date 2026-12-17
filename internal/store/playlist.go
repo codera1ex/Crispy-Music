@@ -7,10 +7,12 @@
 package store
 
 import (
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"crypto/rand"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"log/slog"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -176,6 +178,9 @@ func (db *Database) RemoveSongFromPlaylist(id string, trackID string, userID int
 
 // GetUserPlaylists retrieves all playlists for a user.
 func (db *Database) GetUserPlaylists(userID int64) ([]Playlist, error) {
+	if db == nil || db.playlistDB == nil {
+		return nil, nil
+	}
 	ctx, cancel := db.ctx()
 	defer cancel()
 
@@ -184,8 +189,12 @@ func (db *Database) GetUserPlaylists(userID int64) ([]Playlist, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func(cursor *mongo.Cursor, ctx context.Context) {
-		_ = cursor.Close(ctx)
+	defer func(cursor *mongo.Cursor, parent context.Context) {
+		cCtx, cCancel := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
+		defer cCancel()
+		if err := cursor.Close(cCtx); err != nil {
+			slog.Warn("[DB] Failed closing playlists cursor", "user_id", userID, "error", err)
+		}
 	}(cursor, ctx)
 
 	for cursor.Next(ctx) {
@@ -194,6 +203,9 @@ func (db *Database) GetUserPlaylists(userID int64) ([]Playlist, error) {
 			return nil, err
 		}
 		playlists = append(playlists, playlist)
+	}
+	if err := cursor.Err(); err != nil {
+		return nil, err
 	}
 	return playlists, nil
 }

@@ -304,7 +304,9 @@ func (m *GameManager) IsQuietInvalid(chatID int64) bool {
 		return val
 	}
 	if settingsStore != nil {
-		s := settingsStore.GetSettings(context.Background(), chatID)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		s := settingsStore.GetSettings(ctx, chatID)
+		cancel()
 		m.mu.Lock()
 		if len(m.quietInvalid) > maxTrackedHistoryChats {
 			for cid := range m.quietInvalid {
@@ -348,9 +350,11 @@ func (m *GameManager) SetQuietInvalid(chatID int64, quiet bool) {
 	settingsStore := m.settingsStore
 	m.mu.Unlock()
 	if settingsStore != nil {
-		cur := settingsStore.GetSettings(context.Background(), chatID)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cur := settingsStore.GetSettings(ctx, chatID)
 		cur.QuietInvalid = quiet
-		settingsStore.SaveSettings(context.Background(), cur)
+		settingsStore.SaveSettings(ctx, cur)
+		cancel()
 	}
 	if store != nil {
 		store.SetQuietInvalid(chatID, quiet)
@@ -435,7 +439,9 @@ func (m *GameManager) StartGameWithStarter(chatID, starterID int64, onTimeout fu
 	roundOpts := RoundOptions{Difficulty: DifficultyNormal}
 	roundTimeout := m.roundTimeout
 	if settingsStore != nil {
-		s := settingsStore.GetSettings(context.Background(), chatID)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		s := settingsStore.GetSettings(ctx, chatID)
+		cancel()
 		roundOpts.Difficulty = s.Difficulty
 		roundOpts.EnabledCategories = s.EnabledCategoryNames()
 		if roundTimeout >= 5*time.Minute && s.RoundDurationMinutes >= 5 {
@@ -1038,7 +1044,9 @@ func (m *GameManager) RestoreGame(
 	g := GameFromSnapshot(snap)
 	configuredTimeout := m.roundTimeout
 	if m.settingsStore != nil {
-		s := m.settingsStore.GetSettings(context.Background(), snap.ChatID)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		s := m.settingsStore.GetSettings(ctx, snap.ChatID)
+		cancel()
 		if s.RoundDurationMinutes >= 5 {
 			configuredTimeout = time.Duration(s.RoundDurationMinutes) * time.Minute
 		}

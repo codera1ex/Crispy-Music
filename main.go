@@ -65,12 +65,22 @@ func main() {
 	}
 
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("[Assistant] Recovered panic in periodic recheck loop", "panic", r)
+			}
+		}()
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
-		for range ticker.C {
-			recheckCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_ = assistant.DefaultPool().AutoRecheckExpired(recheckCtx)
-			cancel()
+		for {
+			select {
+			case <-diskContext.Done():
+				return
+			case <-ticker.C:
+				recheckCtx, cancel := context.WithTimeout(diskContext, 30*time.Second)
+				_ = assistant.DefaultPool().AutoRecheckExpired(recheckCtx)
+				cancel()
+			}
 		}
 	}()
 

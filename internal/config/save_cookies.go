@@ -189,6 +189,11 @@ func sanitizeFilename(name string) string {
 }
 
 func saveAllCookies(urls []string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered panic in cookie downloader", "panic", r)
+		}
+	}()
 	if len(urls) == 0 {
 		return
 	}
@@ -208,6 +213,11 @@ func saveAllCookies(urls []string) {
 
 		go func(rawURL string) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("recovered panic downloading cookie", "url", rawURL, "panic", r)
+				}
+			}()
 
 			content, err := fetchContent(rawURL)
 			if err != nil {
@@ -231,5 +241,8 @@ func saveAllCookies(urls []string) {
 
 	wg.Wait()
 
-	slog.Info("cookie downloads completed", "requested", len(urls), "saved", len(CookiesPath))
+	mu.Lock()
+	savedCount := len(CookiesPath)
+	mu.Unlock()
+	slog.Info("cookie downloads completed", "requested", len(urls), "saved", savedCount)
 }
