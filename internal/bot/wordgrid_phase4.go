@@ -515,14 +515,11 @@ func leaderboardTabKeyboard(activeTab string, isGroup bool) *gotdbot.ReplyMarkup
 			Style: styleFor("global"),
 		},
 		{
-<<<<<<< HEAD
-=======
 			Text:  "ᴀʟʟ ᴛɪᴍᴇ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:global:alltime")},
 			Style: styleFor("global:alltime"),
 		},
 		{
->>>>>>> 3b9954e (fix(wordgrid,economy): Phases C-E + Pass-1 & Pass-2 audit fixes)
 			Text:  "ᴅᴀɪʟʏ ɪsᴛ",
 			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_lb:daily")},
 			Style: styleFor("daily"),
