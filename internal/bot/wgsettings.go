@@ -323,7 +323,7 @@ func wgSettingsMainKeyboard(s games.ChatSettings) *gotdbot.ReplyMarkupInlineKeyb
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{durBtn(5), durBtn(10), durBtn(15)},
-			{diffBtn(games.DifficultyEasy, "Easy"), diffBtn(games.DifficultyNormal, "Normal"), diffBtn(games.DifficultyHard, "Hard")},
+			{diffBtn(games.DifficultyEasy, "Easy"), diffBtn(games.DifficultyNormal, "Medium"), diffBtn(games.DifficultyHard, "Hard")},
 			{
 				{
 					Text:  quietLabel,

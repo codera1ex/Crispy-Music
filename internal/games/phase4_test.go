@@ -641,9 +641,9 @@ func TestPass2CoinMemberGateSpeedDemonAndConcurrentStart(t *testing.T) {
 	gm := NewGameManager(5*time.Minute, 0)
 	const chatID = int64(-100777)
 	var (
-		wg        sync.WaitGroup
-		okCount   int
-		mu        sync.Mutex
+		wg      sync.WaitGroup
+		okCount int
+		mu      sync.Mutex
 	)
 	for i := 0; i < 6; i++ {
 		wg.Add(1)

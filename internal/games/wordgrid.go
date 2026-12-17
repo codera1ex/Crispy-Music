@@ -18,6 +18,8 @@ import (
 
 const (
 	GridSize               = 8
+	HardGridSize           = 10
+	MaxGridSize            = 10
 	TargetWordCount        = 10
 	MinBonusWordCount      = 3
 	MaxBonusWordCount      = 5
@@ -122,7 +124,8 @@ type WordGridGame struct {
 	RoundTimeout      time.Duration
 	BoardMessageID    int64
 	LastFeedbackMsgID int64
-	Grid              [GridSize][GridSize]rune
+	GridDim           int
+	Grid              [MaxGridSize][MaxGridSize]rune
 	TargetWords       map[string]*PlacedWord
 	TargetOrder       []string
 	BonusWords        map[string]*PlacedWord
@@ -164,7 +167,8 @@ type RoundSummary struct {
 	BoardIsText       bool
 	EditSeq           uint64
 	LastFeedbackMsgID int64
-	Grid              [GridSize][GridSize]rune
+	GridDim           int
+	Grid              [MaxGridSize][MaxGridSize]rune
 	GridText          string
 	TargetsFound      int
 	TotalTargets      int
@@ -514,6 +518,35 @@ func NewWordGridGameWithOptions(
 	return nil, fmt.Errorf("failed to generate 8x8 word grid after %d attempts", MaxPlacementAttempts)
 }
 
+// GridSizeForDifficulty returns 10 for Hard and 8 for Easy/Medium(Normal).
+func GridSizeForDifficulty(diff string) int {
+	if strings.EqualFold(strings.TrimSpace(diff), DifficultyHard) {
+		return HardGridSize
+	}
+	return GridSize
+}
+
+// EffectiveGridSize returns the active grid dimension (8 or 10).
+func (s *RoundSummary) EffectiveGridSize() int {
+	if s == nil {
+		return GridSize
+	}
+	if s.GridDim == HardGridSize || s.GridDim == GridSize {
+		return s.GridDim
+	}
+	return GridSizeForDifficulty(s.Difficulty)
+}
+
+func (g *WordGridGame) effectiveGridSizeLocked() int {
+	if g == nil {
+		return GridSize
+	}
+	if g.GridDim == HardGridSize || g.GridDim == GridSize {
+		return g.GridDim
+	}
+	return GridSizeForDifficulty(g.Difficulty)
+}
+
 func generateGridForDifficulty(
 	chatID int64,
 	rng *rand.Rand,
@@ -521,6 +554,7 @@ func generateGridForDifficulty(
 	recentWords map[string]struct{},
 	diff string,
 ) (*WordGridGame, bool) {
+	dim := GridSizeForDifficulty(diff)
 	allowedDirs := directions8[:]
 	if diff == DifficultyEasy {
 		allowedDirs = [][2]int{{0, 1}, {1, 0}}
@@ -542,7 +576,7 @@ func generateGridForDifficulty(
 	bonusGoal := MinBonusWordCount + rng.IntN(MaxBonusWordCount-MinBonusWordCount+1)
 
 	for attempt := 0; attempt < MaxPlacementAttempts; attempt++ {
-		var grid [GridSize][GridSize]rune
+		var grid [MaxGridSize][MaxGridSize]rune
 		targets := make(map[string]*PlacedWord, TargetWordCount)
 		targetOrder := make([]string, 0, TargetWordCount)
 		bonuses := make(map[string]*PlacedWord, bonusGoal)
@@ -576,7 +610,7 @@ func generateGridForDifficulty(
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
 			}
-			if pw, ok := tryPlaceWordDirs(&grid, cand, false, rng, allowedDirs); ok {
+			if pw, ok := tryPlaceWordDirsDim(&grid, dim, cand, false, rng, allowedDirs); ok {
 				targets[cand] = pw
 				targetOrder = append(targetOrder, cand)
 			}
@@ -591,7 +625,7 @@ func generateGridForDifficulty(
 			if hasSubstringConflict(cand, targets, bonuses) {
 				continue
 			}
-			if pw, ok := tryPlaceWordDirs(&grid, cand, true, rng, allowedDirs); ok {
+			if pw, ok := tryPlaceWordDirsDim(&grid, dim, cand, true, rng, allowedDirs); ok {
 				bonuses[cand] = pw
 				bonusOrder = append(bonusOrder, cand)
 			}
@@ -600,8 +634,8 @@ func generateGridForDifficulty(
 			continue
 		}
 
-		for r := 0; r < GridSize; r++ {
-			for c := 0; c < GridSize; c++ {
+		for r := 0; r < dim; r++ {
+			for c := 0; c < dim; c++ {
 				if grid[r][c] == 0 {
 					grid[r][c] = rune('A' + rng.IntN(26))
 				}
@@ -614,6 +648,7 @@ func generateGridForDifficulty(
 			ChatID:      chatID,
 			GameID:      fmt.Sprintf("%d-%d", chatID, now.UnixNano()),
 			Difficulty:  diff,
+			GridDim:     dim,
 			Category:    cat.Name,
 			StartedAt:   now,
 			Grid:        grid,
@@ -650,14 +685,18 @@ func hasSubstringConflict(word string, maps ...map[string]*PlacedWord) bool {
 	return false
 }
 
-func tryPlaceWord(grid *[GridSize][GridSize]rune, word string, isBonus bool, rng *rand.Rand) (*PlacedWord, bool) {
+func tryPlaceWord(grid *[MaxGridSize][MaxGridSize]rune, word string, isBonus bool, rng *rand.Rand) (*PlacedWord, bool) {
 	return tryPlaceWordDirs(grid, word, isBonus, rng, directions8[:])
 }
 
-func tryPlaceWordDirs(grid *[GridSize][GridSize]rune, word string, isBonus bool, rng *rand.Rand, allowedDirs [][2]int) (*PlacedWord, bool) {
+func tryPlaceWordDirs(grid *[MaxGridSize][MaxGridSize]rune, word string, isBonus bool, rng *rand.Rand, allowedDirs [][2]int) (*PlacedWord, bool) {
+	return tryPlaceWordDirsDim(grid, GridSize, word, isBonus, rng, allowedDirs)
+}
+
+func tryPlaceWordDirsDim(grid *[MaxGridSize][MaxGridSize]rune, dim int, word string, isBonus bool, rng *rand.Rand, allowedDirs [][2]int) (*PlacedWord, bool) {
 	runes := []rune(word)
 	length := len(runes)
-	if length < 3 || length > GridSize || len(allowedDirs) == 0 {
+	if length < 3 || length > dim || len(allowedDirs) == 0 {
 		return nil, false
 	}
 
@@ -665,9 +704,9 @@ func tryPlaceWordDirs(grid *[GridSize][GridSize]rune, word string, isBonus bool,
 	copy(dirs, allowedDirs)
 	rng.Shuffle(len(dirs), func(i, j int) { dirs[i], dirs[j] = dirs[j], dirs[i] })
 
-	positions := make([][2]int, 0, GridSize*GridSize)
-	for r := 0; r < GridSize; r++ {
-		for c := 0; c < GridSize; c++ {
+	positions := make([][2]int, 0, dim*dim)
+	for r := 0; r < dim; r++ {
+		for c := 0; c < dim; c++ {
 			positions = append(positions, [2]int{r, c})
 		}
 	}
@@ -679,7 +718,7 @@ func tryPlaceWordDirs(grid *[GridSize][GridSize]rune, word string, isBonus bool,
 			dr, dc := d[0], d[1]
 			endR := r0 + (length-1)*dr
 			endC := c0 + (length-1)*dc
-			if endR < 0 || endR >= GridSize || endC < 0 || endC >= GridSize {
+			if endR < 0 || endR >= dim || endC < 0 || endC >= dim {
 				continue
 			}
 			fits := true
@@ -915,11 +954,12 @@ func (g *WordGridGame) FormatGrid() string {
 
 func (g *WordGridGame) formatGridLocked() string {
 	var b strings.Builder
-	for r := 0; r < GridSize; r++ {
+	dim := g.effectiveGridSizeLocked()
+	for r := 0; r < dim; r++ {
 		if r > 0 {
 			b.WriteByte('\n')
 		}
-		for c := 0; c < GridSize; c++ {
+		for c := 0; c < dim; c++ {
 			if c > 0 {
 				b.WriteByte(' ')
 			}
@@ -987,6 +1027,7 @@ func (g *WordGridGame) SummaryLocked(timedOut bool) *RoundSummary {
 		GameID:            g.GameID,
 		MemberCount:       g.MemberCount,
 		Difficulty:        g.Difficulty,
+		GridDim:           g.effectiveGridSizeLocked(),
 		Category:          g.Category,
 		BoardMessageID:    g.BoardMessageID,
 		BoardIsText:       g.BoardIsText,
@@ -1169,8 +1210,9 @@ func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligi
 
 // SnapshotLocked builds a persistable ActiveGameSnapshot. Caller must hold g.mu.
 func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
-	rows := make([]string, GridSize)
-	for r := 0; r < GridSize; r++ {
+	dim := g.effectiveGridSizeLocked()
+	rows := make([]string, dim)
+	for r := 0; r < dim; r++ {
 		rows[r] = string(g.Grid[r][:])
 	}
 
@@ -1239,10 +1281,18 @@ func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
 
 // GameFromSnapshot reconstructs an in-memory WordGridGame from a persisted ActiveGameSnapshot.
 func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
-	var grid [GridSize][GridSize]rune
-	for r := 0; r < GridSize && r < len(snap.Grid); r++ {
+	var grid [MaxGridSize][MaxGridSize]rune
+	dim := snap.GridDim
+	if dim != HardGridSize && dim != GridSize {
+		if len(snap.Grid) == HardGridSize {
+			dim = HardGridSize
+		} else {
+			dim = GridSizeForDifficulty(snap.Difficulty)
+		}
+	}
+	for r := 0; r < dim && r < len(snap.Grid); r++ {
 		runes := []rune(snap.Grid[r])
-		for c := 0; c < GridSize && c < len(runes); c++ {
+		for c := 0; c < dim && c < len(runes); c++ {
 			grid[r][c] = runes[c]
 		}
 	}
@@ -1280,6 +1330,7 @@ func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
 		GameID:            snap.GameID,
 		MemberCount:       snap.MemberCount,
 		Difficulty:        diff,
+		GridDim:           dim,
 		Category:          snap.Category,
 		StartedBy:         snap.StartedBy,
 		StartedAt:         snap.StartedAt,

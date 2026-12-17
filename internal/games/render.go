@@ -205,8 +205,9 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 	}
 	defer face.Close()
 
+	dim := summary.EffectiveGridSize()
 	theme := ResolveBoardTheme(summary.BoardTheme, time.Now())
-	base, pal := getBaseGridImage(otf, theme)
+	base, pal := getBaseGridImageDim(otf, theme, dim)
 	img := image.NewRGBA(base.Bounds())
 	copy(img.Pix, base.Pix)
 
@@ -262,8 +263,8 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		Src:  image.NewUniform(pal.letter),
 		Face: face,
 	}
-	for r := 0; r < GridSize; r++ {
-		for c := 0; c < GridSize; c++ {
+	for r := 0; r < dim; r++ {
+		for c := 0; c < dim; c++ {
 			ch := unicode.ToUpper(summary.Grid[r][c])
 			if ch == 0 {
 				continue
@@ -289,7 +290,7 @@ func RenderWordGridPNGContext(ctx context.Context, summary *RoundSummary) ([]byt
 		}
 	}
 
-	drawModeFooterStrip(img, otf, summary, pal)
+	drawModeFooterStripDim(img, otf, summary, pal, dim)
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -340,7 +341,7 @@ func drawCoordinateHeaders(img *image.RGBA, otf *opentype.Font, pal boardThemePa
 
 func resolveModeBadgeText(summary *RoundSummary) string {
 	if summary == nil {
-		return "STANDARD"
+		return "MEDIUM"
 	}
 	if m := strings.TrimSpace(summary.ModeLabel); m != "" {
 		return strings.ToUpper(m)
@@ -351,7 +352,7 @@ func resolveModeBadgeText(summary *RoundSummary) string {
 	case DifficultyEasy:
 		return "EASY"
 	default:
-		return "STANDARD"
+		return "MEDIUM"
 	}
 }
 
@@ -538,4 +539,156 @@ func blendPixel(img *image.RGBA, x, y int, src color.NRGBA) {
 	g := (uint32(src.G)*sa + uint32(dst.G)*inv) / 255
 	b := (uint32(src.B)*sa + uint32(dst.B)*inv) / 255
 	img.SetRGBA(x, y, color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 255})
+}
+
+var (
+	baseGridDimMu    sync.Mutex
+	baseGridDimCache = make(map[string]*image.RGBA)
+)
+
+func getBaseGridImageDim(otf *opentype.Font, theme string, dim int) (*image.RGBA, boardThemePalette) {
+	if dim != HardGridSize {
+		return getBaseGridImage(otf, theme)
+	}
+	_, pal := getBaseGridImage(otf, theme)
+	key := fmt.Sprintf("%s:%d", theme, dim)
+	baseGridDimMu.Lock()
+	defer baseGridDimMu.Unlock()
+	if cached, ok := baseGridDimCache[key]; ok && cached != nil {
+		return cached, pal
+	}
+	boardSpan := gridCellSize * dim
+	imgSize := gridLeftMargin*2 + boardSpan
+	img := image.NewRGBA(image.Rect(0, 0, imgSize, imgSize))
+	draw.Draw(img, img.Bounds(), image.NewUniform(pal.bg), image.Point{}, draw.Src)
+	drawGridLinesAndRoundedBorderDim(img, pal, dim)
+	drawCoordinateHeadersDim(img, otf, pal, dim)
+	baseGridDimCache[key] = img
+	return img, pal
+}
+
+func drawCoordinateHeadersDim(img *image.RGBA, otf *opentype.Font, pal boardThemePalette, dim int) {
+	if otf == nil {
+		return
+	}
+	face, err := opentype.NewFace(otf, &opentype.FaceOptions{
+		Size:    headerFontSizePt,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return
+	}
+	defer face.Close()
+
+	drawer := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(pal.coord),
+		Face: face,
+	}
+	for i := 0; i < dim; i++ {
+		colLabel := string(rune('A' + i))
+		cx := gridLeftMargin + i*gridCellSize + gridCellSize/2
+		w := drawer.MeasureString(colLabel)
+		drawer.Dot = fixed.Point26_6{
+			X: fixed.I(cx) - w/2,
+			Y: fixed.I(gridTopMargin - 20),
+		}
+		drawer.DrawString(colLabel)
+
+		rowLabel := fmt.Sprintf("%d", i+1)
+		cy := gridTopMargin + i*gridCellSize + gridCellSize/2 + 7
+		rw := drawer.MeasureString(rowLabel)
+		drawer.Dot = fixed.Point26_6{
+			X: fixed.I(gridLeftMargin-22) - rw/2,
+			Y: fixed.I(cy),
+		}
+		drawer.DrawString(rowLabel)
+	}
+}
+
+func drawModeFooterStripDim(img *image.RGBA, otf *opentype.Font, summary *RoundSummary, pal boardThemePalette, dim int) {
+	if otf == nil || summary == nil {
+		return
+	}
+	face, err := opentype.NewFace(otf, &opentype.FaceOptions{
+		Size:    footerFontSizePt,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return
+	}
+	defer face.Close()
+
+	total := summary.TotalTargets
+	if total <= 0 {
+		total = TargetWordCount
+	}
+	modeLabel := resolveModeBadgeText(summary)
+	progressLabel := fmt.Sprintf("%d/%d FOUND", summary.TargetsFound, total)
+
+	boardSpan := gridCellSize * dim
+	pillY := gridTopMargin + boardSpan + 14
+	pillH := 36
+	pillX := gridLeftMargin
+	pillW := boardSpan
+
+	drawRoundedRectFill(img, pillX, pillY, pillX+pillW, pillY+pillH, 12, pal.pillBg)
+
+	drawer := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(pal.pillText),
+		Face: face,
+	}
+	textY := fixed.I(pillY + 25)
+
+	drawer.Dot = fixed.Point26_6{
+		X: fixed.I(pillX + 16),
+		Y: textY,
+	}
+	drawer.DrawString(modeLabel)
+
+	progWidth := drawer.MeasureString(progressLabel)
+	drawer.Dot = fixed.Point26_6{
+		X: fixed.I(pillX+pillW-16) - progWidth,
+		Y: textY,
+	}
+	drawer.DrawString(progressLabel)
+}
+
+func drawGridLinesAndRoundedBorderDim(img *image.RGBA, pal boardThemePalette, dim int) {
+	boardSpan := gridCellSize * dim
+	x0 := gridLeftMargin
+	y0 := gridTopMargin
+	x1 := gridLeftMargin + boardSpan
+	y1 := gridTopMargin + boardSpan
+
+	for i := 1; i < dim; i++ {
+		gx := x0 + i*gridCellSize
+		for y := y0 + 2; y < y1-1; y++ {
+			for dx := -1; dx <= 0; dx++ {
+				if insideRoundedRect(gx+dx, y, x0, y0, x1, y1, gridCornerRad) {
+					img.Set(gx+dx, y, pal.line)
+				}
+			}
+		}
+		gy := y0 + i*gridCellSize
+		for x := x0 + 2; x < x1-1; x++ {
+			for dy := -1; dy <= 0; dy++ {
+				if insideRoundedRect(x, gy+dy, x0, y0, x1, y1, gridCornerRad) {
+					img.Set(x, gy+dy, pal.line)
+				}
+			}
+		}
+	}
+	for y := y0 - 2; y <= y1+2; y++ {
+		for x := x0 - 2; x <= x1+2; x++ {
+			inOuter := insideRoundedRect(x, y, x0-1, y0-1, x1+1, y1+1, gridCornerRad+1)
+			inInner := insideRoundedRect(x, y, x0+2, y0+2, x1-2, y1-2, gridCornerRad-2)
+			if inOuter && !inInner {
+				img.Set(x, y, pal.border)
+			}
+		}
+	}
 }

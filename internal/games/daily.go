@@ -77,7 +77,8 @@ type DailyBoardRenderState struct {
 	UserID       int64
 	Difficulty   string
 	Category     string
-	Grid         [GridSize][GridSize]rune
+	GridDim      int
+	Grid         [MaxGridSize][MaxGridSize]rune
 	Placements   []*PlacedWord
 	FoundTargets []*PlacedWord
 	FoundBonus   []*PlacedWord
@@ -98,6 +99,7 @@ func (s *DailyBoardRenderState) ToRoundSummary() *RoundSummary {
 	return &RoundSummary{
 		ChatID:         s.ChatID,
 		Difficulty:     s.Difficulty,
+		GridDim:        s.GridDim,
 		Category:       s.Category,
 		BoardMessageID: s.BoardMsgID,
 		EditSeq:        s.EditSeq,
@@ -561,6 +563,7 @@ func buildDailyRenderStateLocked(sess *DailySession) *DailyBoardRenderState {
 		DateIST:      sess.DateIST,
 		UserID:       sess.UserID,
 		Difficulty:   g.Difficulty,
+		GridDim:      g.GridDim,
 		Category:     g.Category,
 		Grid:         g.Grid,
 		Placements:   placements,
@@ -575,6 +578,7 @@ func buildDailyRenderStateLocked(sess *DailySession) *DailyBoardRenderState {
 		Completed:    sess.Completed,
 	}
 }
+
 // SetBoardMessageID records the latest board message ID for userID's active Daily Challenge.
 func (m *DailyManager) SetBoardMessageID(userID, msgID int64) int64 {
 	prev, _ := m.SetBoardMessageIDWithSnapshot(userID, msgID)

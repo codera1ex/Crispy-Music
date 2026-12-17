@@ -1443,9 +1443,13 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	if summary == nil {
 		return "🧩 <b>ᴡᴏʀᴅ ɢʀɪᴅ</b>"
 	}
-	diff := strings.ToUpper(strings.TrimSpace(summary.Difficulty))
-	if diff == "" {
-		diff = "NORMAL"
+	rawDiff := strings.ToLower(strings.TrimSpace(summary.Difficulty))
+	diff := "MEDIUM"
+	switch rawDiff {
+	case games.DifficultyEasy:
+		diff = "EASY"
+	case games.DifficultyHard:
+		diff = "HARD"
 	}
 
 	var b strings.Builder
@@ -1460,19 +1464,22 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 
 	b.WriteString("\n\n<b>Find these words:</b>\n")
 	if len(summary.TargetWords) > 0 {
+		showLast := rawDiff == games.DifficultyEasy || summary.FinalMinuteClue
 		for _, pw := range summary.TargetWords {
 			if pw == nil {
 				continue
 			}
 			if pw.Found {
-				fmt.Fprintf(&b, "✅ <code>%s</code>\n", html.EscapeString(pw.Word))
+				fmt.Fprintf(&b, "<blockquote>✅ <code>%s</code></blockquote>\n", html.EscapeString(pw.Word))
 			} else {
 				runes := []rune(pw.Word)
 				mask := strings.Repeat("•", len(runes))
-				if len(runes) >= 2 {
+				if showLast && len(runes) >= 2 {
 					mask = string(runes[0]) + strings.Repeat("•", len(runes)-2) + string(runes[len(runes)-1])
+				} else if len(runes) >= 1 {
+					mask = string(runes[0]) + strings.Repeat("•", len(runes)-1)
 				}
-				fmt.Fprintf(&b, "▫️ <code>%s</code> (%d)\n", html.EscapeString(mask), len(runes))
+				fmt.Fprintf(&b, "<blockquote>▫️ <code>%s</code> (%d)</blockquote>\n", html.EscapeString(mask), len(runes))
 			}
 		}
 	} else if hints := summary.FormatMaskedHints(); hints != "" {

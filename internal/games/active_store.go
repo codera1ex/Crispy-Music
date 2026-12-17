@@ -44,6 +44,7 @@ type ActiveGameSnapshot struct {
 	StartedBy         int64         `bson:"started_by"`
 	MemberCount       int           `bson:"member_count"`
 	Difficulty        string        `bson:"difficulty"`
+	GridDim           int           `bson:"grid_dim,omitempty"`
 	Grid              []string      `bson:"grid"`
 	TargetWords       []PlacedWord  `bson:"target_words"`
 	TargetOrder       []string      `bson:"target_order"`
