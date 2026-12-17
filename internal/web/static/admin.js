@@ -16,6 +16,8 @@
     chatsLimit: 20,
     chatsTotal: 0,
     chatsQuery: "",
+    reqSeq: 0,
+    abortCtrl: null,
   };
 
   function getInitData() {
@@ -63,7 +65,7 @@
     return `${s}s`;
   }
 
-  async function apiGet(path) {
+  async function apiGet(path, signal) {
     const initData = getInitData();
     if (!initData) {
       showAuthError(
@@ -75,6 +77,7 @@
 
     const res = await fetch(path, {
       method: "GET",
+      signal,
       headers: {
         "X-Telegram-Init-Data": initData,
       },
@@ -387,6 +390,13 @@
   }
 
   async function loadCurrentTab() {
+    if (state.abortCtrl) {
+      state.abortCtrl.abort();
+    }
+    state.abortCtrl = new AbortController();
+    const seq = ++state.reqSeq;
+    const signal = state.abortCtrl.signal;
+
     const refreshBtn = document.getElementById("refresh-btn");
     if (refreshBtn) {
       refreshBtn.disabled = true;
@@ -394,19 +404,19 @@
     }
     try {
       if (state.tab === "overview") {
-        const data = await apiGet("/api/admin/overview");
-        renderOverview(data);
+        const data = await apiGet("/api/admin/overview", signal);
+        if (seq === state.reqSeq) renderOverview(data);
       } else if (state.tab === "control") {
-        const data = await apiGet("/api/admin/control/state");
-        renderControlState(data);
+        const data = await apiGet("/api/admin/control/state", signal);
+        if (seq === state.reqSeq) renderControlState(data);
       } else if (state.tab === "chats") {
         const q = encodeURIComponent(state.chatsQuery);
-        const data = await apiGet(`/api/admin/chats?page=${state.chatsPage}&limit=${state.chatsLimit}&q=${q}`);
-        renderChats(data);
+        const data = await apiGet(`/api/admin/chats?page=${state.chatsPage}&limit=${state.chatsLimit}&q=${q}`, signal);
+        if (seq === state.reqSeq) renderChats(data);
       }
     } catch (_) {
     } finally {
-      if (refreshBtn) {
+      if (seq === state.reqSeq && refreshBtn) {
         refreshBtn.disabled = false;
         refreshBtn.classList.remove("is-loading");
       }
@@ -447,8 +457,11 @@
   });
 
   document.getElementById("chats-next").addEventListener("click", () => {
-    state.chatsPage++;
-    loadCurrentTab();
+    const totalPages = Math.max(1, Math.ceil(state.chatsTotal / state.chatsLimit));
+    if (state.chatsPage < totalPages) {
+      state.chatsPage++;
+      loadCurrentTab();
+    }
   });
 
   document.getElementById("ctrl-maint-save").addEventListener("click", async (e) => {
@@ -491,12 +504,30 @@
     pendingLeaveChatID = "";
     confirmModal.classList.add("hidden");
     if (!chatID) return;
+    const leaveBtn = document.getElementById("ctrl-leave-btn");
+    if (leaveBtn) leaveBtn.disabled = true;
     try {
       await apiPost(`/api/admin/control/chats/${encodeURIComponent(chatID)}/leave`, {});
       document.getElementById("ctrl-leave-chatid").value = "";
       showToast(`Bot left chat ${chatID}.`, false);
     } catch (err) {
       showToast(err.message || "Failed to leave chat", true);
+    } finally {
+      if (leaveBtn) leaveBtn.disabled = state.role !== "owner";
+    }
+  });
+
+  confirmModal.addEventListener("click", (e) => {
+    if (e.target === confirmModal) {
+      pendingLeaveChatID = "";
+      confirmModal.classList.add("hidden");
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !confirmModal.classList.contains("hidden")) {
+      pendingLeaveChatID = "";
+      confirmModal.classList.add("hidden");
     }
   });
 

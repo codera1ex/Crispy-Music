@@ -12,6 +12,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -149,14 +150,20 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 	return nil
 }
 
-// CacheIndexCount returns the total number of indexed entries in the VPS file cache index.
+// CacheIndexCount returns the total number of unique cached track records in the VPS file cache index.
 func (db *Database) CacheIndexCount() int {
 	if db == nil || db.cacheIndex == nil {
 		return 0
 	}
 	db.cacheIndex.mu.RLock()
 	defer db.cacheIndex.mu.RUnlock()
-	return len(db.cacheIndex.byKey)
+	seen := make(map[*CachedTrack]struct{}, len(db.cacheIndex.byKey))
+	for _, rec := range db.cacheIndex.byKey {
+		if rec != nil {
+			seen[rec] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 // CountUsersAndGroups returns deduplicated unique counts for users and group chats.
@@ -209,11 +216,11 @@ func (db *Database) ListChatsPaginated(ctx context.Context, page, limit int64, q
 		if id, parseErr := strconv.ParseInt(q, 10, 64); parseErr == nil {
 			filter["_id"] = id
 		} else {
-			// Match stringified _id prefix/substring using $expr + $toString when query is non-numeric or partial
+			// Match stringified _id prefix/substring using $expr + $toString with escaped regex
 			filter["$expr"] = bson.M{
 				"$regexMatch": bson.M{
 					"input": bson.M{"$toString": "$_id"},
-					"regex": q,
+					"regex": regexp.QuoteMeta(q),
 				},
 			}
 		}

@@ -97,6 +97,13 @@ func notifyAdminsOnAlerts(bot *td.Client, alerts []operationalAlert) {
 	if len(alerts) == 0 {
 		return
 	}
+	adminControlHookMu.RLock()
+	sender := adminAlertSenderHook
+	adminControlHookMu.RUnlock()
+	if bot == nil && sender == nil {
+		return
+	}
+
 	due := defaultAdminAlerts.filterDue(alerts, adminClock().UTC())
 	if len(due) == 0 {
 		return
@@ -111,14 +118,6 @@ func notifyAdminsOnAlerts(bot *td.Client, alerts []operationalAlert) {
 		lines = append(lines, "• "+html.EscapeString(a.Message))
 	}
 	text := fmt.Sprintf("🔔 <b>Operational Alert</b>\n%s", strings.Join(lines, "\n"))
-
-	adminControlHookMu.RLock()
-	sender := adminAlertSenderHook
-	adminControlHookMu.RUnlock()
-
-	if bot == nil && sender == nil {
-		return
-	}
 
 	go func() {
 		defer func() {

@@ -268,7 +268,7 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	if err == nil {
 		files := http.StripPrefix("/static/", http.FileServer(http.FS(staticSub)))
 		mux.Handle("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, ".js") {
+			if strings.HasSuffix(r.URL.Path, ".js") || strings.HasSuffix(r.URL.Path, ".css") {
 				w.Header().Set("Cache-Control", "no-store")
 			}
 			files.ServeHTTP(w, r)

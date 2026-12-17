@@ -9,6 +9,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -60,9 +61,12 @@ func adminOverviewHandler(bot *td.Client, w http.ResponseWriter, r *http.Request
 	var cacheIndexCount int
 	dbAvailable := false
 	if store.Instance != nil {
-		dbAvailable = true
 		cacheIndexCount = store.Instance.CacheIndexCount()
-		if u, g, err := store.Instance.CountUsersAndGroups(ctx, botID); err == nil {
+		u, g, err := store.Instance.CountUsersAndGroups(ctx, botID)
+		if err != nil {
+			slog.Warn("[AdminOverview] Failed counting unique users/groups", "error", err)
+		} else {
+			dbAvailable = true
 			usersCount = u
 			groupsCount = g
 		}
@@ -246,16 +250,15 @@ func adminOverviewHandler(bot *td.Client, w http.ResponseWriter, r *http.Request
 					"started":         health.Started,
 				}
 			} else {
-				errMsg := "unreachable"
 				if err != nil {
-					errMsg = err.Error()
+					slog.Warn("[AdminOverview] VC bridge health check failed", "error", err)
 				}
 				bridgeInfo = map[string]any{
 					"configured":      true,
 					"tokenConfigured": webhookTokenConfigured,
 					"webhookEndpoint": "/api/vc/events",
 					"status":          "unreachable",
-					"error":           errMsg,
+					"error":           "health check failed",
 				}
 			}
 		}
