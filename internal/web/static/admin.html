@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Crispy Music · Admin Control</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/static/admin.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar glass-card">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Admin Control</h1>
+          <p class="subtitle">Read-Only Telemetry · Phase 1</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <span id="role-badge" class="badge badge-muted">VERIFYING</span>
+        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh">↻</button>
+      </div>
+    </header>
+
+    <section id="auth-banner" class="glass-card alert-banner hidden" role="alert">
+      <div class="alert-title" id="auth-banner-title">Authentication Required</div>
+      <div class="alert-msg" id="auth-banner-msg"></div>
+    </section>
+
+    <nav class="tabs glass-card" aria-label="Admin sections">
+      <button class="tab-btn active" data-tab="overview" type="button">Overview</button>
+      <button class="tab-btn" data-tab="errors" type="button">Errors</button>
+      <button class="tab-btn" data-tab="chats" type="button">Chats</button>
+    </nav>
+
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="kpi-grid">
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Users / Groups</span>
+          <div class="kpi-value" id="kpi-entities">—</div>
+          <span class="kpi-meta" id="kpi-entities-meta">MongoDB</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Active VCs</span>
+          <div class="kpi-value accent-cyan" id="kpi-active-vcs">—</div>
+          <span class="kpi-meta" id="kpi-web-rooms">Web Rooms: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Songs Played</span>
+          <div class="kpi-value accent-emerald" id="kpi-songs">—</div>
+          <span class="kpi-meta" id="kpi-songs-24h">24h: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Cache Hit / Miss</span>
+          <div class="kpi-value" id="kpi-cache">—</div>
+          <span class="kpi-meta" id="kpi-cache-rate">Hit Rate: —</span>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Stage Latency (p50 / p95)</h2>
+          <span class="chip">ms</span>
+        </div>
+        <div class="latency-grid">
+          <div class="latency-item">
+            <span class="lat-label">Search</span>
+            <strong id="lat-search">—</strong>
+            <small id="lat-search-n">0 samples</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">Download</span>
+            <strong id="lat-download">—</strong>
+            <small id="lat-download-n">0 samples</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">VC Join</span>
+            <strong id="lat-vcjoin">—</strong>
+            <small id="lat-vcjoin-n">0 samples</small>
+          </div>
+        </div>
+      </article>
+
+      <div class="two-col">
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Upstream Providers</h2>
+          </div>
+          <div id="upstream-list" class="kv-list"></div>
+        </article>
+
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Infra &amp; Cookies</h2>
+          </div>
+          <div id="infra-list" class="kv-list"></div>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Assistant Pool</h2>
+          <div id="assistant-summary" class="pill-row"></div>
+        </div>
+        <div id="assistant-list" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- ERRORS TAB -->
+    <section id="tab-errors" class="tab-panel">
+      <article class="glass-card section-card">
+        <div class="toolbar">
+          <div class="filter-group" role="group" aria-label="Log level filter">
+            <button class="filter-btn active" data-level="ALL" type="button">ALL</button>
+            <button class="filter-btn" data-level="ERROR" type="button">ERROR</button>
+            <button class="filter-btn" data-level="WARN" type="button">WARN</button>
+          </div>
+          <span class="muted-meta" id="errors-count">0 entries</span>
+        </div>
+        <div id="errors-feed" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- CHATS TAB -->
+    <section id="tab-chats" class="tab-panel">
+      <article class="glass-card section-card">
+        <div class="toolbar">
+          <input id="chats-search" class="search-input" type="search" placeholder="Search chat ID or active track..." />
+          <button id="chats-search-btn" class="action-btn" type="button">Search</button>
+        </div>
+
+        <div id="active-vcs-block" class="sub-block hidden">
+          <h3 class="sub-title">Live Active VCs</h3>
+          <div id="active-vcs-list" class="stack-list"></div>
+        </div>
+
+        <h3 class="sub-title">Indexed Groups</h3>
+        <div id="chats-list" class="stack-list"></div>
+
+        <div class="pagination">
+          <button id="chats-prev" class="page-btn" type="button">Prev</button>
+          <span id="chats-page-info" class="muted-meta">Page 1</span>
+          <button id="chats-next" class="page-btn" type="button">Next</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <script src="/static/admin.js"></script>
+</body>
+</html>

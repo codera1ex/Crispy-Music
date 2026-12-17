@@ -565,50 +565,64 @@ func resolveAdminBannerFile() string {
 	return ""
 }
 
+func resolveAdminWebAppURL() string {
+	if raw := strings.TrimSpace(config.AdminWebAppURL); raw != "" {
+		return strings.TrimRight(raw, "/")
+	}
+	if raw := strings.TrimSpace(config.WebAppURL); raw != "" {
+		return strings.TrimRight(raw, "/") + "/admin"
+	}
+	return ""
+}
+
 func adminPanelHandler(c *td.Client, m *td.Message) error {
+	if m == nil {
+		return nil
+	}
+	senderID := m.SenderID()
+	if senderID == 0 && m.IsPrivate() {
+		senderID = m.ChatId
+	}
+	role, ok := web.ResolveAdminRole(senderID)
+	if !ok {
+		return nil
+	}
 	deleteCmd(c, m)
-	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
-			ParseMode:             "HTML",
-			DisableWebPagePreview: true,
-			ReplyMarkup:           closeOnlyKeyboard(),
-		})
-		return err
+
+	roleLabel := "Sudo"
+	if role == web.AdminRoleOwner {
+		roleLabel = "Owner"
 	}
 
-	caption, kb := buildAdminHomeCard(c)
-	banner := resolveAdminBannerFile()
+	adminURL := resolveAdminWebAppURL()
+	text := fmt.Sprintf(
+		"🛡️ <b>Admin Control Center</b>\n"+
+			"✦ <b>Role:</b> <code>%s</code>\n"+
+			"✦ <b>Mode:</b> <code>Read-Only (Phase 1)</code>",
+		roleLabel,
+	)
 
-	if banner != "" && isAnimatedBanner(banner) {
-		_, err := c.SendAnimation(m.ChatId, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			ReplyMarkup: kb,
-		})
-		if err == nil {
-			return nil
+	var markup td.ReplyMarkup
+	if adminURL != "" {
+		markup = &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{
+				{
+					{
+						Text:  "Open Admin Panel",
+						Type:  &td.InlineKeyboardButtonTypeWebApp{Url: adminURL},
+						Style: td.ButtonStylePrimary{},
+					},
+				},
+			},
 		}
-		slog.Warn("[AdminPanel] SendAnimation failed; falling back", "banner", banner, "error", err)
-	} else if banner != "" {
-		_, err := c.SendPhoto(m.ChatId, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			ReplyMarkup: kb,
-		})
-		if err == nil {
-			return nil
-		}
-		slog.Warn("[AdminPanel] SendPhoto failed; falling back", "banner", banner, "error", err)
+	} else {
+		text += "\n\n⚠️ <code>ADMIN_WEBAPP_URL</code> is not configured."
 	}
 
-	_, err := c.SendMessage(m.ChatId, caption, &td.SendMessageOpts{
+	_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
-		ReplyMarkup:           kb,
+		ReplyMarkup:           markup,
 	})
 	return err
 }
