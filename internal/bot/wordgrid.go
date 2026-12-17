@@ -638,47 +638,13 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 			return nil
 		}
 		_ = cb.Answer(c, "🔄 Refreshing grid...", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-		go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
+		_ = oldBoardMsgID
+		go func(chatID int64, acq time.Time, snap *games.RoundSummary) {
 			defer recoverWordGridPanic("refresh_callback")
-			caption := formatWordGridBoardHTML(snap)
-			markup := wordGridBoardKeyboardForClient(c)
-			var (
-				msg         *gotdbot.Message
-				sendErr     error
-				boardIsText bool
-			)
-			if tmpPath, pngErr := writeWordGridTempPNG(snap); pngErr == nil {
-				defer os.Remove(tmpPath)
-				msg, sendErr = c.SendPhoto(chatID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
-					Caption:     caption,
-					ParseMode:   "HTML",
-					Width:       960,
-					Height:      960,
-					ReplyMarkup: markup,
-				})
-			} else {
-				sendErr = pngErr
-			}
-			if sendErr != nil {
-				boardIsText = true
-				msg, sendErr = c.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{
-					ParseMode:             "HTML",
-					DisableWebPagePreview: true,
-					ReplyMarkup:           markup,
-				})
-			}
-			if sendErr != nil || msg == nil || msg.Id == 0 {
+			if err := editWordGridBoardMedia(c, snap, true, false); err != nil {
 				games.DefaultManager.RefundGridCommand(chatID, acq)
-				return
 			}
-			mediaMu := getWordGridMediaLock(chatID)
-			mediaMu.Lock()
-			games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
-			if prevMsgID != 0 && prevMsgID != msg.Id {
-				_, _ = c.EditMessageReplyMarkup(chatID, prevMsgID, nil)
-			}
-			mediaMu.Unlock()
-		}(cb.ChatId, oldBoardMsgID, acquiredAt, summary)
+		}(cb.ChatId, acquiredAt, summary)
 		return nil
 	}
 
@@ -811,14 +777,19 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 	playerName := firstName(c, m)
 	playerID := m.SenderID()
 
-	var boardUpdateSummary *games.RoundSummary
 	outcome, completedSummary := games.DefaultManager.ProcessGuess(
 		m.ChatId,
 		word,
 		playerName,
 		playerID,
 		func(summary *games.RoundSummary) {
-			boardUpdateSummary = summary
+			if summary == nil {
+				return
+			}
+			go func(snap *games.RoundSummary) {
+				defer recoverWordGridPanic("board_edit")
+				_ = editWordGridBoardMedia(c, snap, true, false)
+			}(summary)
 		},
 	)
 
@@ -854,9 +825,6 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 	}
 	guessMu.Unlock()
 
-	if boardUpdateSummary != nil && completedSummary == nil {
-		_ = editWordGridBoardMedia(c, boardUpdateSummary, true, false)
-	}
 	if replyText != "" {
 		_, _ = c.SendMessage(m.ChatId, replyText, &gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
@@ -1465,12 +1433,13 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 	b.WriteString("\n\n<b>Find these words:</b>\n")
 	if len(summary.TargetWords) > 0 {
 		showLast := rawDiff == games.DifficultyEasy || summary.FinalMinuteClue
+		lines := make([]string, 0, len(summary.TargetWords))
 		for _, pw := range summary.TargetWords {
 			if pw == nil {
 				continue
 			}
 			if pw.Found {
-				fmt.Fprintf(&b, "<blockquote>✅ <code>%s</code></blockquote>\n", html.EscapeString(pw.Word))
+				lines = append(lines, fmt.Sprintf("✅ <code>%s</code>", html.EscapeString(pw.Word)))
 			} else {
 				runes := []rune(pw.Word)
 				mask := strings.Repeat("•", len(runes))
@@ -1479,8 +1448,11 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 				} else if len(runes) >= 1 {
 					mask = string(runes[0]) + strings.Repeat("•", len(runes)-1)
 				}
-				fmt.Fprintf(&b, "<blockquote>▫️ <code>%s</code> (%d)</blockquote>\n", html.EscapeString(mask), len(runes))
+				lines = append(lines, fmt.Sprintf("▫️ <code>%s</code> (%d)", html.EscapeString(mask), len(runes)))
 			}
+		}
+		if len(lines) > 0 {
+			b.WriteString("<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n")
 		}
 	} else if hints := summary.FormatMaskedHints(); hints != "" {
 		b.WriteString(html.EscapeString(hints))
