@@ -299,6 +299,11 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	mux.HandleFunc("/api/admin/overview", requireAdminAuth(adminOverviewHandler))
 	mux.HandleFunc("/api/admin/errors", requireAdminAuth(adminErrorsHandler))
 	mux.HandleFunc("/api/admin/chats", requireAdminAuth(adminChatsHandler))
+	mux.HandleFunc("/api/admin/audit", requireAdminAuth(adminAuditHandler))
+	mux.HandleFunc("/api/admin/controls/state", requireAdminAuth(adminControlsStateHandler))
+	mux.HandleFunc("/api/admin/controls/maintenance", requireAdminWriteAuth(adminMaintenanceHandler))
+	mux.HandleFunc("/api/admin/controls/cache/flush", requireAdminWriteAuth(adminCacheFlushHandler))
+	mux.HandleFunc("/api/admin/controls/chats/", adminLeaveChatHandler(bot))
 
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + config.Port,

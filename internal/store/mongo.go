@@ -31,6 +31,7 @@ type Database struct {
 	authDB     *mongo.Collection
 	langDB     *mongo.Collection
 	cacheDB    *mongo.Collection
+	auditDB    *mongo.Collection
 	cacheIndex *FileCacheIndex
 
 	chatCache     *room.Cache[*Chats]
@@ -88,6 +89,7 @@ func InitDatabase() error {
 		authDB:     db.Collection("auth"),
 		langDB:     db.Collection("lang"),
 		cacheDB:    db.Collection("cache"),
+		auditDB:    db.Collection("admin_audit_logs"),
 		cacheIndex: cacheIdx,
 
 		chatCache:     room.NewCache[*Chats](20 * time.Minute),
@@ -143,6 +145,16 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 			},
 		}); err != nil {
 			return fmt.Errorf("chats indexes: %w", err)
+		}
+	}
+
+	if db.auditDB != nil {
+		if _, err := db.auditDB.Indexes().CreateMany(ctx, []mongo.IndexModel{
+			{Keys: bson.D{{Key: "ts", Value: -1}}},
+			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "ts", Value: -1}}},
+			{Keys: bson.D{{Key: "action", Value: 1}, {Key: "ts", Value: -1}}},
+		}); err != nil {
+			return fmt.Errorf("audit indexes: %w", err)
 		}
 	}
 

@@ -11,11 +11,16 @@
 
   const state = {
     tab: "overview",
+    role: "",
     errorLevel: "ALL",
     chatsPage: 1,
     chatsLimit: 20,
     chatsTotal: 0,
     chatsQuery: "",
+    auditAction: "",
+    auditStatus: "",
+    auditEntries: [],
+    auditNextBefore: "",
   };
 
   function getInitData() {
@@ -99,9 +104,42 @@
     return data;
   }
 
+  async function apiPost(path, body) {
+    const initData = getInitData();
+    if (!initData) {
+      throw new Error("missing Telegram initData");
+    }
+    const res = await fetch(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Telegram-Init-Data": initData,
+      },
+      body: body ? JSON.stringify(body) : "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  let toastTimer = null;
+  function showToast(msg, isError) {
+    const el = document.getElementById("toast-container");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `toast ${isError ? "toast-err" : "toast-ok"}`;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.add("hidden");
+    }, 4500);
+  }
+
   function renderOverview(data) {
     const roleEl = document.getElementById("role-badge");
     const role = (data.principal && data.principal.role) || "unknown";
+    state.role = role;
     roleEl.textContent = role.toUpperCase();
     roleEl.className = `badge ${role === "owner" ? "badge-owner" : role === "sudo" ? "badge-sudo" : "badge-muted"}`;
 
@@ -293,11 +331,89 @@
     `).join("");
   }
 
+  function renderControlsState(data) {
+    if (data.role) {
+      state.role = data.role;
+    }
+    const maint = data.maintenance || {};
+    const badge = document.getElementById("ctrl-maint-badge");
+    badge.textContent = maint.enabled ? "MAINTENANCE" : "NORMAL";
+    badge.className = `badge ${maint.enabled ? "badge-warn" : "badge-sudo"}`;
+
+    document.getElementById("ctrl-maint-toggle").checked = Boolean(maint.enabled);
+    document.getElementById("ctrl-maint-reason").value = maint.reason || "";
+    document.getElementById("ctrl-uptime").textContent = formatTTL(data.uptimeSec || 0);
+    document.getElementById("ctrl-active-calls").textContent = String(data.activeCallsCount ?? 0);
+
+    const flags = data.runtimeFlags || {};
+    document.getElementById("ctrl-bridge-flag").textContent = flags.vcBridgeConfigured ? "Configured" : "Unset";
+    document.getElementById("ctrl-other-flags").textContent =
+      `TT:${flags.typeTubeConfigured ? "ON" : "OFF"} · CacheCh:${flags.cacheChannelConfigured ? "ON" : "OFF"}`;
+
+    const isOwner = state.role === "owner";
+    document.getElementById("ctrl-owner-note").textContent = isOwner
+      ? "Owner role verified. Changes take effect immediately and are recorded in the Audit Log."
+      : "Read-only view (sudo). Write controls require Owner role.";
+    document.getElementById("ctrl-maint-save").disabled = !isOwner;
+    document.getElementById("ctrl-flush-btn").disabled = !isOwner;
+    document.getElementById("ctrl-leave-btn").disabled = !isOwner;
+  }
+
+  function renderAudit(data, append) {
+    const incoming = data.entries || [];
+    state.auditEntries = append ? state.auditEntries.concat(incoming) : incoming;
+    state.auditNextBefore = data.nextBefore || "";
+
+    document.getElementById("audit-count").textContent = `${state.auditEntries.length} entries`;
+    const moreBtn = document.getElementById("audit-more-btn");
+    moreBtn.classList.toggle("hidden", !state.auditNextBefore);
+
+    if (state.auditEntries.length === 0) {
+      document.getElementById("audit-feed").innerHTML =
+        `<div class="list-row"><span class="muted-meta">No audit entries match the selected filters.</span></div>`;
+      return;
+    }
+
+    document.getElementById("audit-feed").innerHTML = state.auditEntries.map((e) => {
+      const badgeCls = e.status === "ok" ? "badge-sudo" : e.status === "denied" ? "badge-warn" : "badge-err";
+      const actor = e.actorUsername ? `@${e.actorUsername}` : `id:${e.actorId}`;
+      const errLine = e.error ? `<div class="row-sub" style="color:#fecdd3;">Error: ${escapeHTML(e.error)}</div>` : "";
+      const paramsLine = e.params && Object.keys(e.params).length > 0
+        ? `<pre class="code-attrs">${escapeHTML(JSON.stringify(e.params))}</pre>`
+        : "";
+      return `
+        <div class="list-row">
+          <div class="row-top">
+            <span class="kv-key">${escapeHTML(e.action)}</span>
+            <span class="badge ${badgeCls}">${escapeHTML((e.status || "ok").toUpperCase())}</span>
+          </div>
+          <div class="row-sub">${escapeHTML(new Date(e.ts).toLocaleString())} · ${escapeHTML(actor)} · target: ${escapeHTML(e.target || "—")}</div>
+          ${errLine}
+          ${paramsLine}
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function loadAudit(append) {
+    const qs = new URLSearchParams({ limit: "50" });
+    if (state.auditAction) qs.set("action", state.auditAction);
+    if (state.auditStatus) qs.set("status", state.auditStatus);
+    if (append && state.auditNextBefore) qs.set("before", state.auditNextBefore);
+    const data = await apiGet(`/api/admin/audit?${qs.toString()}`);
+    renderAudit(data, append);
+  }
+
   async function loadCurrentTab() {
     try {
       if (state.tab === "overview") {
         const data = await apiGet("/api/admin/overview");
         renderOverview(data);
+      } else if (state.tab === "controls") {
+        const data = await apiGet("/api/admin/controls/state");
+        renderControlsState(data);
+      } else if (state.tab === "audit") {
+        await loadAudit(false);
       } else if (state.tab === "errors") {
         const data = await apiGet(`/api/admin/errors?limit=100&level=${encodeURIComponent(state.errorLevel)}`);
         renderErrors(data);
@@ -354,6 +470,72 @@
     state.chatsPage++;
     loadCurrentTab();
   });
+
+  document.getElementById("ctrl-maint-save").addEventListener("click", async () => {
+    const enabled = document.getElementById("ctrl-maint-toggle").checked;
+    const reason = document.getElementById("ctrl-maint-reason").value.trim();
+    try {
+      const res = await apiPost("/api/admin/controls/maintenance", { enabled, reason });
+      showToast(`Maintenance mode ${res.maintenance.enabled ? "enabled" : "disabled"}.`, false);
+      loadCurrentTab();
+    } catch (err) {
+      showToast(err.message || "Failed to update maintenance state", true);
+    }
+  });
+
+  document.getElementById("ctrl-flush-btn").addEventListener("click", async () => {
+    try {
+      const res = await apiPost("/api/admin/controls/cache/flush", {});
+      showToast(`Lookup cache flushed (${res.cleared ?? 0} entries cleared).`, false);
+    } catch (err) {
+      showToast(err.message || "Failed to flush cache", true);
+    }
+  });
+
+  let pendingLeaveChatID = "";
+  const confirmModal = document.getElementById("confirm-modal");
+  document.getElementById("ctrl-leave-btn").addEventListener("click", () => {
+    const raw = document.getElementById("ctrl-leave-chatid").value.trim();
+    if (!/^-?\d+$/.test(raw) || raw === "0") {
+      showToast("Enter a valid non-zero numeric chat ID.", true);
+      return;
+    }
+    pendingLeaveChatID = raw;
+    document.getElementById("confirm-msg").textContent = `Instruct bot to leave chat ${raw}? This action is audited.`;
+    confirmModal.classList.remove("hidden");
+  });
+
+  document.getElementById("confirm-cancel").addEventListener("click", () => {
+    pendingLeaveChatID = "";
+    confirmModal.classList.add("hidden");
+  });
+
+  document.getElementById("confirm-ok").addEventListener("click", async () => {
+    const chatID = pendingLeaveChatID;
+    pendingLeaveChatID = "";
+    confirmModal.classList.add("hidden");
+    if (!chatID) return;
+    try {
+      await apiPost(`/api/admin/controls/chats/${encodeURIComponent(chatID)}/leave`, {});
+      document.getElementById("ctrl-leave-chatid").value = "";
+      showToast(`Bot left chat ${chatID}.`, false);
+    } catch (err) {
+      showToast(err.message || "Failed to leave chat", true);
+    }
+  });
+
+  document.getElementById("audit-action-filter").addEventListener("change", (e) => {
+    state.auditAction = e.target.value;
+    loadCurrentTab();
+  });
+
+  document.getElementById("audit-status-filter").addEventListener("change", (e) => {
+    state.auditStatus = e.target.value;
+    loadCurrentTab();
+  });
+
+  document.getElementById("audit-refresh-btn").addEventListener("click", () => loadAudit(false));
+  document.getElementById("audit-more-btn").addEventListener("click", () => loadAudit(true));
 
   loadCurrentTab();
 })();

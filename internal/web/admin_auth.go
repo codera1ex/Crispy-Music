@@ -221,9 +221,17 @@ func (l *adminRateLimiter) Allow(userID int64, now time.Time) bool {
 var defaultAdminLimiter = newAdminRateLimiter(rate.Every(500*time.Millisecond), 20)
 
 func requireAdminAuth(next func(http.ResponseWriter, *http.Request, *AdminPrincipal)) http.HandlerFunc {
+	return requireAdminAuthWithOptions(http.MethodGet, false, next)
+}
+
+func requireAdminWriteAuth(next func(http.ResponseWriter, *http.Request, *AdminPrincipal)) http.HandlerFunc {
+	return requireAdminAuthWithOptions(http.MethodPost, true, next)
+}
+
+func requireAdminAuthWithOptions(method string, ownerOnly bool, next func(http.ResponseWriter, *http.Request, *AdminPrincipal)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeAdminJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed")
+		if r.Method != method {
+			writeAdminJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 
@@ -234,6 +242,11 @@ func requireAdminAuth(next func(http.ResponseWriter, *http.Request, *AdminPrinci
 				code = "forbidden"
 			}
 			writeAdminJSONError(w, status, code, err.Error())
+			return
+		}
+
+		if ownerOnly && principal.Role != AdminRoleOwner {
+			writeAdminJSONError(w, http.StatusForbidden, "owner_required", "owner role is required for control actions")
 			return
 		}
 
