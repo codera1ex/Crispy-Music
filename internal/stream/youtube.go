@@ -306,7 +306,7 @@ func (y *youTubeData) downloadWithYtDlp(videoID string, video bool) (string, err
 
 // getCookieFile retrieves the path to a cookie file from the configured list.
 func (y *youTubeData) getCookieFile() string {
-	cookiesPath := config.CookiesPath
+	cookiesPath := config.GetCookiesPaths()
 	if len(cookiesPath) == 0 {
 		return ""
 	}

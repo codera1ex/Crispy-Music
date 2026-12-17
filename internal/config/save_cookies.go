@@ -27,8 +27,23 @@ const (
 	requestTimeout = 30 * time.Second
 )
 
-var cookieHTTPClient = &http.Client{
-	Timeout: requestTimeout,
+var (
+	cookieHTTPClient = &http.Client{
+		Timeout: requestTimeout,
+	}
+	cookiesMu sync.RWMutex
+)
+
+// GetCookiesPaths returns a thread-safe snapshot copy of configured cookie file paths.
+func GetCookiesPaths() []string {
+	cookiesMu.RLock()
+	defer cookiesMu.RUnlock()
+	if len(CookiesPath) == 0 {
+		return nil
+	}
+	out := make([]string, len(CookiesPath))
+	copy(out, CookiesPath)
+	return out
 }
 
 // fetchContent downloads content from Pastebin, Batbin, or a direct URL.
@@ -189,14 +204,16 @@ func sanitizeFilename(name string) string {
 }
 
 func saveAllCookies(urls []string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered panic in cookie downloader", "panic", r)
+		}
+	}()
 	if len(urls) == 0 {
 		return
 	}
 
-	var (
-		wg sync.WaitGroup
-		mu sync.Mutex
-	)
+	var wg sync.WaitGroup
 
 	for _, rawURL := range urls {
 		rawURL = strings.TrimSpace(rawURL)
@@ -208,6 +225,11 @@ func saveAllCookies(urls []string) {
 
 		go func(rawURL string) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("recovered panic downloading cookie", "url", rawURL, "panic", r)
+				}
+			}()
 
 			content, err := fetchContent(rawURL)
 			if err != nil {
@@ -221,9 +243,9 @@ func saveAllCookies(urls []string) {
 				return
 			}
 
-			mu.Lock()
+			cookiesMu.Lock()
 			CookiesPath = append(CookiesPath, path)
-			mu.Unlock()
+			cookiesMu.Unlock()
 
 			slog.Debug("cookies downloaded", "url", rawURL, "path", path)
 		}(rawURL)
@@ -231,5 +253,8 @@ func saveAllCookies(urls []string) {
 
 	wg.Wait()
 
-	slog.Info("cookie downloads completed", "requested", len(urls), "saved", len(CookiesPath))
+	cookiesMu.RLock()
+	savedCount := len(CookiesPath)
+	cookiesMu.RUnlock()
+	slog.Info("cookie downloads completed", "requested", len(urls), "saved", savedCount)
 }

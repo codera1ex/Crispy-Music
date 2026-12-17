@@ -7,8 +7,7 @@
 package stream
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/utils"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/hex"
@@ -17,14 +16,25 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
 )
 
 const (
-	defaultFilePerm = 0644
+	defaultFilePerm        = 0644
+	spotifyDownloadTimeout = 60 * time.Second
+	defaultSpotifyMaxBytes = int64(100 << 20) // 100 MiB fallback cap
 )
+
+var spotifyHTTPClient = &http.Client{
+	Timeout: spotifyDownloadTimeout,
+}
 
 var (
 	errMissingKey    = errors.New("missing CDN key")
@@ -74,9 +84,33 @@ func processSpotify(track *utils.TrackInfo) (string, error) {
 	return outputFile, nil
 }
 
+func spotifyMaxDownloadBytes() int64 {
+	if config.MaxFileSize > 0 {
+		return config.MaxFileSize
+	}
+	return defaultSpotifyMaxBytes
+}
+
 func downloadAndDecrypt(track *utils.TrackInfo, encryptedPath, decryptedPath string) error {
-	resp, err := http.Get(track.CdnURL)
+	if track == nil {
+		return errors.New("nil spotify track")
+	}
+	rawURL := strings.TrimSpace(track.CdnURL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return fmt.Errorf("invalid spotify CDN URL")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), spotifyDownloadTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
+		return fmt.Errorf("build spotify request: %w", err)
+	}
+	resp, err := spotifyHTTPClient.Do(req)
+	if err != nil {
+		slog.Warn("[SpotifyDL] HTTP download failed", "track_id", track.Id, "error", err)
 		return fmt.Errorf("failed to download the file: %w", err)
 	}
 
@@ -88,9 +122,19 @@ func downloadAndDecrypt(track *utils.TrackInfo, encryptedPath, decryptedPath str
 		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	maxBytes := spotifyMaxDownloadBytes()
+	if resp.ContentLength > maxBytes {
+		return fmt.Errorf("spotify file size (%d bytes) exceeds max allowed (%d bytes)", resp.ContentLength, maxBytes)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
+		slog.Warn("[SpotifyDL] Failed reading response body", "track_id", track.Id, "error", err)
 		return fmt.Errorf("failed to read the response body: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		slog.Warn("[SpotifyDL] Response exceeded max download size", "track_id", track.Id, "max_bytes", maxBytes)
+		return fmt.Errorf("spotify download exceeds max allowed size (%d bytes)", maxBytes)
 	}
 
 	if err := os.WriteFile(encryptedPath, data, defaultFilePerm); err != nil {

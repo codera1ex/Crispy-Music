@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,11 +51,22 @@ func initEconomy(_ *gotdbot.Client) {
 
 	if s != nil {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.EnsureIndexes(ctx); err != nil {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("[Economy] Recovered panic in startup init/reconcile", "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			idxCtx, idxCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.EnsureIndexes(idxCtx); err != nil {
 				slog.Warn("[Economy] Failed to ensure MongoDB indexes", "error", err)
 			}
+			idxCancel()
+
+			recCtx, recCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if _, err := s.ReconcilePendingCredits(recCtx, time.Minute); err != nil {
+				slog.Warn("[Economy][Reconcile] Startup reconcile failed", "error", err)
+			}
+			recCancel()
 		}()
 		ecoRetryOnce.Do(func() {
 			go runEconomyRetryWorker()
@@ -93,14 +105,20 @@ func settlePendingEconomyReq(s *economy.Store, req economy.CreditRequest) bool {
 	res, err := s.CreditRoundReward(ctx, req)
 	cancel()
 	if err == nil {
+		if res.Frozen {
+			slog.Warn("[Economy][Retry] Wallet frozen; dropping pending retry", "reward_id", req.RewardID, "user_id", req.UserID)
+		}
 		rmCtx, rmCancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
-		_ = s.RemovePendingRetry(rmCtx, req.RewardID)
+		if rmErr := s.RemovePendingRetry(rmCtx, req.RewardID); rmErr != nil {
+			slog.Warn("[Economy][Retry] Failed removing settled pending retry", "reward_id", req.RewardID, "error", rmErr)
+		}
 		rmCancel()
 		slog.Info("[Economy][Retry] Settled round reward",
 			"reward_id", req.RewardID,
 			"user_id", req.UserID,
 			"credited", res.Credited,
 			"already_credited", res.AlreadyCredited,
+			"frozen", res.Frozen,
 		)
 		return true
 	}

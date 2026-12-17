@@ -279,7 +279,7 @@ func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
 }
 
 func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
-	if config.LoggerId == 0 {
+	if client == nil || config.LoggerId == 0 {
 		return
 	}
 	title := "Unknown Group"
@@ -287,7 +287,9 @@ func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
 		title = html.EscapeString(strings.TrimSpace(ch.Title))
 	}
 	text := fmt.Sprintf("📥 <b>ɴᴇᴡ ɢʀᴏᴜᴘ ᴊᴏɪɴᴇᴅ</b>\n\n<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n✦ <b>ᴄʜᴀᴛ ɪᴅ :-</b> <code>%d</code></blockquote>", title, chatID)
-	_, _ = client.SendMessage(config.LoggerId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+	if _, err := client.SendMessage(config.LoggerId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true}); err != nil {
+		slog.Warn("[JoinLog] Failed sending group join log", "logger_id", config.LoggerId, "chat_id", chatID, "error", err)
+	}
 }
 
 func sendCookieExpiryAlert(c *gotdbot.Client, cookieFile, reason string) {

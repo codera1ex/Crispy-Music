@@ -288,8 +288,12 @@ func (db *Database) GetAllChats() ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func(cursor *mongo.Cursor, ctx context.Context) {
-		_ = cursor.Close(ctx)
+	defer func(cursor *mongo.Cursor, parent context.Context) {
+		cCtx, cCancel := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
+		defer cCancel()
+		if err := cursor.Close(cCtx); err != nil {
+			slog.Warn("[DB] Failed closing chats cursor", "error", err)
+		}
 	}(cursor, ctx)
 
 	seen := make(map[int64]struct{})
