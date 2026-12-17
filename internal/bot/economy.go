@@ -105,14 +105,20 @@ func settlePendingEconomyReq(s *economy.Store, req economy.CreditRequest) bool {
 	res, err := s.CreditRoundReward(ctx, req)
 	cancel()
 	if err == nil {
+		if res.Frozen {
+			slog.Warn("[Economy][Retry] Wallet frozen; dropping pending retry", "reward_id", req.RewardID, "user_id", req.UserID)
+		}
 		rmCtx, rmCancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
-		_ = s.RemovePendingRetry(rmCtx, req.RewardID)
+		if rmErr := s.RemovePendingRetry(rmCtx, req.RewardID); rmErr != nil {
+			slog.Warn("[Economy][Retry] Failed removing settled pending retry", "reward_id", req.RewardID, "error", rmErr)
+		}
 		rmCancel()
 		slog.Info("[Economy][Retry] Settled round reward",
 			"reward_id", req.RewardID,
 			"user_id", req.UserID,
 			"credited", res.Credited,
 			"already_credited", res.AlreadyCredited,
+			"frozen", res.Frozen,
 		)
 		return true
 	}

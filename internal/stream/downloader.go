@@ -195,6 +195,8 @@ func downloadViaWrapper(cached *utils.PlayerCache, dlBot *td.Client) (string, er
 
 const telegramDownloadTimeout = 45 * time.Second
 
+var tgDownloadSem = make(chan struct{}, 8)
+
 func downloadTelegramFile(cached *utils.PlayerCache, bot *td.Client) (string, error) {
 	if bot == nil {
 		return "", fmt.Errorf("telegram client is nil")
@@ -211,18 +213,27 @@ func downloadTelegramFile(cached *utils.PlayerCache, bot *td.Client) (string, er
 		return "", fmt.Errorf("Telegram file was not found")
 	}
 
+	timer := time.NewTimer(telegramDownloadTimeout)
+	defer timer.Stop()
+
+	select {
+	case tgDownloadSem <- struct{}{}:
+	case <-timer.C:
+		slog.Warn("[TelegramDL] Download concurrency limit reached", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
+		return "", fmt.Errorf("telegram file download timed out waiting for slot")
+	}
+
 	type dlRes struct {
 		file *td.File
 		err  error
 	}
 	ch := make(chan dlRes, 1)
 	go func() {
+		defer func() { <-tgDownloadSem }()
 		d, dlErr := file.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
 		ch <- dlRes{file: d, err: dlErr}
 	}()
 
-	timer := time.NewTimer(telegramDownloadTimeout)
-	defer timer.Stop()
 	select {
 	case res := <-ch:
 		if res.err != nil {
@@ -254,18 +265,27 @@ func downloadTelegramMessage(msg *td.Message, bot *td.Client) (string, error) {
 	if msg == nil {
 		return "", fmt.Errorf("Telegram message was not found")
 	}
+	timer := time.NewTimer(telegramDownloadTimeout)
+	defer timer.Stop()
+
+	select {
+	case tgDownloadSem <- struct{}{}:
+	case <-timer.C:
+		slog.Warn("[TelegramDL] Download concurrency limit reached", "message_id", msg.Id, "timeout", telegramDownloadTimeout)
+		return "", fmt.Errorf("telegram message download timed out waiting for slot")
+	}
+
 	type dlRes struct {
 		file *td.File
 		err  error
 	}
 	ch := make(chan dlRes, 1)
 	go func() {
+		defer func() { <-tgDownloadSem }()
 		f, dlErr := msg.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
 		ch <- dlRes{file: f, err: dlErr}
 	}()
 
-	timer := time.NewTimer(telegramDownloadTimeout)
-	defer timer.Stop()
 	select {
 	case res := <-ch:
 		if res.err != nil {

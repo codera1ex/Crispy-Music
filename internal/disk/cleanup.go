@@ -298,13 +298,16 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			if isProtectedNow(cand.path, localPath(cand.path)) {
 				continue
 			}
-			if err := os.Remove(cand.path); err != nil && !os.IsNotExist(err) {
+			err := os.Remove(cand.path)
+			if err != nil && !os.IsNotExist(err) {
 				log.Warn("disk cleanup: cannot evict bounded file", "path", cand.path, "error", err)
 				continue
 			}
 			totalBytes -= cand.size
-			removed++
-			bytesFreed += cand.size
+			if err == nil {
+				removed++
+				bytesFreed += cand.size
+			}
 		}
 	}
 

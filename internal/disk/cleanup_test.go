@@ -91,3 +91,16 @@ func TestSweepConcurrentHoldAndSetPlaying(t *testing.T) {
 	}
 	<-done
 }
+
+func TestSweepDoesNotPanicOrCountMissingFiles(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "f1.m4a")
+	if err := os.WriteFile(f1, make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-5 * time.Minute)
+	_ = os.Chtimes(f1, old, old)
+	// Remove right before sweep with 1-byte cap; should complete cleanly.
+	_ = os.Remove(f1)
+	SweepWithOptions(dir, SweepOptions{MaxAge: time.Hour, TempM4AMaxAge: time.Hour, MaxTotalBytes: 1})
+}

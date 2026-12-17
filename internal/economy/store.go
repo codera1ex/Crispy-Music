@@ -30,6 +30,7 @@ const (
 	maxAppliedRewardIDs          = 50
 	LedgerStatusPending          = "pending"
 	LedgerStatusApplied          = "applied"
+	LedgerStatusStaleManual      = "stale_manual_check"
 	cleanupTimeout               = 5 * time.Second
 )
 
@@ -61,17 +62,19 @@ type Wallet struct {
 
 // LedgerEntry records an immutable audit entry for a coin credit or debit.
 type LedgerEntry struct {
-	RewardID   string         `bson:"reward_id,omitempty" json:"reward_id,omitempty"`
-	UserID     int64          `bson:"user_id" json:"user_id"`
-	ChatID     int64          `bson:"chat_id,omitempty" json:"chat_id,omitempty"`
-	GameID     string         `bson:"game_id,omitempty" json:"game_id,omitempty"`
-	Type       string         `bson:"type" json:"type"` // "credit" | "debit"
-	Amount     int64          `bson:"amount" json:"amount"`
-	Reason     string         `bson:"reason" json:"reason"`
-	Status     string         `bson:"status,omitempty" json:"status,omitempty"`
-	BypassCaps bool           `bson:"bypass_caps,omitempty" json:"bypass_caps,omitempty"`
-	Meta       map[string]any `bson:"meta,omitempty" json:"meta,omitempty"`
-	CreatedAt  time.Time      `bson:"created_at" json:"created_at"`
+	RewardID         string         `bson:"reward_id,omitempty" json:"reward_id,omitempty"`
+	UserID           int64          `bson:"user_id" json:"user_id"`
+	ChatID           int64          `bson:"chat_id,omitempty" json:"chat_id,omitempty"`
+	GameID           string         `bson:"game_id,omitempty" json:"game_id,omitempty"`
+	Type             string         `bson:"type" json:"type"` // "credit" | "debit"
+	Amount           int64          `bson:"amount" json:"amount"`
+	Reason           string         `bson:"reason" json:"reason"`
+	Status           string         `bson:"status,omitempty" json:"status,omitempty"`
+	BypassCaps       bool           `bson:"bypass_caps,omitempty" json:"bypass_caps,omitempty"`
+	ChatReserved     int64          `bson:"chat_reserved,omitempty" json:"chat_reserved,omitempty"`
+	ChatReservedDate string         `bson:"chat_reserved_date,omitempty" json:"chat_reserved_date,omitempty"`
+	Meta             map[string]any `bson:"meta,omitempty" json:"meta,omitempty"`
+	CreatedAt        time.Time      `bson:"created_at" json:"created_at"`
 }
 
 // ReconcileReport summarizes pending ledger entries processed on startup.
@@ -293,10 +296,28 @@ func (s *Store) creditMemory(ctx context.Context, req CreditRequest) (CreditResu
 		return res, nil
 	}
 	if idx, exists := s.memLedgerIdx[req.RewardID]; exists && idx >= 0 && idx < len(s.memLedger) {
-		if effectiveLedgerStatus(s.memLedger[idx].Status) == LedgerStatusApplied {
+		existing := s.memLedger[idx]
+		if effectiveLedgerStatus(existing.Status) == LedgerStatusApplied {
 			res := CreditResult{Balance: w.Balance, DailyEarned: w.DailyEarned, DailyDate: w.DailyDate, AlreadyCredited: true}
 			s.memMu.Unlock()
 			return res, nil
+		}
+		if existing.Status == LedgerStatusStaleManual {
+			s.memMu.Unlock()
+			return CreditResult{}, fmt.Errorf("reward_id %s requires manual audit", req.RewardID)
+		}
+		if !slices.Contains(w.AppliedRewardIDs, req.RewardID) {
+			newerApplied := 0
+			for i := idx + 1; i < len(s.memLedger); i++ {
+				if s.memLedger[i].UserID == req.UserID && s.memLedger[i].Type == "credit" && effectiveLedgerStatus(s.memLedger[i].Status) == LedgerStatusApplied {
+					newerApplied++
+				}
+			}
+			if newerApplied >= maxAppliedRewardIDs {
+				s.memLedger[idx].Status = LedgerStatusStaleManual
+				s.memMu.Unlock()
+				return CreditResult{}, fmt.Errorf("reward_id %s exceeded %d-entry applied window", req.RewardID, maxAppliedRewardIDs)
+			}
 		}
 	} else {
 		s.memRewardSet[req.RewardID] = struct{}{}
@@ -360,22 +381,38 @@ func (s *Store) creditMemory(ctx context.Context, req CreditRequest) (CreditResu
 	if !req.BypassCaps {
 		allowed := req.RequestedCoins
 		if req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
-			cd := s.memChatDaily[req.ChatID]
-			if cd == nil {
-				cd = &ChatDaily{ChatID: req.ChatID, DailyDate: today}
-				s.memChatDaily[req.ChatID] = cd
-			}
-			if cd.DailyDate != today {
-				cd.DailyDate = today
-				cd.DailyEarned = 0
-			}
-			chatRem := s.cfg.ChatDailyCoinCap - cd.DailyEarned
-			if chatRem < 0 {
-				chatRem = 0
-			}
-			if allowed > chatRem {
-				allowed = chatRem
-				cappedByChat = true
+			if idx, ok := s.memLedgerIdx[req.RewardID]; ok && idx >= 0 && idx < len(s.memLedger) &&
+				s.memLedger[idx].ChatReservedDate == today && s.memLedger[idx].ChatReserved > 0 {
+				allowed = s.memLedger[idx].ChatReserved
+				if allowed < req.RequestedCoins {
+					cappedByChat = true
+				}
+			} else {
+				cd := s.memChatDaily[req.ChatID]
+				if cd == nil {
+					cd = &ChatDaily{ChatID: req.ChatID, DailyDate: today}
+					s.memChatDaily[req.ChatID] = cd
+				}
+				if cd.DailyDate != today {
+					cd.DailyDate = today
+					cd.DailyEarned = 0
+				}
+				chatRem := s.cfg.ChatDailyCoinCap - cd.DailyEarned
+				if chatRem < 0 {
+					chatRem = 0
+				}
+				if allowed > chatRem {
+					allowed = chatRem
+					cappedByChat = true
+				}
+				if allowed > 0 {
+					cd.DailyEarned += allowed
+					cd.DailyDate = today
+					if idx, ok := s.memLedgerIdx[req.RewardID]; ok && idx >= 0 && idx < len(s.memLedger) {
+						s.memLedger[idx].ChatReserved = allowed
+						s.memLedger[idx].ChatReservedDate = today
+					}
+				}
 			}
 		}
 
@@ -390,10 +427,13 @@ func (s *Store) creditMemory(ctx context.Context, req CreditRequest) (CreditResu
 		}
 		w.DailyEarned = curDaily + actualCredit
 		w.DailyDate = today
-		if req.ChatID != 0 && actualCredit > 0 {
-			cd := s.memChatDaily[req.ChatID]
-			cd.DailyEarned += actualCredit
-			cd.DailyDate = today
+		if req.ChatID != 0 && allowed > actualCredit {
+			if cd := s.memChatDaily[req.ChatID]; cd != nil && cd.DailyDate == today {
+				cd.DailyEarned -= (allowed - actualCredit)
+				if cd.DailyEarned < 0 {
+					cd.DailyEarned = 0
+				}
+			}
 		}
 	}
 
@@ -536,6 +576,8 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		Meta:       req.Meta,
 		CreatedAt:  now,
 	})
+	var existingChatReserved int64
+	var existingChatReservedDate string
 	if ledgerErr != nil {
 		if !mongo.IsDuplicateKeyError(ledgerErr) {
 			slog.Warn("[Economy][Credit] Ledger insert failed", "reward_id", req.RewardID, "user_id", req.UserID, "error", ledgerErr)
@@ -556,21 +598,61 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 			}
 			return CreditResult{AlreadyCredited: true}, nil
 		}
+		if existingLedger.Status == LedgerStatusStaleManual {
+			return CreditResult{}, fmt.Errorf("reward_id %s requires manual audit", req.RewardID)
+		}
+		// Guard against pending entries that outlived the 50-entry AppliedRewardIDs window.
+		wSnap, wErr := s.GetWallet(ctx, req.UserID)
+		if wErr != nil {
+			return CreditResult{}, wErr
+		}
+		if wSnap != nil && !slices.Contains(wSnap.AppliedRewardIDs, req.RewardID) {
+			newerApplied, cntErr := s.ledger.CountDocuments(ctx, bson.M{
+				"user_id":    req.UserID,
+				"type":       "credit",
+				"status":     LedgerStatusApplied,
+				"created_at": bson.M{"$gt": existingLedger.CreatedAt},
+			})
+			if cntErr != nil {
+				return CreditResult{}, cntErr
+			}
+			if newerApplied >= maxAppliedRewardIDs {
+				uCtx, uCancel := cleanupCtx(ctx)
+				_, _ = s.ledger.UpdateOne(uCtx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"status": LedgerStatusStaleManual}})
+				uCancel()
+				slog.Error("[Economy][Credit] Pending entry exceeded applied window; marked stale_manual_check", "reward_id", req.RewardID, "user_id", req.UserID)
+				return CreditResult{}, fmt.Errorf("reward_id %s exceeded %d-entry applied window", req.RewardID, maxAppliedRewardIDs)
+			}
+		}
+		existingChatReserved = existingLedger.ChatReserved
+		existingChatReservedDate = existingLedger.ChatReservedDate
 		// Status is "pending": fall through and retry applying the wallet update idempotently.
 	}
 
 	allowedCoins := req.RequestedCoins
 	cappedByChat := false
 	if !req.BypassCaps && req.ChatID != 0 && s.cfg.ChatDailyCoinCap > 0 {
-		reserved, err := s.reserveMongoChatDaily(ctx, req.ChatID, req.RequestedCoins, today)
-		if err != nil {
-			slog.Warn("[Economy][Credit] Chat daily reserve failed; leaving ledger pending", "reward_id", req.RewardID, "user_id", req.UserID, "error", err)
-			return CreditResult{}, err
+		if existingChatReservedDate == today && existingChatReserved > 0 {
+			allowedCoins = existingChatReserved
+			if allowedCoins < req.RequestedCoins {
+				cappedByChat = true
+			}
+		} else {
+			reserved, err := s.reserveMongoChatDaily(ctx, req.ChatID, req.RequestedCoins, today)
+			if err != nil {
+				slog.Warn("[Economy][Credit] Chat daily reserve failed; leaving ledger pending", "reward_id", req.RewardID, "user_id", req.UserID, "error", err)
+				return CreditResult{}, err
+			}
+			if reserved < req.RequestedCoins {
+				cappedByChat = true
+			}
+			allowedCoins = reserved
+			if allowedCoins > 0 {
+				if _, rErr := s.ledger.UpdateOne(ctx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"chat_reserved": allowedCoins, "chat_reserved_date": today}}); rErr != nil {
+					slog.Warn("[Economy][Credit] Failed persisting chat_reserved on pending ledger entry", "reward_id", req.RewardID, "user_id", req.UserID, "error", rErr)
+				}
+			}
 		}
-		if reserved < req.RequestedCoins {
-			cappedByChat = true
-		}
-		allowedCoins = reserved
 	}
 
 	filter := bson.M{
@@ -648,6 +730,9 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
+			cCtx, cCancel := cleanupCtx(ctx)
+			_, _ = s.ledger.UpdateOne(cCtx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"chat_reserved": int64(0)}})
+			cCancel()
 		}
 		rCtx, rCancel := cleanupCtx(ctx)
 		existing, getErr := s.GetWallet(rCtx, req.UserID)
@@ -661,8 +746,10 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 		}
 		if existing != nil && slices.Contains(existing.AppliedRewardIDs, req.RewardID) {
 			uCtx, uCancel := cleanupCtx(ctx)
-			if _, uErr := s.ledger.UpdateOne(uCtx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"status": LedgerStatusApplied}}); uErr != nil {
+			if _, uErr := s.ledger.UpdateOne(uCtx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"status": LedgerStatusApplied, "chat_reserved": int64(0)}}); uErr != nil {
+				uCancel()
 				slog.Warn("[Economy][Credit] Failed marking already-applied ledger entry", "reward_id", req.RewardID, "user_id", req.UserID, "error", uErr)
+				return CreditResult{}, uErr
 			}
 			uCancel()
 			return CreditResult{Balance: existing.Balance, DailyEarned: existing.DailyEarned, DailyDate: existing.DailyDate, AlreadyCredited: true}, nil
@@ -673,6 +760,9 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	if err != nil {
 		if !req.BypassCaps && req.ChatID != 0 && allowedCoins > 0 {
 			s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins, today)
+			cCtx, cCancel := cleanupCtx(ctx)
+			_, _ = s.ledger.UpdateOne(cCtx, bson.M{"reward_id": req.RewardID}, bson.M{"$set": bson.M{"chat_reserved": int64(0)}})
+			cCancel()
 		}
 		slog.Warn("[Economy][Credit] Wallet update failed; leaving ledger pending", "reward_id", req.RewardID, "user_id", req.UserID, "error", err)
 		return CreditResult{}, err
@@ -682,15 +772,23 @@ func (s *Store) creditMongo(ctx context.Context, req CreditRequest) (CreditResul
 	if !req.BypassCaps && req.ChatID != 0 && allowedCoins > actualCredited {
 		s.refundMongoChatDaily(ctx, req.ChatID, allowedCoins-actualCredited, today)
 	}
-	uCtx, uCancel := cleanupCtx(ctx)
-	if _, uErr := s.ledger.UpdateOne(
-		uCtx,
-		bson.M{"reward_id": req.RewardID},
-		bson.M{"$set": bson.M{"status": LedgerStatusApplied, "amount": actualCredited}},
-	); uErr != nil {
-		slog.Error("[Economy][Credit] Failed marking ledger entry applied", "reward_id", req.RewardID, "user_id", req.UserID, "error", uErr)
+	var markErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		uCtx, uCancel := cleanupCtx(ctx)
+		_, markErr = s.ledger.UpdateOne(
+			uCtx,
+			bson.M{"reward_id": req.RewardID},
+			bson.M{"$set": bson.M{"status": LedgerStatusApplied, "amount": actualCredited, "chat_reserved": int64(0)}},
+		)
+		uCancel()
+		if markErr == nil {
+			break
+		}
 	}
-	uCancel()
+	if markErr != nil {
+		slog.Error("[Economy][Credit] Wallet credited but failed marking ledger entry applied", "reward_id", req.RewardID, "user_id", req.UserID, "error", markErr)
+		return CreditResult{}, fmt.Errorf("wallet credited but failed marking ledger applied: %w", markErr)
+	}
 
 	return CreditResult{
 		Credited:      actualCredited,
@@ -1245,69 +1343,120 @@ func (s *Store) ReconcilePendingCredits(ctx context.Context, minAge time.Duratio
 		ctx = context.Background()
 	}
 	cutoff := time.Now().UTC().Add(-minAge)
+	seen := make(map[string]struct{})
 
-	var pending []LedgerEntry
+	processBatch := func(batch []LedgerEntry) error {
+		for _, entry := range batch {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, dup := seen[entry.RewardID]; dup && entry.RewardID != "" {
+				continue
+			}
+			if entry.RewardID != "" {
+				seen[entry.RewardID] = struct{}{}
+			}
+			report.Scanned++
+			if strings.TrimSpace(entry.RewardID) == "" || entry.UserID <= 0 || entry.Amount <= 0 {
+				report.Failed++
+				slog.Warn("[Economy][Reconcile] Skipping malformed pending ledger entry",
+					"reward_id", entry.RewardID,
+					"user_id", entry.UserID,
+					"amount", entry.Amount,
+				)
+				continue
+			}
+			res, err := s.CreditRoundReward(ctx, CreditRequest{
+				RewardID:       entry.RewardID,
+				UserID:         entry.UserID,
+				ChatID:         entry.ChatID,
+				GameID:         entry.GameID,
+				RequestedCoins: entry.Amount,
+				Reason:         entry.Reason,
+				Meta:           entry.Meta,
+				BypassCaps:     entry.BypassCaps,
+			})
+			if err != nil {
+				report.Failed++
+				slog.Warn("[Economy][Reconcile] Failed re-applying pending credit",
+					"reward_id", entry.RewardID,
+					"user_id", entry.UserID,
+					"error", err,
+				)
+				continue
+			}
+			if res.Frozen {
+				report.Failed++
+				slog.Warn("[Economy][Reconcile] Wallet frozen during pending credit reconcile",
+					"reward_id", entry.RewardID,
+					"user_id", entry.UserID,
+				)
+				continue
+			}
+			if res.AlreadyCredited {
+				report.AlreadyApplied++
+			} else {
+				report.Reconciled++
+			}
+		}
+		return nil
+	}
+
 	if s.db == nil {
 		s.memMu.Lock()
+		var pending []LedgerEntry
 		for _, entry := range s.memLedger {
 			if entry.Type == "credit" && entry.Status == LedgerStatusPending && !entry.CreatedAt.After(cutoff) {
 				pending = append(pending, entry)
 			}
 		}
 		s.memMu.Unlock()
+		if err := processBatch(pending); err != nil {
+			return report, err
+		}
 	} else {
-		cur, err := s.ledger.Find(
-			ctx,
-			bson.M{
+		const batchSize = int64(100)
+		var lastCreated time.Time
+		for {
+			if ctx.Err() != nil {
+				return report, ctx.Err()
+			}
+			filter := bson.M{
 				"type":       "credit",
 				"status":     LedgerStatusPending,
 				"created_at": bson.M{"$lte": cutoff},
-			},
-			options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}).SetLimit(200),
-		)
-		if err != nil {
-			slog.Warn("[Economy][Reconcile] Failed querying pending ledger entries", "error", err)
-			return report, err
-		}
-		if err := cur.All(ctx, &pending); err != nil {
-			_ = cur.Close(ctx)
-			slog.Warn("[Economy][Reconcile] Failed decoding pending ledger entries", "error", err)
-			return report, err
-		}
-		_ = cur.Close(ctx)
-	}
-
-	report.Scanned = len(pending)
-	for _, entry := range pending {
-		if ctx.Err() != nil {
-			return report, ctx.Err()
-		}
-		if strings.TrimSpace(entry.RewardID) == "" || entry.UserID <= 0 || entry.Amount <= 0 {
-			continue
-		}
-		res, err := s.CreditRoundReward(ctx, CreditRequest{
-			RewardID:       entry.RewardID,
-			UserID:         entry.UserID,
-			ChatID:         entry.ChatID,
-			GameID:         entry.GameID,
-			RequestedCoins: entry.Amount,
-			Reason:         entry.Reason,
-			Meta:           entry.Meta,
-			BypassCaps:     entry.BypassCaps,
-		})
-		if err != nil {
-			report.Failed++
-			slog.Warn("[Economy][Reconcile] Failed re-applying pending credit",
-				"reward_id", entry.RewardID,
-				"user_id", entry.UserID,
-				"error", err,
+			}
+			if !lastCreated.IsZero() {
+				filter["created_at"] = bson.M{"$gt": lastCreated, "$lte": cutoff}
+			}
+			cur, err := s.ledger.Find(
+				ctx,
+				filter,
+				options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}).SetLimit(batchSize),
 			)
-			continue
-		}
-		if res.AlreadyCredited {
-			report.AlreadyApplied++
-		} else if !res.Frozen {
-			report.Reconciled++
+			if err != nil {
+				slog.Warn("[Economy][Reconcile] Failed querying pending ledger entries", "error", err)
+				return report, err
+			}
+			var batch []LedgerEntry
+			decErr := cur.All(ctx, &batch)
+			if closeErr := cur.Close(ctx); closeErr != nil {
+				slog.Warn("[Economy][Reconcile] Failed closing ledger cursor", "error", closeErr)
+			}
+			if decErr != nil {
+				slog.Warn("[Economy][Reconcile] Failed decoding pending ledger entries", "error", decErr)
+				return report, decErr
+			}
+			if len(batch) == 0 {
+				break
+			}
+			lastCreated = batch[len(batch)-1].CreatedAt
+			if err := processBatch(batch); err != nil {
+				return report, err
+			}
+			if int64(len(batch)) < batchSize {
+				break
+			}
 		}
 	}
 
