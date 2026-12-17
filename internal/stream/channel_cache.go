@@ -37,12 +37,12 @@ const (
 )
 
 var (
-	floodWaitExtract    = regexp.MustCompile(`(?i)(?:flood_wait|retry_after)[:_\s]+(\d+)`)
-	captionKeyRegex     = regexp.MustCompile(`(?i)\bkey:\s*([^\s|]+)`)
-	captionHashRegex    = regexp.MustCompile(`(?i)\bhash:\s*([a-f0-9]{16,64})`)
-	captionMetaRegex    = regexp.MustCompile(`(?i)#meta_([a-f0-9]{64})\b`)
-	captionTitleRegex   = regexp.MustCompile(`(?i)\btitle:\s*([^|\n]+)`)
-	captionArtistRegex  = regexp.MustCompile(`(?i)\bartist:\s*([^|\n]+)`)
+	floodWaitExtract   = regexp.MustCompile(`(?i)(?:flood_wait|retry_after)[:_\s]+(\d+)`)
+	captionKeyRegex    = regexp.MustCompile(`(?i)\bkey:\s*([^\s|]+)`)
+	captionHashRegex   = regexp.MustCompile(`(?i)\bhash:\s*([a-f0-9]{16,64})`)
+	captionMetaRegex   = regexp.MustCompile(`(?i)#meta_([a-f0-9]{64})\b`)
+	captionTitleRegex  = regexp.MustCompile(`(?i)\btitle:\s*([^|\n]+)`)
+	captionArtistRegex = regexp.MustCompile(`(?i)\bartist:\s*([^|\n]+)`)
 )
 
 // ChannelTransfer abstracts TDLib channel download and audio upload for testability.
@@ -81,7 +81,9 @@ var (
 		}
 		fwdMsg := fwd.Messages[0]
 		defer func() {
-			_ = c.DeleteMessages(targetChatID, []int64{fwdMsg.Id}, &td.DeleteMessagesOpts{Revoke: true})
+			if delErr := c.DeleteMessages(targetChatID, []int64{fwdMsg.Id}, &td.DeleteMessagesOpts{Revoke: true}); delErr != nil {
+				slog.Warn("[CacheChannelFetch] Failed deleting temporary forwarded message", "chat_id", targetChatID, "message_id", fwdMsg.Id, "error", delErr)
+			}
 		}()
 
 		p, dlErr := downloadTelegramMessage(&fwdMsg, c)
@@ -276,13 +278,13 @@ type uploadJob struct {
 
 // ChannelUploader processes background cache-channel audio uploads one at a time with deduplication and FLOOD_WAIT backoff.
 type ChannelUploader struct {
-	mu           sync.Mutex
-	started      bool
-	queue        chan uploadJob
-	inFlight     map[string]bool
-	transfer     ChannelTransfer
-	minInterval  time.Duration
-	sleepFn      func(time.Duration)
+	mu          sync.Mutex
+	started     bool
+	queue       chan uploadJob
+	inFlight    map[string]bool
+	transfer    ChannelTransfer
+	minInterval time.Duration
+	sleepFn     func(time.Duration)
 }
 
 func newChannelUploader(transfer ChannelTransfer, interval time.Duration) *ChannelUploader {

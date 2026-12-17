@@ -193,24 +193,50 @@ func downloadViaWrapper(cached *utils.PlayerCache, dlBot *td.Client) (string, er
 	return path, nil
 }
 
+const telegramDownloadTimeout = 45 * time.Second
+
 func downloadTelegramFile(cached *utils.PlayerCache, bot *td.Client) (string, error) {
+	if bot == nil {
+		return "", fmt.Errorf("telegram client is nil")
+	}
+	if cached == nil || strings.TrimSpace(cached.TrackID) == "" {
+		return "", fmt.Errorf("telegram track id is empty")
+	}
 	file, err := bot.GetRemoteFile(cached.TrackID, nil)
 	if err != nil {
+		slog.Warn("[TelegramDL] GetRemoteFile failed", "track_id", cached.TrackID, "error", err)
 		return "", err
 	}
 	if file == nil {
 		return "", fmt.Errorf("Telegram file was not found")
 	}
 
-	d, err := file.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
-	if err != nil {
-		return "", err
+	type dlRes struct {
+		file *td.File
+		err  error
 	}
-	if d == nil || d.Local == nil || d.Local.Path == "" {
-		return "", fmt.Errorf("Telegram download returned no local file")
-	}
+	ch := make(chan dlRes, 1)
+	go func() {
+		d, dlErr := file.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
+		ch <- dlRes{file: d, err: dlErr}
+	}()
 
-	return d.Local.Path, nil
+	timer := time.NewTimer(telegramDownloadTimeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			slog.Warn("[TelegramDL] file.Download failed", "track_id", cached.TrackID, "error", res.err)
+			return "", res.err
+		}
+		if res.file == nil || res.file.Local == nil || res.file.Local.Path == "" {
+			return "", fmt.Errorf("Telegram download returned no local file")
+		}
+		return res.file.Local.Path, nil
+	case <-timer.C:
+		slog.Warn("[TelegramDL] file.Download timed out", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
+		return "", fmt.Errorf("telegram file download timed out after %s", telegramDownloadTimeout)
+	}
 }
 
 func downloadFromTelegramMessage(bot *td.Client, msgURL string) (string, error) {
@@ -222,17 +248,36 @@ func downloadFromTelegramMessage(bot *td.Client, msgURL string) (string, error) 
 }
 
 func downloadTelegramMessage(msg *td.Message, bot *td.Client) (string, error) {
+	if bot == nil {
+		return "", fmt.Errorf("telegram client is nil")
+	}
 	if msg == nil {
 		return "", fmt.Errorf("Telegram message was not found")
 	}
-	file, err := msg.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
-	if err != nil {
-		return "", err
+	type dlRes struct {
+		file *td.File
+		err  error
 	}
+	ch := make(chan dlRes, 1)
+	go func() {
+		f, dlErr := msg.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
+		ch <- dlRes{file: f, err: dlErr}
+	}()
 
-	if file == nil || file.Local == nil || file.Local.Path == "" {
-		return "", fmt.Errorf("failed to download file from Telegram message")
+	timer := time.NewTimer(telegramDownloadTimeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			slog.Warn("[TelegramDL] msg.Download failed", "message_id", msg.Id, "error", res.err)
+			return "", res.err
+		}
+		if res.file == nil || res.file.Local == nil || res.file.Local.Path == "" {
+			return "", fmt.Errorf("failed to download file from Telegram message")
+		}
+		return res.file.Local.Path, nil
+	case <-timer.C:
+		slog.Warn("[TelegramDL] msg.Download timed out", "message_id", msg.Id, "timeout", telegramDownloadTimeout)
+		return "", fmt.Errorf("telegram message download timed out after %s", telegramDownloadTimeout)
 	}
-
-	return file.Local.Path, nil
 }

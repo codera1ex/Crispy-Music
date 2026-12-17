@@ -77,15 +77,20 @@ func Hold(path string) func() {
 func SetPlaying(chatID int64, path string) {
 	path = localPath(path)
 	mu.Lock()
-	if previous := playing[chatID]; previous != "" && previous != path {
-		_ = os.Chtimes(previous, time.Now(), time.Now())
-	}
+	previous := playing[chatID]
 	if path == "" {
 		delete(playing, chatID)
 	} else {
 		playing[chatID] = path
 	}
 	mu.Unlock()
+
+	if previous != "" && previous != path {
+		now := time.Now()
+		if err := os.Chtimes(previous, now, now); err != nil && !os.IsNotExist(err) {
+			log.Warn("disk cleanup: failed refreshing previous track mtime", "path", previous, "error", err)
+		}
+	}
 }
 
 func Fresh(path string) {
@@ -93,9 +98,10 @@ func Fresh(path string) {
 	if path == "" {
 		return
 	}
-	mu.Lock()
-	_ = os.Chtimes(path, time.Now(), time.Now())
-	mu.Unlock()
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil && !os.IsNotExist(err) {
+		log.Warn("disk cleanup: failed refreshing file mtime", "path", path, "error", err)
+	}
 }
 
 func localPath(path string) string {
@@ -115,6 +121,11 @@ func localPath(path string) string {
 
 func Start(ctx context.Context, directory string) {
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Warn("disk cleanup: recovered panic in cleanup loop", "panic", r)
+			}
+		}()
 		sweep(directory)
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
@@ -169,20 +180,11 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 
 	mu.Lock()
 	provider := activeFilesProvider
-	mu.Unlock()
-
-	var externalPaths []string
-	if provider != nil {
-		externalPaths = provider()
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
 	if downloads != 0 {
+		mu.Unlock()
 		return
 	}
-
-	protected := make(map[string]bool, len(pending)+len(playing)+len(externalPaths))
+	protected := make(map[string]bool, len(pending)+len(playing))
 	for path := range pending {
 		if norm := localPath(path); norm != "" {
 			protected[norm] = true
@@ -193,10 +195,34 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			protected[norm] = true
 		}
 	}
-	for _, path := range externalPaths {
-		if norm := localPath(path); norm != "" {
-			protected[norm] = true
+	mu.Unlock()
+
+	if provider != nil {
+		for _, path := range provider() {
+			if norm := localPath(path); norm != "" {
+				protected[norm] = true
+			}
 		}
+	}
+
+	isProtectedNow := func(path, norm string) bool {
+		if protected[path] || (norm != "" && protected[norm]) {
+			return true
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if downloads != 0 {
+			return true
+		}
+		if pending[path] > 0 || (norm != "" && pending[norm] > 0) {
+			return true
+		}
+		for _, p := range playing {
+			if p == path || (norm != "" && p == norm) {
+				return true
+			}
+		}
+		return false
 	}
 
 	now := time.Now()
@@ -223,7 +249,7 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			return nil
 		}
 		norm := localPath(path)
-		if protected[path] || (norm != "" && protected[norm]) {
+		if isProtectedNow(path, norm) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -237,9 +263,12 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			cutoff = tempM4ACutoff
 		}
 		if !info.ModTime().After(cutoff) {
-			if err := os.Remove(path); err != nil {
+			if isProtectedNow(path, norm) {
+				return nil
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				log.Warn("disk cleanup: cannot remove file", "path", path, "error", err)
-			} else {
+			} else if err == nil {
 				removed++
 				bytesFreed += info.Size()
 			}
@@ -266,7 +295,10 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			if totalBytes <= opts.MaxTotalBytes {
 				break
 			}
-			if err := os.Remove(cand.path); err != nil {
+			if isProtectedNow(cand.path, localPath(cand.path)) {
+				continue
+			}
+			if err := os.Remove(cand.path); err != nil && !os.IsNotExist(err) {
 				log.Warn("disk cleanup: cannot evict bounded file", "path", cand.path, "error", err)
 				continue
 			}

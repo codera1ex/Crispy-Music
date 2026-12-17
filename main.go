@@ -7,17 +7,17 @@
 package main
 
 import (
+	"context"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/bot"
 	"github.com/codera1ex/crispy-music/internal/cleanup"
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
-	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/web"
-	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -129,12 +129,20 @@ func main() {
 
 	cleanupScheduler, stopCleanup := cleanup.Start(client)
 	bot.LoadModules(client, cleanupScheduler.CancelChat)
-	_, _ = client.SendMessage(config.LoggerId, "The bot has started!", nil)
+	if config.LoggerId != 0 {
+		if _, err := client.SendMessage(config.LoggerId, "The bot has started!", nil); err != nil {
+			slog.Warn("[Boot] Failed to send startup message to LoggerId", "logger_id", config.LoggerId, "error", err)
+		}
+	}
 	web.RegisterRoutes(client, cleanupScheduler.CancelChat)
 
 	manager.Idle()
 	bot.ShutdownWordGrid()
 	stopCleanup()
-	_ = store.Instance.Close()
+	if store.Instance != nil {
+		if err := store.Instance.Close(); err != nil {
+			slog.Warn("[Boot] Failed closing database connection", "error", err)
+		}
+	}
 	client.Logger.Info("The bot is shutting down...")
 }

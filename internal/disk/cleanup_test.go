@@ -65,3 +65,29 @@ func TestSweepProtectsActiveAndQueuedFilesWhileEnforcingBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepConcurrentHoldAndSetPlaying(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "concurrent.m4a")
+	if err := os.WriteFile(target, make([]byte, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(target, old, old)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 20; i++ {
+			rel := Hold(target)
+			Fresh(target)
+			SetPlaying(-100999, target)
+			rel()
+		}
+		SetPlaying(-100999, "")
+	}()
+	for i := 0; i < 5; i++ {
+		SweepWithOptions(dir, SweepOptions{MaxAge: time.Hour, TempM4AMaxAge: 10 * time.Minute, MaxTotalBytes: 1024})
+	}
+	<-done
+}
