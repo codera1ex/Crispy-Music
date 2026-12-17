@@ -322,9 +322,6 @@ func StartMetricsFlusher(parent context.Context, db *mongo.Database) {
 	flusherMu.Unlock()
 
 	coll := db.Collection(metricsCollection)
-	loadCtx, loadCancel := context.WithTimeout(ctx, 5*time.Second)
-	DefaultMetrics.loadFromMongo(loadCtx, coll)
-	loadCancel()
 
 	go func() {
 		defer func() {
@@ -332,6 +329,10 @@ func StartMetricsFlusher(parent context.Context, db *mongo.Database) {
 				slog.Error("[AdminMetrics] Recovered panic in metrics flusher", "panic", r)
 			}
 		}()
+		loadCtx, loadCancel := context.WithTimeout(ctx, 5*time.Second)
+		DefaultMetrics.loadFromMongo(loadCtx, coll)
+		loadCancel()
+
 		ticker := time.NewTicker(metricsFlushInterval)
 		defer ticker.Stop()
 

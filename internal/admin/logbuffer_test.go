@@ -9,6 +9,7 @@ package admin
 import (
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"testing"
 	"time"
@@ -87,5 +88,23 @@ func TestMetricsRegistryAtomicAndPercentiles(t *testing.T) {
 	}
 	if snap.SearchLatency.Samples != 10 || snap.SearchLatency.P50Ms != 50 || snap.SearchLatency.P95Ms != 100 {
 		t.Fatalf("unexpected search latency percentiles: %+v", snap.SearchLatency)
+	}
+}
+
+func TestInitLoggingDoesNotRecurseWithStdLog(t *testing.T) {
+	InitLogging()
+	slog.Info("[Test] slog info after InitLogging")
+	slog.Warn("[Test] slog warn after InitLogging")
+	log.Println("[Test] stdlib log after InitLogging")
+	entries := DefaultLogBuffer.Query("WARN", 10)
+	found := false
+	for _, e := range entries {
+		if e.Msg == "[Test] slog warn after InitLogging" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected warn log to be recorded in DefaultLogBuffer")
 	}
 }

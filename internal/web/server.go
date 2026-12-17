@@ -295,6 +295,7 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	mux.HandleFunc("/api/share", func(w http.ResponseWriter, r *http.Request) { prepareShareHandler(bot, w, r) })
 	mux.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
 	mux.HandleFunc("/admin", ServeAdminHTML)
+	mux.HandleFunc("/admin/", ServeAdminHTML)
 	mux.HandleFunc("/api/admin/overview", requireAdminAuth(adminOverviewHandler))
 	mux.HandleFunc("/api/admin/errors", requireAdminAuth(adminErrorsHandler))
 	mux.HandleFunc("/api/admin/chats", requireAdminAuth(adminChatsHandler))

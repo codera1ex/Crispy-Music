@@ -104,7 +104,9 @@ func InitDatabase() error {
 		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	if err := Instance.EnsureIndexes(ctx); err != nil {
+	idxCtx, idxCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer idxCancel()
+	if err := Instance.EnsureIndexes(idxCtx); err != nil {
 		slog.Warn("[DB] Failed to ensure MongoDB indexes", "error", err)
 	}
 

@@ -27,7 +27,7 @@ import (
 
 // ServeAdminHTML serves the dark-matte glassmorphic Admin Mini App page at /admin.
 func ServeAdminHTML(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/admin" {
+	if r.URL.Path != "/admin" && r.URL.Path != "/admin/" {
 		http.NotFound(w, r)
 		return
 	}

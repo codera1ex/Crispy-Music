@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -326,9 +327,14 @@ func (h *LogBufferHandler) WithGroup(name string) slog.Handler {
 
 var initLoggingOnce sync.Once
 
-// InitLogging wraps the default slog handler with DefaultLogBuffer once.
+// InitLogging wraps a stdout slog.TextHandler with DefaultLogBuffer once.
+// Never wraps slog.Default().Handler() directly, because slog.SetDefault hooks
+// log.Default() into the new handler and would recurse with slog's defaultHandler.
 func InitLogging() {
 	initLoggingOnce.Do(func() {
-		slog.SetDefault(slog.New(NewLogBufferHandler(slog.Default().Handler(), DefaultLogBuffer)))
+		base := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: slog.LevelInfo,
+		})
+		slog.SetDefault(slog.New(NewLogBufferHandler(base, DefaultLogBuffer)))
 	})
 }

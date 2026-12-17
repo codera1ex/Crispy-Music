@@ -59,10 +59,13 @@ func main() {
 	admin.StartMetricsFlusher(diskContext, store.Instance.DB)
 	defer admin.StopMetricsFlusher()
 
-	if _, recovered, err := session.InitMongo(context.Background(), store.Instance.DB, session.Config{
+	sessionInitCtx, cancelSessionInit := context.WithTimeout(context.Background(), 10*time.Second)
+	_, recovered, err := session.InitMongo(sessionInitCtx, store.Instance.DB, session.Config{
 		StartingTTL: config.VCStartingLockTTL,
 		LeaseTTL:    config.VCLockLeaseTTL,
-	}); err != nil {
+	})
+	cancelSessionInit()
+	if err != nil {
 		panic("failed to initialize session manager: " + err.Error())
 	} else if recovered > 0 {
 		slog.Info("[Session] Recovered stale playback locks from previous boot", "count", recovered)
