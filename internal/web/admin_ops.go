@@ -24,7 +24,7 @@ import (
 
 var adminSkipHook func(ctx context.Context, bot *td.Client, chatID int64) error
 
-func adminOpsSnapshotHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal) {
+func adminOpsSnapshotHandler(w http.ResponseWriter, r *http.Request, principal *AdminPrincipal) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
@@ -105,6 +105,7 @@ func adminOpsSnapshotHandler(w http.ResponseWriter, r *http.Request, _ *AdminPri
 
 	writeAdminJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
+		"role":        principal.Role,
 		"generatedAt": adminClock().UTC().Format(time.RFC3339),
 		"runtime": map[string]any{
 			"uptimeSec":  int64(adminClock().UTC().Sub(adminProcessStartedAt).Seconds()),
