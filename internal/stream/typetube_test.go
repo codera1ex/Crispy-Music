@@ -47,7 +47,15 @@ func TestTypeTubeHTTPEndpointsAndRegional403Fallback(t *testing.T) {
 	var return403 atomic.Bool
 	var srvURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-API-Key") != "tt-secret" || r.Header.Get("Authorization") != "Bearer tt-secret" {
+		if r.URL.Path == "/stream/tt123.m4a" {
+			if return403.Load() {
+				http.Error(w, "Stream download forbidden (HTTP 403): track restricted to the cluster's region", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("typetube-m4a-audio-bytes"))
+			return
+		}
+		if r.Header.Get("X-API-Key") != "tt-secret" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -60,13 +68,27 @@ func TestTypeTubeHTTPEndpointsAndRegional403Fallback(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/api/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"results": []TypeTubeTrack{
-					{ID: "tt123", Title: "TypeTube Song", Channel: "Playeon", Duration: 195},
+		case "/music":
+			if r.URL.Query().Get("q") == "" {
+				http.Error(w, "missing q", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(TypeTubeTrack{
+				ID:       "tt123",
+				Title:    "TypeTube Song",
+				Channel:  "Playeon",
+				Duration: 195,
+				URL:      "https://music.youtube.com/watch?v=tt123",
+				BestAudio: &typeTubeAudioStream{
+					URL:      srvURL + "/stream/tt123.m4a",
+					MimeType: `audio/mp4; codecs="mp4a.40.2"`,
 				},
 			})
-		case "/api/track":
+		case "/resolve":
+			if r.URL.Query().Get("url") == "" {
+				http.Error(w, "missing url", http.StatusBadRequest)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(TypeTubeTrack{
 				ID:        "tt123",
 				Title:     "TypeTube Song",
@@ -77,7 +99,7 @@ func TestTypeTubeHTTPEndpointsAndRegional403Fallback(t *testing.T) {
 			})
 		case "/stream/tt123.m4a":
 			_, _ = w.Write([]byte("typetube-m4a-audio-bytes"))
-		case "/api/lyrics":
+		case "/lyrics":
 			_ = json.NewEncoder(w).Encode(Lyrics{Text: "Hello from TypeTube", LRC: "[00:01.00] Hello"})
 		default:
 			http.NotFound(w, r)

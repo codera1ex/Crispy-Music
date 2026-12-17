@@ -29,7 +29,7 @@ import (
 const (
 	typeTubeMetaTimeout     = 10 * time.Second
 	typeTubeDownloadTimeout = 18 * time.Second
-	typeTubeMaxBodyBytes    = 2 << 20
+	typeTubeMaxBodyBytes    = 4 << 20
 )
 
 var (
@@ -38,18 +38,79 @@ var (
 	ErrTypeTubeUnavailable     = errors.New("typetube: service unavailable")
 )
 
+type typeTubeAudioStream struct {
+	Itag     int    `json:"itag"`
+	Bitrate  int    `json:"bitrate"`
+	MimeType string `json:"mimeType"`
+	URL      string `json:"url"`
+	Quality  string `json:"quality"`
+	IsHiFi   bool   `json:"isHiFi"`
+}
+
 // TypeTubeTrack represents resolved track metadata & stream URL from TypeTube.
 type TypeTubeTrack struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Artist    string `json:"artist"`
-	Channel   string `json:"channel"`
-	Duration  int    `json:"duration"`
-	Thumbnail string `json:"thumbnail"`
-	URL       string `json:"url"`
-	StreamURL string `json:"streamUrl"`
-	CdnURL    string `json:"cdnUrl"`
-	Ext       string `json:"ext"`
+	ID           string                `json:"id"`
+	Title        string                `json:"title"`
+	Artist       string                `json:"artist"`
+	Channel      string                `json:"channel"`
+	Duration     int                   `json:"duration"`
+	Thumbnail    string                `json:"thumbnail"`
+	URL          string                `json:"url"`
+	StreamURL    string                `json:"streamUrl"`
+	CdnURL       string                `json:"cdnUrl"`
+	Ext          string                `json:"ext"`
+	BestAudio    *typeTubeAudioStream  `json:"bestAudio"`
+	AudioStreams []typeTubeAudioStream `json:"audioStreams"`
+}
+
+func (t TypeTubeTrack) audioStreamURLAndExt() (string, string) {
+	if u := strings.TrimSpace(t.StreamURL); u != "" {
+		return u, normalizeAudioExt(t.Ext, "")
+	}
+	if u := strings.TrimSpace(t.CdnURL); u != "" {
+		return u, normalizeAudioExt(t.Ext, "")
+	}
+	if t.BestAudio != nil && strings.TrimSpace(t.BestAudio.URL) != "" {
+		return strings.TrimSpace(t.BestAudio.URL), normalizeAudioExt(t.Ext, t.BestAudio.MimeType)
+	}
+	for _, s := range t.AudioStreams {
+		if strings.TrimSpace(s.URL) != "" {
+			return strings.TrimSpace(s.URL), normalizeAudioExt(t.Ext, s.MimeType)
+		}
+	}
+	return "", normalizeAudioExt(t.Ext, "")
+}
+
+func normalizeAudioExt(rawExt, mimeType string) string {
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rawExt)), ".")
+	if ext != "" {
+		return ext
+	}
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	switch {
+	case strings.Contains(mt, "audio/mp4"), strings.Contains(mt, "mp4a"):
+		return "m4a"
+	case strings.Contains(mt, "audio/webm"), strings.Contains(mt, "opus"):
+		return "webm"
+	case strings.Contains(mt, "audio/mpeg"), strings.Contains(mt, "mp3"):
+		return "mp3"
+	default:
+		return "webm"
+	}
+}
+
+func normalizeResolveTarget(videoIDOrURL string) string {
+	trimmed := strings.TrimSpace(videoIDOrURL)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	if vid := extractVideoID(trimmed); vid != "" {
+		return "https://www.youtube.com/watch?v=" + vid
+	}
+	return trimmed
 }
 
 type typeTubeProvider interface {
@@ -60,8 +121,8 @@ type typeTubeProvider interface {
 }
 
 var (
-	typeTubeMu       sync.RWMutex
-	typeTubeClient   typeTubeProvider = newHTTPTypeTubeClient()
+	typeTubeMu     sync.RWMutex
+	typeTubeClient typeTubeProvider = newHTTPTypeTubeClient()
 )
 
 func typeTubeEnabled() bool {
@@ -125,7 +186,6 @@ func (c *httpTypeTubeClient) doJSON(ctx context.Context, path string, query url.
 		return err
 	}
 	req.Header.Set("X-API-Key", config.TypeTubeAPIKey)
-	req.Header.Set("Authorization", "Bearer "+config.TypeTubeAPIKey)
 	req.Header.Set("Accept", "application/json")
 	if cluster := strings.TrimSpace(config.TypeTubeCluster); cluster != "" {
 		req.Header.Set("X-TypeTube-Cluster", cluster)
@@ -184,43 +244,38 @@ func toGetUrlTrack(t TypeTubeTrack) utils.GetUrlTrack {
 	}
 }
 
-func (c *httpTypeTubeClient) Search(ctx context.Context, query string, limit int) ([]utils.GetUrlTrack, error) {
+func (c *httpTypeTubeClient) Search(ctx context.Context, query string, _ int) ([]utils.GetUrlTrack, error) {
 	if !typeTubeEnabled() {
 		return nil, ErrTypeTubeDisabled
 	}
-	if limit <= 0 {
-		limit = 10
-	}
-	var resp struct {
-		Results []TypeTubeTrack `json:"results"`
-	}
+	var track TypeTubeTrack
 	q := url.Values{
-		"query": {strings.TrimSpace(query)},
-		"limit": {fmt.Sprintf("%d", limit)},
+		"q": {strings.TrimSpace(query)},
 	}
-	if err := c.doJSON(ctx, "/api/search", q, &resp); err != nil {
+	if err := c.doJSON(ctx, "/music", q, &track); err != nil {
 		return nil, err
 	}
-	tracks := make([]utils.GetUrlTrack, 0, len(resp.Results))
-	for _, r := range resp.Results {
-		if r.ID == "" && r.URL == "" {
-			continue
-		}
-		tracks = append(tracks, toGetUrlTrack(r))
+	if track.ID == "" && track.URL == "" {
+		return nil, nil
 	}
-	return tracks, nil
+	return []utils.GetUrlTrack{toGetUrlTrack(track)}, nil
 }
 
 func (c *httpTypeTubeClient) ResolveTrack(ctx context.Context, videoIDOrURL string) (*TypeTubeTrack, error) {
 	if !typeTubeEnabled() {
 		return nil, ErrTypeTubeDisabled
 	}
-	q := url.Values{"url": {strings.TrimSpace(videoIDOrURL)}}
+	target := normalizeResolveTarget(videoIDOrURL)
+	if target == "" {
+		return nil, fmt.Errorf("%w: empty track target", ErrTypeTubeUnavailable)
+	}
+	q := url.Values{"url": {target}}
 	var track TypeTubeTrack
-	if err := c.doJSON(ctx, "/api/track", q, &track); err != nil {
+	if err := c.doJSON(ctx, "/resolve", q, &track); err != nil {
 		return nil, err
 	}
-	if track.ID == "" && track.StreamURL == "" && track.CdnURL == "" {
+	streamURL, _ := track.audioStreamURLAndExt()
+	if track.ID == "" && streamURL == "" {
 		return nil, fmt.Errorf("%w: empty track payload", ErrTypeTubeUnavailable)
 	}
 	return &track, nil
@@ -234,10 +289,7 @@ func (c *httpTypeTubeClient) DownloadAudio(ctx context.Context, videoIDOrURL, de
 	if err != nil {
 		return "", err
 	}
-	streamURL := strings.TrimSpace(track.StreamURL)
-	if streamURL == "" {
-		streamURL = strings.TrimSpace(track.CdnURL)
-	}
+	streamURL, ext := track.audioStreamURLAndExt()
 	if streamURL == "" {
 		return "", fmt.Errorf("%w: no stream URL returned", ErrTypeTubeUnavailable)
 	}
@@ -245,11 +297,6 @@ func (c *httpTypeTubeClient) DownloadAudio(ctx context.Context, videoIDOrURL, de
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("X-API-Key", config.TypeTubeAPIKey)
-	req.Header.Set("Authorization", "Bearer "+config.TypeTubeAPIKey)
-	if cluster := strings.TrimSpace(config.TypeTubeCluster); cluster != "" {
-		req.Header.Set("X-TypeTube-Cluster", cluster)
 	}
 
 	resp, err := c.dlClient.Do(req)
@@ -267,10 +314,6 @@ func (c *httpTypeTubeClient) DownloadAudio(ctx context.Context, videoIDOrURL, de
 
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", err
-	}
-	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(track.Ext)), ".")
-	if ext == "" {
-		ext = "m4a"
 	}
 	id := strings.TrimSpace(track.ID)
 	if id == "" {
@@ -312,7 +355,7 @@ func (c *httpTypeTubeClient) FetchLyrics(ctx context.Context, trackURL string) (
 	}
 	q := url.Values{"url": {strings.TrimSpace(trackURL)}}
 	var lyrics Lyrics
-	if err := c.doJSON(ctx, "/api/lyrics", q, &lyrics); err != nil {
+	if err := c.doJSON(ctx, "/lyrics", q, &lyrics); err != nil {
 		return nil, err
 	}
 	return &lyrics, nil
