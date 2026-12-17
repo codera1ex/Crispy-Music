@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	ErrNoAssistantsConfigured = errors.New("no assistant sessions configured")
+	ErrNoAssistantsConfigured  = errors.New("no assistant sessions configured")
 	ErrAllAssistantsRestricted = errors.New("all assistant accounts are restricted in this group")
 	ErrNoHealthyAssistant      = errors.New("no healthy assistant account is currently available")
 )
@@ -236,6 +236,29 @@ func (p *Pool) ClearRestriction(assistantID string, chatID int64) {
 	p.mu.Lock()
 	delete(p.restrictions, restrictionKey{assistantID: assistantID, chatID: chatID})
 	p.mu.Unlock()
+}
+
+// ActiveRestrictions returns a snapshot of all currently unexpired group restrictions.
+func (p *Pool) ActiveRestrictions() []GroupRestriction {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := p.now()
+	var out []GroupRestriction
+	for k, r := range p.restrictions {
+		if r == nil {
+			continue
+		}
+		if !r.ExpiresAt.IsZero() && now.After(r.ExpiresAt) {
+			delete(p.restrictions, k)
+			continue
+		}
+		out = append(out, *r)
+	}
+	return out
 }
 
 // Accounts returns snapshot copies of all configured assistant accounts.

@@ -9,7 +9,9 @@ package bot
 import (
 	"time"
 
+	"github.com/codera1ex/crispy-music/internal/admin"
 	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
 
 	"github.com/AshokShau/gotdbot"
@@ -106,7 +108,10 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("eco_unfreeze", ecoUnfreezeHandler)
 	register("eco_adjust", ecoAdjustHandler)
 
-	web.RegisterNowPlayingNotifier(sendNowPlayingCard)
+	web.RegisterNowPlayingNotifier(func(client *gotdbot.Client, reply *gotdbot.Message, chatID int64, song *utils.PlayerCache) error {
+		admin.DefaultMetrics.RecordSongPlayed()
+		return sendNowPlayingCard(client, reply, chatID, song)
+	})
 	web.RegisterAutoplayNotifier(syncNowPlayingAutoplayMarkup)
 	web.RegisterQueueCompleteNotifier(sendQueueCompleteCard)
 	web.RegisterForceSubChecker(checkWebForceSub)

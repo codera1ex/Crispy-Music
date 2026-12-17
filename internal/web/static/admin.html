@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Crispy Music · Admin Control</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/static/admin.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar glass-card">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Admin Control</h1>
+          <p class="subtitle">Operations &amp; Audit · Phase 3</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <span id="role-badge" class="badge badge-muted">VERIFYING</span>
+        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh">↻</button>
+      </div>
+    </header>
+
+    <section id="auth-banner" class="glass-card alert-banner hidden" role="alert">
+      <div class="alert-title" id="auth-banner-title">Authentication Required</div>
+      <div class="alert-msg" id="auth-banner-msg"></div>
+    </section>
+
+    <nav class="tabs glass-card" aria-label="Admin sections">
+      <button class="tab-btn active" data-tab="overview" type="button">Overview</button>
+      <button class="tab-btn" data-tab="ops" type="button">Ops</button>
+      <button class="tab-btn" data-tab="controls" type="button">Controls</button>
+      <button class="tab-btn" data-tab="audit" type="button">Audit Log</button>
+      <button class="tab-btn" data-tab="errors" type="button">Errors</button>
+      <button class="tab-btn" data-tab="chats" type="button">Chats</button>
+    </nav>
+
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="kpi-grid">
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Users / Groups</span>
+          <div class="kpi-value" id="kpi-entities">—</div>
+          <span class="kpi-meta" id="kpi-entities-meta">MongoDB</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Active VCs</span>
+          <div class="kpi-value accent-cyan" id="kpi-active-vcs">—</div>
+          <span class="kpi-meta" id="kpi-web-rooms">Web Rooms: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Songs Played</span>
+          <div class="kpi-value accent-emerald" id="kpi-songs">—</div>
+          <span class="kpi-meta" id="kpi-songs-24h">24h: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Cache Hit / Miss</span>
+          <div class="kpi-value" id="kpi-cache">—</div>
+          <span class="kpi-meta" id="kpi-cache-rate">Hit Rate: —</span>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Stage Latency (p50 / p95)</h2>
+          <span class="chip">ms</span>
+        </div>
+        <div class="latency-grid">
+          <div class="latency-item">
+            <span class="lat-label">Search</span>
+            <strong id="lat-search">—</strong>
+            <small id="lat-search-n">0 samples</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">Download</span>
+            <strong id="lat-download">—</strong>
+            <small id="lat-download-n">0 samples</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">VC Join</span>
+            <strong id="lat-vcjoin">—</strong>
+            <small id="lat-vcjoin-n">0 samples</small>
+          </div>
+        </div>
+      </article>
+
+      <div class="two-col">
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Upstream Providers</h2>
+          </div>
+          <div id="upstream-list" class="kv-list"></div>
+        </article>
+
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Infra &amp; Cookies</h2>
+          </div>
+          <div id="infra-list" class="kv-list"></div>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Assistant Pool</h2>
+          <div id="assistant-summary" class="pill-row"></div>
+        </div>
+        <div id="assistant-list" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- OPS TAB -->
+    <section id="tab-ops" class="tab-panel">
+      <div id="ops-toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <div class="kpi-grid">
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Uptime</span>
+          <div class="kpi-value" id="ops-uptime">—</div>
+          <span class="kpi-meta" id="ops-goversion">Go</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Goroutines</span>
+          <div class="kpi-value accent-cyan" id="ops-goroutines">—</div>
+          <span class="kpi-meta" id="ops-gc">GC: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Heap Inuse</span>
+          <div class="kpi-value accent-emerald" id="ops-heap">—</div>
+          <span class="kpi-meta" id="ops-sys">Sys: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Active Rooms</span>
+          <div class="kpi-value" id="ops-rooms-count">—</div>
+          <span class="kpi-meta" id="ops-queued-count">Queued: —</span>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Operational Alerts &amp; Flags</h2>
+          <span id="ops-sessions-badge" class="chip">0 sessions</span>
+        </div>
+        <div id="ops-alerts-list" class="stack-list"></div>
+      </article>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Active Rooms &amp; Safe Skip</h2>
+          <span class="chip">Owner Only</span>
+        </div>
+        <div class="toolbar">
+          <input id="ops-skip-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Skip track by chat ID (e.g. -1001234567890)" />
+          <button id="ops-skip-manual-btn" class="action-btn danger-btn" type="button">Skip Track</button>
+        </div>
+        <div id="ops-rooms-list" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- CONTROLS TAB -->
+    <section id="tab-controls" class="tab-panel">
+      <div id="toast-container" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Runtime State</h2>
+          <span id="ctrl-maint-badge" class="badge badge-muted">NORMAL</span>
+        </div>
+        <div id="ctrl-state-grid" class="kpi-grid">
+          <div class="kv-row">
+            <span class="kpi-label">Uptime</span>
+            <strong id="ctrl-uptime">—</strong>
+          </div>
+          <div class="kv-row">
+            <span class="kpi-label">Active Calls</span>
+            <strong id="ctrl-active-calls">—</strong>
+          </div>
+          <div class="kv-row">
+            <span class="kpi-label">VC Bridge</span>
+            <strong id="ctrl-bridge-flag">—</strong>
+          </div>
+          <div class="kv-row">
+            <span class="kpi-label">TypeTube / Cache</span>
+            <strong id="ctrl-other-flags">—</strong>
+          </div>
+        </div>
+      </article>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Maintenance Mode</h2>
+          <span class="chip">Owner Only</span>
+        </div>
+        <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can execute write controls.</p>
+        <div class="control-form">
+          <label class="toggle-row" for="ctrl-maint-toggle">
+            <span>Enable Maintenance Mode</span>
+            <input id="ctrl-maint-toggle" type="checkbox" />
+          </label>
+          <input id="ctrl-maint-reason" class="search-input" type="text" maxlength="240" placeholder="Optional maintenance reason..." />
+          <button id="ctrl-maint-save" class="action-btn primary-btn" type="button">Apply Maintenance State</button>
+        </div>
+      </article>
+
+      <div class="two-col">
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Lookup Cache</h2>
+            <span class="chip">1 / 15s</span>
+          </div>
+          <p class="muted-meta">Clears in-memory search and metadata lookup cache.</p>
+          <button id="ctrl-flush-btn" class="action-btn" type="button">Flush Cache</button>
+        </article>
+
+        <article class="glass-card section-card">
+          <div class="section-head">
+            <h2>Leave Chat</h2>
+            <span class="chip">5s Timeout</span>
+          </div>
+          <div class="control-form">
+            <input id="ctrl-leave-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Target chat ID (e.g. -1001234567890)" />
+            <button id="ctrl-leave-btn" class="action-btn danger-btn" type="button">Leave Chat</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- AUDIT LOG TAB -->
+    <section id="tab-audit" class="tab-panel">
+      <article class="glass-card section-card">
+        <div class="toolbar">
+          <div class="filter-group">
+            <select id="audit-action-filter" class="select-input" aria-label="Filter by action">
+              <option value="">All Actions</option>
+              <option value="maintenance.toggle">maintenance.toggle</option>
+              <option value="cache.flush">cache.flush</option>
+              <option value="chat.leave">chat.leave</option>
+              <option value="chat_skip">chat_skip</option>
+            </select>
+            <select id="audit-status-filter" class="select-input" aria-label="Filter by status">
+              <option value="">All Statuses</option>
+              <option value="ok">ok</option>
+              <option value="failed">failed</option>
+              <option value="denied">denied</option>
+            </select>
+          </div>
+          <button id="audit-refresh-btn" class="action-btn" type="button">Refresh</button>
+        </div>
+        <div class="toolbar">
+          <input id="audit-query-filter" class="search-input" type="search" placeholder="Search action, target, or request ID..." />
+          <input id="audit-actor-filter" class="search-input" style="max-width: 170px;" type="text" inputmode="numeric" placeholder="Actor ID..." />
+          <button id="audit-search-btn" class="action-btn" type="button">Filter</button>
+        </div>
+        <div id="audit-feed" class="stack-list"></div>
+        <div class="pagination">
+          <span id="audit-count" class="muted-meta">0 entries</span>
+          <button id="audit-more-btn" class="page-btn hidden" type="button">Load Older</button>
+        </div>
+      </article>
+    </section>
+
+    <!-- ERRORS TAB -->
+    <section id="tab-errors" class="tab-panel">
+      <article class="glass-card section-card">
+        <div class="toolbar">
+          <div class="filter-group" role="group" aria-label="Log level filter">
+            <button class="filter-btn active" data-level="ALL" type="button">ALL</button>
+            <button class="filter-btn" data-level="ERROR" type="button">ERROR</button>
+            <button class="filter-btn" data-level="WARN" type="button">WARN</button>
+          </div>
+          <span class="muted-meta" id="errors-count">0 entries</span>
+        </div>
+        <div id="errors-feed" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- CHATS TAB -->
+    <section id="tab-chats" class="tab-panel">
+      <article class="glass-card section-card">
+        <div class="toolbar">
+          <input id="chats-search" class="search-input" type="search" placeholder="Search chat ID or active track..." />
+          <button id="chats-search-btn" class="action-btn" type="button">Search</button>
+        </div>
+
+        <div id="active-vcs-block" class="sub-block hidden">
+          <h3 class="sub-title">Live Active VCs</h3>
+          <div id="active-vcs-list" class="stack-list"></div>
+        </div>
+
+        <h3 class="sub-title">Indexed Groups</h3>
+        <div id="chats-list" class="stack-list"></div>
+
+        <div class="pagination">
+          <button id="chats-prev" class="page-btn" type="button">Prev</button>
+          <span id="chats-page-info" class="muted-meta">Page 1</span>
+          <button id="chats-next" class="page-btn" type="button">Next</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="glass-card modal-card">
+      <h3 id="confirm-title">Confirm Action</h3>
+      <p id="confirm-msg" class="muted-meta"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="page-btn" type="button">Cancel</button>
+        <button id="confirm-ok" class="action-btn danger-btn" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/admin.js"></script>
+</body>
+</html>

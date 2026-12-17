@@ -99,6 +99,7 @@ func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out 
 	req.Header.Set("Content-Type", "application/json")
 	if d.token != "" {
 		req.Header.Set("Authorization", "Bearer "+d.token)
+		req.Header.Set("X-VC-Bridge-Token", d.token)
 	}
 
 	resp, err := d.httpClient.Do(req)
@@ -191,8 +192,16 @@ type BridgeSessionInfo struct {
 	Started  bool   `json:"started"`
 }
 
-// FetchSessionProfiles queries vc-bridge /health to resolve assistant UserIDs, usernames, and display names.
-func (d *BridgeDriver) FetchSessionProfiles(ctx context.Context) ([]BridgeSessionInfo, error) {
+// BridgeHealthInfo describes the overall health response from vc-bridge /health.
+type BridgeHealthInfo struct {
+	OK         bool                `json:"ok"`
+	Assistants int                 `json:"assistants"`
+	Started    int                 `json:"started"`
+	Sessions   []BridgeSessionInfo `json:"sessions"`
+}
+
+// FetchHealth queries vc-bridge /health with configured auth headers.
+func (d *BridgeDriver) FetchHealth(ctx context.Context) (*BridgeHealthInfo, error) {
 	if !d.Configured() {
 		return nil, ErrBridgeNotConfigured
 	}
@@ -202,6 +211,7 @@ func (d *BridgeDriver) FetchSessionProfiles(ctx context.Context) ([]BridgeSessio
 	}
 	if d.token != "" {
 		req.Header.Set("Authorization", "Bearer "+d.token)
+		req.Header.Set("X-VC-Bridge-Token", d.token)
 	}
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
@@ -211,11 +221,18 @@ func (d *BridgeDriver) FetchSessionProfiles(ctx context.Context) ([]BridgeSessio
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("bridge health returned HTTP %d", resp.StatusCode)
 	}
-	var payload struct {
-		Sessions []BridgeSessionInfo `json:"sessions"`
-	}
+	var payload BridgeHealthInfo
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
 		return nil, err
 	}
-	return payload.Sessions, nil
+	return &payload, nil
+}
+
+// FetchSessionProfiles queries vc-bridge /health to resolve assistant UserIDs, usernames, and display names.
+func (d *BridgeDriver) FetchSessionProfiles(ctx context.Context) ([]BridgeSessionInfo, error) {
+	health, err := d.FetchHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return health.Sessions, nil
 }

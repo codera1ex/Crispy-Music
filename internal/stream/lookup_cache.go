@@ -158,3 +158,17 @@ func (c *boundedTTLCache) do(key string, fn func() (any, error)) (any, error) {
 }
 
 var lookupCache = newBoundedTTLCache(defaultLookupCacheTTL, defaultLookupCacheMaxSize, nil)
+
+// FlushLookupCache clears all entries from the bounded search/metadata lookup cache
+// and returns the number of entries removed.
+func FlushLookupCache() int {
+	if lookupCache == nil {
+		return 0
+	}
+	lookupCache.mu.Lock()
+	defer lookupCache.mu.Unlock()
+	count := len(lookupCache.items)
+	clear(lookupCache.items)
+	lookupCache.order.Init()
+	return count
+}

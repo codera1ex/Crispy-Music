@@ -7,14 +7,16 @@
 package store
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/config"
 	"context"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -29,6 +31,7 @@ type Database struct {
 	authDB     *mongo.Collection
 	langDB     *mongo.Collection
 	cacheDB    *mongo.Collection
+	auditDB    *mongo.Collection
 	cacheIndex *FileCacheIndex
 
 	chatCache     *room.Cache[*Chats]
@@ -86,6 +89,7 @@ func InitDatabase() error {
 		authDB:     db.Collection("auth"),
 		langDB:     db.Collection("lang"),
 		cacheDB:    db.Collection("cache"),
+		auditDB:    db.Collection("admin_audit_logs"),
 		cacheIndex: cacheIdx,
 
 		chatCache:     room.NewCache[*Chats](20 * time.Minute),
@@ -102,8 +106,149 @@ func InitDatabase() error {
 		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
+	idxCtx, idxCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer idxCancel()
+	if err := Instance.EnsureIndexes(idxCtx); err != nil {
+		slog.Warn("[DB] Failed to ensure MongoDB indexes", "error", err)
+	}
+
 	slog.Info("[DB] The database connection has been successfully established.")
 	return nil
+}
+
+// EnsureIndexes idempotently creates indexes needed for fast admin queries and lookups.
+func (db *Database) EnsureIndexes(ctx context.Context) error {
+	if db == nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = db.ctx()
+		defer cancel()
+	}
+
+	if db.userDB != nil {
+		if _, err := db.userDB.Indexes().CreateOne(ctx, mongo.IndexModel{
+			Keys:    bson.D{{Key: "user_id", Value: 1}},
+			Options: options.Index().SetSparse(true),
+		}); err != nil {
+			return fmt.Errorf("users index: %w", err)
+		}
+	}
+
+	if db.chatDB != nil {
+		if _, err := db.chatDB.Indexes().CreateMany(ctx, []mongo.IndexModel{
+			{Keys: bson.D{{Key: "chat_enabled", Value: 1}}},
+			{
+				Keys:    bson.D{{Key: "webapp_chat_instance", Value: 1}},
+				Options: options.Index().SetSparse(true),
+			},
+		}); err != nil {
+			return fmt.Errorf("chats indexes: %w", err)
+		}
+	}
+
+	if db.auditDB != nil {
+		if _, err := db.auditDB.Indexes().CreateMany(ctx, []mongo.IndexModel{
+			{Keys: bson.D{{Key: "ts", Value: -1}}},
+			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "ts", Value: -1}}},
+			{Keys: bson.D{{Key: "action", Value: 1}, {Key: "ts", Value: -1}}},
+		}); err != nil {
+			return fmt.Errorf("audit indexes: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// CountUsersAndGroups returns fast MongoDB document counts for users and group chats.
+func (db *Database) CountUsersAndGroups(ctx context.Context) (users int64, groups int64, err error) {
+	if db == nil {
+		return 0, 0, nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = db.ctx()
+		defer cancel()
+	}
+	if db.userDB != nil {
+		users, err = db.userDB.CountDocuments(ctx, bson.M{})
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	if db.chatDB != nil {
+		groups, err = db.chatDB.CountDocuments(ctx, bson.M{"_id": bson.M{"$lt": 0}})
+		if err != nil {
+			return users, 0, err
+		}
+	}
+	return users, groups, nil
+}
+
+// ListChatsPaginated returns a paginated slice of group chats from MongoDB with optional ID search.
+func (db *Database) ListChatsPaginated(ctx context.Context, page, limit int64, query string) ([]Chats, int64, error) {
+	if db == nil || db.chatDB == nil {
+		return nil, 0, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = db.ctx()
+		defer cancel()
+	}
+
+	filter := bson.M{"_id": bson.M{"$lt": 0}}
+	if q := strings.TrimSpace(query); q != "" {
+		if id, parseErr := strconv.ParseInt(q, 10, 64); parseErr == nil {
+			filter["_id"] = id
+		} else {
+			// Match stringified _id prefix/substring using $expr + $toString when query is non-numeric or partial
+			filter["$expr"] = bson.M{
+				"$regexMatch": bson.M{
+					"input": bson.M{"$toString": "$_id"},
+					"regex": q,
+				},
+			}
+		}
+	}
+
+	total, err := db.chatDB.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	skip := (page - 1) * limit
+	findOpts := options.Find().
+		SetSort(bson.D{{Key: "_id", Value: -1}}).
+		SetSkip(skip).
+		SetLimit(limit)
+
+	cursor, err := db.chatDB.Find(ctx, filter, findOpts)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func(c *mongo.Cursor, parent context.Context) {
+		cCtx, cCancel := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
+		defer cCancel()
+		if closeErr := c.Close(cCtx); closeErr != nil {
+			slog.Warn("[DB] Failed closing paginated chats cursor", "error", closeErr)
+		}
+	}(cursor, ctx)
+
+	var items []Chats
+	if err := cursor.All(ctx, &items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 func toKey(id int64) string {

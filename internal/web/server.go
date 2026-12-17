@@ -7,9 +7,11 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
+	"github.com/codera1ex/crispy-music/internal/admin"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/disk"
 	"github.com/codera1ex/crispy-music/internal/room"
@@ -19,10 +21,12 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
@@ -180,18 +184,90 @@ func streamHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 	}
 
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
+var (
+	httpServerMu sync.Mutex
+	httpServer   *http.Server
+)
+
+// Shutdown gracefully shuts down the WebApp HTTP server if running.
+func Shutdown(ctx context.Context) error {
+	httpServerMu.Lock()
+	srv := httpServer
+	httpServer = nil
+	httpServerMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Shutdown(ctx)
+}
+
+func allowedOriginsMap() map[string]struct{} {
+	allowed := make(map[string]struct{})
+	addOrigin := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		allowed[origin] = struct{}{}
+	}
+	for _, o := range config.AdminAllowedOrigins {
+		addOrigin(o)
+	}
+	addOrigin(config.AdminWebAppURL)
+	addOrigin(config.WebAppURL)
+	return allowed
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			allowed := allowedOriginsMap()
+			normalized := strings.TrimRight(strings.ToLower(origin), "/")
+			_, isAllowed := allowed[normalized]
+			if isAllowed {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data, Authorization")
+				w.Header().Set("Access-Control-Max-Age", "3600")
+			}
+			if r.Method == http.MethodOptions {
+				if !isAllowed {
+					http.Error(w, "origin not allowed", http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		} else if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
-	http.HandleFunc("/static/bot-avatar.jpg", botAvatar.servePhoto)
-	http.HandleFunc("/thumbnail/telegram/", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/static/bot-avatar.jpg", botAvatar.servePhoto)
+	mux.HandleFunc("/thumbnail/telegram/", func(w http.ResponseWriter, r *http.Request) {
 		telegramThumbnailHandler(bot, w, r)
 	})
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err == nil {
 		files := http.StripPrefix("/static/", http.FileServer(http.FS(staticSub)))
-		http.Handle("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, ".js") {
 				w.Header().Set("Cache-Control", "no-store")
 			}
@@ -199,28 +275,49 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 		}))
 	}
 
-	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 		websocket.Handler(func(ws *websocket.Conn) {
 			handleWebSocket(bot, ws, cancelCleanup)
 		}).ServeHTTP(w, r)
 	})
-	http.HandleFunc("/", ServeHomeHTML)
-	http.HandleFunc("/privacy", ServePrivacyHTML)
-	http.HandleFunc("/stream", streamHandler)
-	http.HandleFunc("/room", ServeWebAppHTML)
-	http.HandleFunc("/api/search", func(w http.ResponseWriter, r *http.Request) { searchHandler(bot, w, r) })
-	http.HandleFunc("/api/music-discovery", musicDiscoveryHandler)
-	http.HandleFunc("/api/music-collection", musicCollectionHandler)
-	http.HandleFunc("/api/music-artist", musicArtistHandler)
-	http.HandleFunc("/api/lyrics", lyricsHandler)
-	http.HandleFunc("/api/share", func(w http.ResponseWriter, r *http.Request) { prepareShareHandler(bot, w, r) })
-	http.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
+	mux.HandleFunc("/", ServeHomeHTML)
+	mux.HandleFunc("/privacy", ServePrivacyHTML)
+	mux.HandleFunc("/stream", streamHandler)
+	mux.HandleFunc("/room", ServeWebAppHTML)
+	mux.HandleFunc("/api/search", func(w http.ResponseWriter, r *http.Request) { searchHandler(bot, w, r) })
+	mux.HandleFunc("/api/music-discovery", musicDiscoveryHandler)
+	mux.HandleFunc("/api/music-collection", musicCollectionHandler)
+	mux.HandleFunc("/api/music-artist", musicArtistHandler)
+	mux.HandleFunc("/api/lyrics", lyricsHandler)
+	mux.HandleFunc("/api/share", func(w http.ResponseWriter, r *http.Request) { prepareShareHandler(bot, w, r) })
+	mux.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
+	mux.HandleFunc("/admin", ServeAdminHTML)
+	mux.HandleFunc("/admin/", ServeAdminHTML)
+	mux.HandleFunc("/api/admin/overview", requireAdminAuth(adminOverviewHandler))
+	mux.HandleFunc("/api/admin/errors", requireAdminAuth(adminErrorsHandler))
+	mux.HandleFunc("/api/admin/chats", requireAdminAuth(adminChatsHandler))
+	mux.HandleFunc("/api/admin/audit", requireAdminAuth(adminAuditHandler))
+	mux.HandleFunc("/api/admin/ops/snapshot", requireAdminAuth(adminOpsSnapshotHandler))
+	mux.HandleFunc("/api/admin/controls/state", requireAdminAuth(adminControlsStateHandler))
+	mux.HandleFunc("/api/admin/controls/maintenance", requireAdminWriteAuth(adminMaintenanceHandler))
+	mux.HandleFunc("/api/admin/controls/cache/flush", requireAdminWriteAuth(adminCacheFlushHandler))
+	mux.HandleFunc("/api/admin/controls/chats/", adminChatActionRouter(bot))
 
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + config.Port,
+		Handler:           corsMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	httpServerMu.Lock()
+	httpServer = srv
+	httpServerMu.Unlock()
+
 	log.Info("[WebApp] Web App routes registered successfully", "addr", srv.Addr)
 	go func() {
 		defer func() {
@@ -251,7 +348,6 @@ func searchHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if query == "" {
 		http.Error(w, "query parameter 'q' required", http.StatusBadRequest)
@@ -262,8 +358,10 @@ func searchHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tSearch := time.Now()
 	wrapper := stream.NewDlWrapper(query)
 	results, err := wrapper.Search()
+	admin.DefaultMetrics.RecordSearchLatency(time.Since(tSearch).Milliseconds())
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

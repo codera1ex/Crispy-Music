@@ -24,18 +24,35 @@ type AssistantSessionConfig struct {
 }
 
 var (
-	VCBridgeURL             = getEnv("VC_BRIDGE_URL", "")
-	VCBridgeToken           = getEnv("VC_BRIDGE_TOKEN", "")
-	VCGracePeriod           = time.Duration(getEnvInt32("VC_GRACE_SECONDS", 35)) * time.Second
-	VCRestrictionTTL        = time.Duration(getEnvInt32("VC_RESTRICTION_TTL_MINUTES", 120)) * time.Minute
-	VCLockLeaseTTL          = time.Duration(getEnvInt32("VC_LEASE_SECONDS", 90)) * time.Second
-	VCStartingLockTTL       = time.Duration(getEnvInt32("VC_STARTING_SECONDS", 25)) * time.Second
-	VCNoticeCooldown        = time.Duration(getEnvInt32("VC_NOTICE_COOLDOWN_SECONDS", 60)) * time.Second
-	VCAllowWebAppFallback   = getEnvBool("VC_ALLOW_WEBAPP_FALLBACK", false)
-	CacheChannelID          = getEnvInt64("CACHE_CHANNEL_ID", 0)
-	CacheIndexPath          = getEnv("CACHE_INDEX_PATH", "./data/cache_index.json")
-	AssistantSessions       []AssistantSessionConfig
+	VCBridgeURL           = getEnv("VC_BRIDGE_URL", "")
+	VCBridgeToken         = getEnv("VC_BRIDGE_TOKEN", "")
+	VCGracePeriod         = time.Duration(getEnvInt32("VC_GRACE_SECONDS", 35)) * time.Second
+	VCRestrictionTTL      = time.Duration(getEnvInt32("VC_RESTRICTION_TTL_MINUTES", 120)) * time.Minute
+	VCLockLeaseTTL        = time.Duration(getEnvInt32("VC_LEASE_SECONDS", 90)) * time.Second
+	VCStartingLockTTL     = time.Duration(getEnvInt32("VC_STARTING_SECONDS", 25)) * time.Second
+	VCNoticeCooldown      = time.Duration(getEnvInt32("VC_NOTICE_COOLDOWN_SECONDS", 60)) * time.Second
+	VCAllowWebAppFallback = getEnvBool("VC_ALLOW_WEBAPP_FALLBACK", false)
+	CacheChannelID        = getEnvInt64("CACHE_CHANNEL_ID", 0)
+	CacheIndexPath        = getEnv("CACHE_INDEX_PATH", "./data/cache_index.json")
+	AdminWebAppURL        = getEnv("ADMIN_WEBAPP_URL", "")
+	WebAppURL             = getEnv("WEB_APP_URL", "")
+	AdminAllowedOrigins   = processCommaList(os.Getenv("ADMIN_ALLOWED_ORIGINS"))
+	AssistantSessions     []AssistantSessionConfig
 )
+
+func processCommaList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, strings.TrimRight(part, "/"))
+		}
+	}
+	return out
+}
 
 func getEnvBool(key string, defaultValue bool) bool {
 	value := strings.TrimSpace(strings.ToLower(os.Getenv(key)))

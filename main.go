@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"github.com/codera1ex/crispy-music/internal/admin"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/bot"
 	"github.com/codera1ex/crispy-music/internal/cleanup"
@@ -29,6 +30,7 @@ import (
 //go:generate go run github.com/AshokShau/gotdbot/scripts/tools
 
 func main() {
+	admin.InitLogging()
 	if err := config.LoadEnv(); err != nil {
 		panic(err)
 	}
@@ -54,11 +56,16 @@ func main() {
 	if err := store.InitDatabase(); err != nil {
 		panic("failed to connect database: " + err.Error())
 	}
+	admin.StartMetricsFlusher(diskContext, store.Instance.DB)
+	defer admin.StopMetricsFlusher()
 
-	if _, recovered, err := session.InitMongo(context.Background(), store.Instance.DB, session.Config{
+	sessionInitCtx, cancelSessionInit := context.WithTimeout(context.Background(), 10*time.Second)
+	_, recovered, err := session.InitMongo(sessionInitCtx, store.Instance.DB, session.Config{
 		StartingTTL: config.VCStartingLockTTL,
 		LeaseTTL:    config.VCLockLeaseTTL,
-	}); err != nil {
+	})
+	cancelSessionInit()
+	if err != nil {
 		panic("failed to initialize session manager: " + err.Error())
 	} else if recovered > 0 {
 		slog.Info("[Session] Recovered stale playback locks from previous boot", "count", recovered)
@@ -147,6 +154,11 @@ func main() {
 	web.RegisterRoutes(client, cleanupScheduler.CancelChat)
 
 	manager.Idle()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+	if err := web.Shutdown(shutdownCtx); err != nil {
+		slog.Warn("[Boot] Failed shutting down HTTP server cleanly", "error", err)
+	}
 	bot.ShutdownWordGrid()
 	stopCleanup()
 	if store.Instance != nil {
