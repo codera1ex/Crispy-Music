@@ -296,15 +296,15 @@ func RegisterRoutes(bot *td.Client, cancelCleanup func(int64)) {
 	mux.HandleFunc("/api/vc/events", func(w http.ResponseWriter, r *http.Request) { vcEventsHandler(bot, w, r) })
 	mux.HandleFunc("/admin", ServeAdminHTML)
 	mux.HandleFunc("/admin/", ServeAdminHTML)
-	mux.HandleFunc("/api/admin/overview", requireAdminAuth(adminOverviewHandler))
-	mux.HandleFunc("/api/admin/errors", requireAdminAuth(adminErrorsHandler))
+	mux.HandleFunc("/api/admin/overview", requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+		adminOverviewHandler(bot, w, r, p)
+	}))
+	mux.HandleFunc("/api/admin/control/state", requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+		adminControlStateHandler(bot, w, r, p)
+	}))
+	mux.HandleFunc("/api/admin/control/maintenance", requireAdminWriteAuth(adminMaintenanceHandler))
+	mux.HandleFunc("/api/admin/control/chats/", adminLeaveChatHandler(bot))
 	mux.HandleFunc("/api/admin/chats", requireAdminAuth(adminChatsHandler))
-	mux.HandleFunc("/api/admin/audit", requireAdminAuth(adminAuditHandler))
-	mux.HandleFunc("/api/admin/ops/snapshot", requireAdminAuth(adminOpsSnapshotHandler))
-	mux.HandleFunc("/api/admin/controls/state", requireAdminAuth(adminControlsStateHandler))
-	mux.HandleFunc("/api/admin/controls/maintenance", requireAdminWriteAuth(adminMaintenanceHandler))
-	mux.HandleFunc("/api/admin/controls/cache/flush", requireAdminWriteAuth(adminCacheFlushHandler))
-	mux.HandleFunc("/api/admin/controls/chats/", adminChatActionRouter(bot))
 
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + config.Port,

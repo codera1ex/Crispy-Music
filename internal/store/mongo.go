@@ -31,7 +31,6 @@ type Database struct {
 	authDB     *mongo.Collection
 	langDB     *mongo.Collection
 	cacheDB    *mongo.Collection
-	auditDB    *mongo.Collection
 	cacheIndex *FileCacheIndex
 
 	chatCache     *room.Cache[*Chats]
@@ -89,7 +88,6 @@ func InitDatabase() error {
 		authDB:     db.Collection("auth"),
 		langDB:     db.Collection("lang"),
 		cacheDB:    db.Collection("cache"),
-		auditDB:    db.Collection("admin_audit_logs"),
 		cacheIndex: cacheIdx,
 
 		chatCache:     room.NewCache[*Chats](20 * time.Minute),
@@ -148,40 +146,40 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 		}
 	}
 
-	if db.auditDB != nil {
-		if _, err := db.auditDB.Indexes().CreateMany(ctx, []mongo.IndexModel{
-			{Keys: bson.D{{Key: "ts", Value: -1}}},
-			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "ts", Value: -1}}},
-			{Keys: bson.D{{Key: "action", Value: 1}, {Key: "ts", Value: -1}}},
-		}); err != nil {
-			return fmt.Errorf("audit indexes: %w", err)
-		}
-	}
-
 	return nil
 }
 
-// CountUsersAndGroups returns fast MongoDB document counts for users and group chats.
-func (db *Database) CountUsersAndGroups(ctx context.Context) (users int64, groups int64, err error) {
+// CacheIndexCount returns the total number of indexed entries in the VPS file cache index.
+func (db *Database) CacheIndexCount() int {
+	if db == nil || db.cacheIndex == nil {
+		return 0
+	}
+	db.cacheIndex.mu.RLock()
+	defer db.cacheIndex.mu.RUnlock()
+	return len(db.cacheIndex.byKey)
+}
+
+// CountUsersAndGroups returns deduplicated unique counts for users and group chats.
+func (db *Database) CountUsersAndGroups(ctx context.Context, excludeIDs ...int64) (users int64, groups int64, err error) {
 	if db == nil {
 		return 0, 0, nil
 	}
-	if ctx == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = db.ctx()
-		defer cancel()
+	if ctx != nil && ctx.Err() != nil {
+		return 0, 0, ctx.Err()
 	}
 	if db.userDB != nil {
-		users, err = db.userDB.CountDocuments(ctx, bson.M{})
-		if err != nil {
-			return 0, 0, err
+		rawUsers, uErr := db.GetAllUsers()
+		if uErr != nil {
+			return 0, 0, uErr
 		}
+		users = int64(len(FilterUniqueUserIDs(rawUsers, excludeIDs...)))
 	}
 	if db.chatDB != nil {
-		groups, err = db.chatDB.CountDocuments(ctx, bson.M{"_id": bson.M{"$lt": 0}})
-		if err != nil {
-			return users, 0, err
+		rawChats, cErr := db.GetAllChats()
+		if cErr != nil {
+			return users, 0, cErr
 		}
+		groups = int64(len(FilterUniqueGroupIDs(rawChats, excludeIDs...)))
 	}
 	return users, groups, nil
 }

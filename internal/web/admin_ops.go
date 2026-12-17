@@ -7,230 +7,138 @@
 package web
 
 import (
-	"context"
-	"net/http"
-	"runtime"
-	"sort"
-	"strconv"
+	"fmt"
+	"html"
+	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
 	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 )
 
-var adminSkipHook func(ctx context.Context, bot *td.Client, chatID int64) error
+const adminAlertCooldown = 30 * time.Minute
 
-func adminOpsSnapshotHandler(w http.ResponseWriter, r *http.Request, principal *AdminPrincipal) {
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
+type operationalAlert struct {
+	Key     string
+	Message string
+}
 
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+type adminAlertState struct {
+	mu       sync.Mutex
+	lastSent map[string]time.Time
+}
 
-	activeSessionByChat := make(map[int64]*session.SessionDoc)
-	activeSessionsCount := 0
-	if mgr := session.Default(); mgr != nil {
-		if docs, err := mgr.ListActive(ctx); err == nil {
-			activeSessionsCount = len(docs)
-			for _, doc := range docs {
-				if doc != nil {
-					activeSessionByChat[doc.ChatID] = doc
-				}
-			}
-		}
-	}
+var defaultAdminAlerts = &adminAlertState{
+	lastSent: make(map[string]time.Time),
+}
 
-	activeChats := room.ChatCache.GetActiveChats()
-	sort.Slice(activeChats, func(i, j int) bool { return activeChats[i] < activeChats[j] })
+var adminAlertSenderHook func(bot *td.Client, userID int64, htmlText string) error
 
-	totalQueued := 0
-	roomItems := make([]map[string]any, 0, min(len(activeChats), 50))
-	for _, cid := range activeChats {
-		queue := room.ChatCache.GetQueue(cid)
-		totalQueued += len(queue)
-		if len(roomItems) >= 50 {
-			continue
-		}
-		engine := ""
-		if doc := activeSessionByChat[cid]; doc != nil {
-			engine = string(doc.Engine)
-		}
-		roomItems = append(roomItems, map[string]any{
-			"chatId":      cid,
-			"queueLength": len(queue),
-			"autoplay":    room.ChatCache.GetAutoplay(cid),
-			"engine":      engine,
-		})
-	}
-
+func collectOperationalAlerts(bridgeUnreachable bool) []operationalAlert {
+	var alerts []operationalAlert
 	maint := GetMaintenanceState()
-	cookieCount := len(config.GetCookiesPaths())
-	vcBridgeConfigured := strings.TrimSpace(config.VCBridgeURL) != ""
-	typeTubeConfigured := strings.TrimSpace(config.TypeTubeAPIKey) != ""
-	cacheChannelConfigured := config.CacheChannelID != 0
-
-	var alerts []string
 	if maint.Enabled {
+		msg := "Maintenance flag is active"
 		if maint.Reason != "" {
-			alerts = append(alerts, "Maintenance mode active: "+maint.Reason)
-		} else {
-			alerts = append(alerts, "Maintenance mode is active")
+			msg += ": " + maint.Reason
 		}
+		alerts = append(alerts, operationalAlert{Key: "maintenance", Message: msg})
 	}
 	if store.Instance == nil {
-		alerts = append(alerts, "Database store is not initialized")
+		alerts = append(alerts, operationalAlert{Key: "db_uninitialized", Message: "Database store is not initialized"})
 	}
-	if !vcBridgeConfigured {
-		alerts = append(alerts, "VC bridge URL is not configured")
+	if strings.TrimSpace(config.VCBridgeURL) == "" {
+		alerts = append(alerts, operationalAlert{Key: "vc_bridge_unconfigured", Message: "VC bridge URL is not configured"})
+	} else if bridgeUnreachable {
+		alerts = append(alerts, operationalAlert{Key: "vc_bridge_unreachable", Message: "VC bridge health check is unreachable"})
 	}
-	if cookieCount == 0 {
-		alerts = append(alerts, "No YouTube cookie files loaded")
+	if len(config.GetCookiesPaths()) == 0 {
+		alerts = append(alerts, operationalAlert{Key: "cookies_missing", Message: "No YouTube cookie files loaded"})
 	}
-
-	writeAdminJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"role":        principal.Role,
-		"generatedAt": adminClock().UTC().Format(time.RFC3339),
-		"runtime": map[string]any{
-			"uptimeSec":  int64(adminClock().UTC().Sub(adminProcessStartedAt).Seconds()),
-			"goroutines": runtime.NumGoroutine(),
-			"goVersion":  runtime.Version(),
-			"memory": map[string]any{
-				"allocBytes":      mem.Alloc,
-				"totalAllocBytes": mem.TotalAlloc,
-				"sysBytes":        mem.Sys,
-				"heapInuseBytes":  mem.HeapInuse,
-				"numGC":           mem.NumGC,
-			},
-		},
-		"rooms": map[string]any{
-			"activeRoomCount":     len(activeChats),
-			"totalQueuedTracks":   totalQueued,
-			"activeSessionsCount": activeSessionsCount,
-			"items":               roomItems,
-		},
-		"alerts": map[string]any{
-			"items":                  alerts,
-			"maintenanceEnabled":     maint.Enabled,
-			"maintenanceReason":      maint.Reason,
-			"vcBridgeConfigured":     vcBridgeConfigured,
-			"typeTubeConfigured":     typeTubeConfigured,
-			"cacheChannelConfigured": cacheChannelConfigured,
-			"cookiesCount":           cookieCount,
-		},
-	})
+	return alerts
 }
 
-func adminChatActionRouter(bot *td.Client) http.HandlerFunc {
-	leaveHandler := adminLeaveChatHandler(bot)
-	skipHandler := adminSkipChatHandler(bot)
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/leave"):
-			leaveHandler.ServeHTTP(w, r)
-		case strings.HasSuffix(r.URL.Path, "/skip"):
-			skipHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
+func adminAlertRecipients() []int64 {
+	var ids []int64
+	if config.OwnerId > 0 {
+		ids = append(ids, config.OwnerId)
+	}
+	for _, id := range config.DEVS {
+		if id > 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
 	}
+	return ids
 }
 
-func adminSkipChatHandler(bot *td.Client) http.HandlerFunc {
-	return requireAdminWriteAuth(func(w http.ResponseWriter, r *http.Request, principal *AdminPrincipal) {
-		reqID := newAdminRequestID(r)
+func (s *adminAlertState) filterDue(alerts []operationalAlert, now time.Time) []operationalAlert {
+	if len(alerts) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-		trimmed := strings.TrimPrefix(r.URL.Path, "/api/admin/controls/chats/")
-		if !strings.HasSuffix(trimmed, "/skip") {
-			http.NotFound(w, r)
-			return
+	var due []operationalAlert
+	for _, a := range alerts {
+		if prev, ok := s.lastSent[a.Key]; ok && now.Sub(prev) < adminAlertCooldown {
+			continue
 		}
-		chatIDStr := strings.Trim(strings.TrimSuffix(trimmed, "/skip"), "/")
-		chatID, err := strconv.ParseInt(chatIDStr, 10, 64)
-		if err != nil || chatID == 0 {
-			recordAdminAudit(r.Context(), store.AdminAuditLog{
-				ActorID:       principal.User.ID,
-				ActorUsername: principal.User.Username,
-				Action:        "chat_skip",
-				Target:        chatIDStr,
-				Status:        store.AuditStatusFailed,
-				Error:         "invalid chat_id",
-				RequestID:     reqID,
-			})
-			writeAdminJSONError(w, http.StatusBadRequest, "invalid_chat_id", "chat_id must be a non-zero integer")
-			return
-		}
+		s.lastSent[a.Key] = now
+		due = append(due, a)
+	}
+	return due
+}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
+func notifyAdminsOnAlerts(bot *td.Client, alerts []operationalAlert) {
+	if len(alerts) == 0 {
+		return
+	}
+	due := defaultAdminAlerts.filterDue(alerts, adminClock().UTC())
+	if len(due) == 0 {
+		return
+	}
+	recipients := adminAlertRecipients()
+	if len(recipients) == 0 {
+		return
+	}
 
-		adminAuditHookMu.RLock()
-		skipFn := adminSkipHook
-		adminAuditHookMu.RUnlock()
+	var lines []string
+	for _, a := range due {
+		lines = append(lines, "• "+html.EscapeString(a.Message))
+	}
+	text := fmt.Sprintf("🔔 <b>Operational Alert</b>\n%s", strings.Join(lines, "\n"))
 
-		var skipErr error
-		if skipFn != nil {
-			skipErr = skipFn(ctx, bot, chatID)
-		} else {
-			if !room.ChatCache.IsActive(chatID) {
-				recordAdminAudit(r.Context(), store.AdminAuditLog{
-					ActorID:       principal.User.ID,
-					ActorUsername: principal.User.Username,
-					Action:        "chat_skip",
-					Target:        strconv.FormatInt(chatID, 10),
-					Params:        map[string]any{"chatId": chatID},
-					Status:        store.AuditStatusFailed,
-					Error:         "room is idle",
-					RequestID:     reqID,
-				})
-				writeAdminJSONError(w, http.StatusConflict, "room_idle", "no active playback in chat")
-				return
+	adminControlHookMu.RLock()
+	sender := adminAlertSenderHook
+	adminControlHookMu.RUnlock()
+
+	if bot == nil && sender == nil {
+		return
+	}
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("[AdminAlerts] Recovered panic sending owner/sudo DM", "panic", r)
 			}
-
-			errCh := make(chan error, 1)
-			go func() {
-				errCh <- PlayNext(bot, chatID)
-			}()
-			select {
-			case <-ctx.Done():
-				skipErr = ctx.Err()
-			case skipErr = <-errCh:
+		}()
+		for _, uid := range recipients {
+			if sender != nil {
+				if err := sender(bot, uid, text); err != nil {
+					slog.Warn("[AdminAlerts] Failed sending alert DM", "user_id", uid, "error", err)
+				}
+				continue
+			}
+			if _, err := bot.SendMessage(uid, text, &td.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+			}); err != nil {
+				slog.Warn("[AdminAlerts] Failed sending alert DM", "user_id", uid, "error", err)
 			}
 		}
-
-		if skipErr != nil {
-			recordAdminAudit(r.Context(), store.AdminAuditLog{
-				ActorID:       principal.User.ID,
-				ActorUsername: principal.User.Username,
-				Action:        "chat_skip",
-				Target:        strconv.FormatInt(chatID, 10),
-				Params:        map[string]any{"chatId": chatID},
-				Status:        store.AuditStatusFailed,
-				Error:         skipErr.Error(),
-				RequestID:     reqID,
-			})
-			writeAdminJSONError(w, http.StatusBadGateway, "skip_failed", skipErr.Error())
-			return
-		}
-
-		recordAdminAudit(r.Context(), store.AdminAuditLog{
-			ActorID:       principal.User.ID,
-			ActorUsername: principal.User.Username,
-			Action:        "chat_skip",
-			Target:        strconv.FormatInt(chatID, 10),
-			Params:        map[string]any{"chatId": chatID},
-			Status:        store.AuditStatusOK,
-			RequestID:     reqID,
-		})
-
-		writeAdminJSON(w, http.StatusOK, map[string]any{
-			"ok":        true,
-			"requestId": reqID,
-			"chatId":    chatID,
-		})
-	})
+	}()
 }

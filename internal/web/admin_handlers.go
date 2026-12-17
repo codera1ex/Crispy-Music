@@ -8,14 +8,17 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	td "github.com/AshokShau/gotdbot"
 	"github.com/codera1ex/crispy-music/internal/admin"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/config"
@@ -23,9 +26,10 @@ import (
 	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	gopsdisk "github.com/shirou/gopsutil/v3/disk"
+	gopsmem "github.com/shirou/gopsutil/v3/mem"
 )
 
-// ServeAdminHTML serves the dark-matte glassmorphic Admin Mini App page at /admin.
+// ServeAdminHTML serves the Admin Mini App page at /admin.
 func ServeAdminHTML(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/admin" && r.URL.Path != "/admin/" {
 		http.NotFound(w, r)
@@ -42,18 +46,23 @@ func ServeAdminHTML(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(content)
 }
 
-func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *AdminPrincipal) {
+func adminOverviewHandler(bot *td.Client, w http.ResponseWriter, r *http.Request, principal *AdminPrincipal) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	// 1. Users & Groups from MongoDB + Cache Index Count
+	var botID int64
+	if bot != nil && bot.Me() != nil {
+		botID = bot.Me().Id
+	}
+
+	// 1. Deduplicated unique Users & Groups from MongoDB + Cache Index Count
 	var usersCount, groupsCount int64
 	var cacheIndexCount int
 	dbAvailable := false
 	if store.Instance != nil {
 		dbAvailable = true
 		cacheIndexCount = store.Instance.CacheIndexCount()
-		if u, g, err := store.Instance.CountUsersAndGroups(ctx); err == nil {
+		if u, g, err := store.Instance.CountUsersAndGroups(ctx, botID); err == nil {
 			usersCount = u
 			groupsCount = g
 		}
@@ -80,6 +89,11 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 
 	// 3. Metrics snapshot (atomic counters + p50/p95 latencies)
 	metrics := admin.DefaultMetrics.Snapshot()
+	totalCacheOps := metrics.CacheHitsTotal + metrics.CacheMissesTotal
+	hitRate := 0.0
+	if totalCacheOps > 0 {
+		hitRate = math.Round((float64(metrics.CacheHitsTotal)/float64(totalCacheOps))*1000) / 10
+	}
 
 	// 4. Upstream configuration & health
 	upstream := map[string]any{
@@ -95,7 +109,7 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 		},
 	}
 
-	// 5. Assistant pool status (free / locked / banned + RestrictionTTL remaining)
+	// 5. Assistant pool status with real names/identities and active chats
 	pool := assistant.DefaultPool()
 	accounts := pool.Accounts()
 	restrictions := pool.ActiveRestrictions()
@@ -139,20 +153,41 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 		if !acc.CooldownUntil.IsZero() && now.Before(acc.CooldownUntil) {
 			cooldownSec = int64(acc.CooldownUntil.Sub(now).Seconds())
 		}
+
+		displayName := strings.TrimSpace(acc.Name)
+		if displayName == "" || strings.EqualFold(displayName, acc.ID) {
+			if acc.Username != "" {
+				displayName = "@" + acc.Username
+			} else if acc.UserID > 0 {
+				displayName = fmt.Sprintf("User %d", acc.UserID)
+			} else {
+				displayName = acc.ID
+			}
+		}
+
+		activeChatIDs := make([]int64, 0, len(acc.ActiveChats))
+		for cid, active := range acc.ActiveChats {
+			if active {
+				activeChatIDs = append(activeChatIDs, cid)
+			}
+		}
+		slices.Sort(activeChatIDs)
+
 		assistantItems = append(assistantItems, map[string]any{
 			"id":               acc.ID,
-			"name":             acc.Name,
+			"name":             displayName,
 			"username":         acc.Username,
 			"userId":           acc.UserID,
 			"status":           status,
 			"health":           string(acc.Health),
-			"activeChatsCount": len(acc.ActiveChats),
+			"activeChatsCount": len(activeChatIDs),
+			"activeChats":      activeChatIDs,
 			"cooldownSec":      cooldownSec,
 			"restrictions":     restList,
 		})
 	}
 
-	// 6. Disk usage on downloads/data path
+	// 6. Disk storage & system RAM
 	diskPath := strings.TrimSpace(config.DownloadsDir)
 	if diskPath == "" {
 		diskPath = "."
@@ -175,21 +210,40 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 		}
 	}
 
-	// 7. vc-bridge /health check (using VC_BRIDGE_TOKEN if configured)
-	bridgeInfo := map[string]any{
-		"configured": strings.TrimSpace(config.VCBridgeURL) != "",
-		"status":     "not_configured",
+	ramInfo := map[string]any{
+		"status": "unavailable",
 	}
-	if strings.TrimSpace(config.VCBridgeURL) != "" {
+	if vm, err := gopsmem.VirtualMemoryWithContext(ctx); err == nil && vm != nil {
+		ramInfo = map[string]any{
+			"status":      "ok",
+			"totalBytes":  vm.Total,
+			"usedBytes":   vm.Used,
+			"freeBytes":   vm.Available,
+			"usedPercent": math.Round(vm.UsedPercent*10) / 10,
+		}
+	}
+
+	// 7. vc-bridge /health & webhook status (using VC_BRIDGE_TOKEN if configured)
+	bridgeConfigured := strings.TrimSpace(config.VCBridgeURL) != ""
+	webhookTokenConfigured := strings.TrimSpace(config.VCBridgeToken) != ""
+	bridgeInfo := map[string]any{
+		"configured":      bridgeConfigured,
+		"tokenConfigured": webhookTokenConfigured,
+		"webhookEndpoint": "/api/vc/events",
+		"status":          "not_configured",
+	}
+	if bridgeConfigured {
 		drv := pool.Driver()
 		if bd, ok := drv.(*assistant.BridgeDriver); ok && bd != nil {
 			if health, err := bd.FetchHealth(ctx); err == nil && health != nil {
 				bridgeInfo = map[string]any{
-					"configured": true,
-					"status":     "healthy",
-					"ok":         health.OK,
-					"assistants": health.Assistants,
-					"started":    health.Started,
+					"configured":      true,
+					"tokenConfigured": webhookTokenConfigured,
+					"webhookEndpoint": "/api/vc/events",
+					"status":          "healthy",
+					"ok":              health.OK,
+					"assistants":      health.Assistants,
+					"started":         health.Started,
 				}
 			} else {
 				errMsg := "unreachable"
@@ -197,9 +251,11 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 					errMsg = err.Error()
 				}
 				bridgeInfo = map[string]any{
-					"configured": true,
-					"status":     "unreachable",
-					"error":      errMsg,
+					"configured":      true,
+					"tokenConfigured": webhookTokenConfigured,
+					"webhookEndpoint": "/api/vc/events",
+					"status":          "unreachable",
+					"error":           errMsg,
 				}
 			}
 		}
@@ -236,6 +292,10 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 		}
 	}
 
+	// 9. Evaluate real operational alerts and notify owner/sudo DMs (deduplicated + cooldown)
+	alerts := collectOperationalAlerts(bridgeInfo["status"] == "unreachable")
+	notifyAdminsOnAlerts(bot, alerts)
+
 	writeAdminJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"generatedAt": now.UTC().Format(time.RFC3339),
@@ -257,6 +317,7 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 			"indexedCount": cacheIndexCount,
 			"hits":         metrics.CacheHitsTotal,
 			"misses":       metrics.CacheMissesTotal,
+			"hitRate":      hitRate,
 		},
 		"metrics":  metrics,
 		"upstream": upstream,
@@ -268,39 +329,9 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 			"items":  assistantItems,
 		},
 		"disk":    diskInfo,
+		"ram":     ramInfo,
 		"bridge":  bridgeInfo,
 		"cookies": cookieMeta,
-	})
-}
-
-func adminErrorsHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal) {
-	level := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
-	if level == "" {
-		level = "ALL"
-	}
-	if level != "ALL" && level != "WARN" && level != "ERROR" {
-		writeAdminJSONError(w, http.StatusBadRequest, "invalid_level", "level must be ALL, WARN, or ERROR")
-		return
-	}
-
-	limit := 100
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			limit = parsed
-		}
-	}
-	if limit > admin.DefaultLogBufferCapacity {
-		limit = admin.DefaultLogBufferCapacity
-	}
-
-	entries := admin.DefaultLogBuffer.Query(level, limit)
-	writeAdminJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"level":    level,
-		"limit":    limit,
-		"capacity": admin.DefaultLogBufferCapacity,
-		"count":    len(entries),
-		"entries":  entries,
 	})
 }
 

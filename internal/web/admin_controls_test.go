@@ -13,72 +13,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
 	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/store"
 )
 
-type mockAuditStore struct {
-	mu      sync.Mutex
-	entries []store.AdminAuditLog
-}
-
-func (m *mockAuditStore) RecordAudit(_ context.Context, entry store.AdminAuditLog) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if entry.ID == "" {
-		entry.ID = "aud_test"
-	}
-	if entry.TS.IsZero() {
-		entry.TS = time.Now().UTC()
-	}
-	m.entries = append([]store.AdminAuditLog{entry}, m.entries...)
-	return nil
-}
-
-func (m *mockAuditStore) ListAuditLogs(_ context.Context, f store.AuditLogFilter) ([]store.AdminAuditLog, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	limit := store.ClampAuditLimit(f.Limit)
-	var out []store.AdminAuditLog
-	for _, e := range m.entries {
-		if f.Action != "" && e.Action != f.Action {
-			continue
-		}
-		if f.Status != "" && e.Status != f.Status {
-			continue
-		}
-		if f.ActorID > 0 && e.ActorID != f.ActorID {
-			continue
-		}
-		if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
-			if !strings.Contains(strings.ToLower(e.Action), q) &&
-				!strings.Contains(strings.ToLower(e.Target), q) &&
-				!strings.Contains(strings.ToLower(e.RequestID), q) {
-				continue
-			}
-		}
-		if f.Before != nil && !e.TS.Before(*f.Before) {
-			continue
-		}
-		out = append(out, e)
-		if len(out) >= limit {
-			break
-		}
-	}
-	next := ""
-	if len(out) == limit {
-		next = out[len(out)-1].TS.UTC().Format(time.RFC3339Nano)
-	}
-	return out, next, nil
-}
-
-func TestAdminControlsAuthAndAudit(t *testing.T) {
+func TestAdminControlAndOverviewEndpoints(t *testing.T) {
 	prevToken := config.Token
 	prevOwner := config.OwnerId
 	prevDevs := append([]int64(nil), config.DEVS...)
@@ -86,15 +29,14 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 		config.Token = prevToken
 		config.OwnerId = prevOwner
 		config.DEVS = prevDevs
-		adminAuditHookMu.Lock()
-		adminAuditHook = nil
-		adminFlushHook = nil
+		adminControlHookMu.Lock()
 		adminLeaveHook = nil
-		adminAuditHookMu.Unlock()
+		adminAlertSenderHook = nil
+		adminControlHookMu.Unlock()
 		adminClock = time.Now
-		cacheFlushMu.Lock()
-		lastCacheFlush = time.Time{}
-		cacheFlushMu.Unlock()
+		defaultAdminAlerts.mu.Lock()
+		defaultAdminAlerts.lastSent = make(map[string]time.Time)
+		defaultAdminAlerts.mu.Unlock()
 	})
 
 	const botToken = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
@@ -102,16 +44,27 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 	config.OwnerId = 1001
 	config.DEVS = []int64{1001, 2002}
 
-	mockStore := &mockAuditStore{}
-	adminAuditHookMu.Lock()
-	adminAuditHook = mockStore
-	adminFlushHook = func() int { return 7 }
 	var leftChats []int64
+	var dmMu sync.Mutex
+	dmSent := make(map[int64]int)
+	dmDone := make(chan struct{}, 4)
+
+	adminControlHookMu.Lock()
 	adminLeaveHook = func(_ context.Context, _ *td.Client, chatID int64) error {
 		leftChats = append(leftChats, chatID)
 		return nil
 	}
-	adminAuditHookMu.Unlock()
+	adminAlertSenderHook = func(_ *td.Client, userID int64, _ string) error {
+		dmMu.Lock()
+		dmSent[userID]++
+		dmMu.Unlock()
+		select {
+		case dmDone <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	adminControlHookMu.Unlock()
 
 	now := time.Now().UTC()
 	adminClock = func() time.Time { return now }
@@ -124,11 +77,15 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 		path    string
 		handler http.HandlerFunc
 	}{
-		{http.MethodGet, "/api/admin/audit", requireAdminAuth(adminAuditHandler)},
-		{http.MethodGet, "/api/admin/controls/state", requireAdminAuth(adminControlsStateHandler)},
-		{http.MethodPost, "/api/admin/controls/maintenance", requireAdminWriteAuth(adminMaintenanceHandler)},
-		{http.MethodPost, "/api/admin/controls/cache/flush", requireAdminWriteAuth(adminCacheFlushHandler)},
-		{http.MethodPost, "/api/admin/controls/chats/-100123/leave", adminLeaveChatHandler(nil)},
+		{http.MethodGet, "/api/admin/overview", requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+			adminOverviewHandler(nil, w, r, p)
+		})},
+		{http.MethodGet, "/api/admin/control/state", requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+			adminControlStateHandler(nil, w, r, p)
+		})},
+		{http.MethodPost, "/api/admin/control/maintenance", requireAdminWriteAuth(adminMaintenanceHandler)},
+		{http.MethodPost, "/api/admin/control/chats/-100123/leave", adminLeaveChatHandler(nil)},
+		{http.MethodGet, "/api/admin/chats", requireAdminAuth(adminChatsHandler)},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		rec := httptest.NewRecorder()
@@ -139,7 +96,7 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 	}
 
 	// 2. Sudo user attempting write action must return 403
-	sudoReq := httptest.NewRequest(http.MethodPost, "/api/admin/controls/maintenance", bytes.NewBufferString(`{"enabled":true,"reason":"test"}`))
+	sudoReq := httptest.NewRequest(http.MethodPost, "/api/admin/control/maintenance", bytes.NewBufferString(`{"enabled":true,"reason":"test"}`))
 	sudoReq.Header.Set(adminInitDataHeader, sudoInit)
 	sudoRec := httptest.NewRecorder()
 	requireAdminWriteAuth(adminMaintenanceHandler).ServeHTTP(sudoRec, sudoReq)
@@ -147,8 +104,8 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 		t.Fatalf("expected 403 for sudo write, got %d", sudoRec.Code)
 	}
 
-	// 3. Owner maintenance toggle writes audit entry
-	maintReq := httptest.NewRequest(http.MethodPost, "/api/admin/controls/maintenance", bytes.NewBufferString(`{"enabled":true,"reason":"deploy window"}`))
+	// 3. Owner maintenance toggle updates state
+	maintReq := httptest.NewRequest(http.MethodPost, "/api/admin/control/maintenance", bytes.NewBufferString(`{"enabled":true,"reason":"deploy window"}`))
 	maintReq.Header.Set(adminInitDataHeader, ownerInit)
 	maintRec := httptest.NewRecorder()
 	requireAdminWriteAuth(adminMaintenanceHandler).ServeHTTP(maintRec, maintReq)
@@ -159,25 +116,8 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 		t.Fatalf("unexpected maintenance state: %+v", GetMaintenanceState())
 	}
 
-	// 4. Owner cache flush succeeds, second call within 15s returns 429
-	flushReq1 := httptest.NewRequest(http.MethodPost, "/api/admin/controls/cache/flush", nil)
-	flushReq1.Header.Set(adminInitDataHeader, ownerInit)
-	flushRec1 := httptest.NewRecorder()
-	requireAdminWriteAuth(adminCacheFlushHandler).ServeHTTP(flushRec1, flushReq1)
-	if flushRec1.Code != http.StatusOK {
-		t.Fatalf("expected 200 for first cache flush, got %d", flushRec1.Code)
-	}
-
-	flushReq2 := httptest.NewRequest(http.MethodPost, "/api/admin/controls/cache/flush", nil)
-	flushReq2.Header.Set(adminInitDataHeader, ownerInit)
-	flushRec2 := httptest.NewRecorder()
-	requireAdminWriteAuth(adminCacheFlushHandler).ServeHTTP(flushRec2, flushReq2)
-	if flushRec2.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 for second cache flush within 15s, got %d", flushRec2.Code)
-	}
-
-	// 5. Owner leave chat triggers hook and writes audit entry
-	leaveReq := httptest.NewRequest(http.MethodPost, "/api/admin/controls/chats/-100998877/leave", nil)
+	// 4. Owner leave chat triggers hook
+	leaveReq := httptest.NewRequest(http.MethodPost, "/api/admin/control/chats/-100998877/leave", nil)
 	leaveReq.Header.Set(adminInitDataHeader, ownerInit)
 	leaveRec := httptest.NewRecorder()
 	adminLeaveChatHandler(nil).ServeHTTP(leaveRec, leaveReq)
@@ -188,23 +128,49 @@ func TestAdminControlsAuthAndAudit(t *testing.T) {
 		t.Fatalf("unexpected leftChats: %v", leftChats)
 	}
 
-	// 6. Audit endpoint returns recorded entries
-	auditReq := httptest.NewRequest(http.MethodGet, "/api/admin/audit?limit=10", nil)
-	auditReq.Header.Set(adminInitDataHeader, ownerInit)
-	auditRec := httptest.NewRecorder()
-	requireAdminAuth(adminAuditHandler).ServeHTTP(auditRec, auditReq)
-	if auditRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for audit list, got %d", auditRec.Code)
+	// 5. Control state returns real runtime/rooms/health/alerts AND triggers owner+sudo alert DMs once
+	ctrlReq := httptest.NewRequest(http.MethodGet, "/api/admin/control/state", nil)
+	ctrlReq.Header.Set(adminInitDataHeader, ownerInit)
+	ctrlRec := httptest.NewRecorder()
+	requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+		adminControlStateHandler(nil, w, r, p)
+	}).ServeHTTP(ctrlRec, ctrlReq)
+	if ctrlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for control state, got %d", ctrlRec.Code)
 	}
-	var auditResp struct {
-		OK      bool                  `json:"ok"`
-		Count   int                   `json:"count"`
-		Entries []store.AdminAuditLog `json:"entries"`
+	var ctrlResp struct {
+		OK      bool `json:"ok"`
+		Runtime struct {
+			Goroutines int `json:"goroutines"`
+		} `json:"runtime"`
+		Alerts []string `json:"alerts"`
 	}
-	if err := json.Unmarshal(auditRec.Body.Bytes(), &auditResp); err != nil {
-		t.Fatalf("failed decoding audit response: %v", err)
+	if err := json.Unmarshal(ctrlRec.Body.Bytes(), &ctrlResp); err != nil {
+		t.Fatalf("failed decoding control state: %v", err)
 	}
-	if !auditResp.OK || auditResp.Count != 4 {
-		t.Fatalf("expected 4 audit entries (maintenance, flush ok, flush denied, leave), got %+v", auditResp)
+	if !ctrlResp.OK || ctrlResp.Runtime.Goroutines <= 0 || len(ctrlResp.Alerts) == 0 {
+		t.Fatalf("unexpected control state response: %+v", ctrlResp)
+	}
+
+	// Wait for the 2 async alert DMs (owner 1001 + sudo 2002)
+	for range 2 {
+		select {
+		case <-dmDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for owner/sudo alert DMs")
+		}
+	}
+
+	// Second call within cooldown should NOT re-send DMs
+	ctrlRec2 := httptest.NewRecorder()
+	requireAdminAuth(func(w http.ResponseWriter, r *http.Request, p *AdminPrincipal) {
+		adminControlStateHandler(nil, w, r, p)
+	}).ServeHTTP(ctrlRec2, ctrlReq)
+	time.Sleep(50 * time.Millisecond)
+
+	dmMu.Lock()
+	defer dmMu.Unlock()
+	if dmSent[1001] != 1 || dmSent[2002] != 1 {
+		t.Fatalf("expected deduplicated alert DMs (1 each), got %+v", dmSent)
 	}
 }

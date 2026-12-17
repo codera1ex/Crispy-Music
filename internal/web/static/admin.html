@@ -9,9 +9,9 @@
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
-    <span class="ambient-orb orb-lavender"></span>
-    <span class="ambient-orb orb-peach"></span>
-    <span class="ambient-orb orb-rose"></span>
+    <span class="ambient-orb orb-sakura"></span>
+    <span class="ambient-orb orb-blush"></span>
+    <span class="ambient-orb orb-berry"></span>
     <span class="glass-bubble bubble-1"></span>
     <span class="glass-bubble bubble-2"></span>
     <span class="glass-bubble bubble-3"></span>
@@ -26,7 +26,7 @@
         <div class="brand-mark">♪</div>
         <div>
           <h1>Melody」✕「Music」♪</h1>
-          <p class="subtitle">@MelodyMusicxbot · Admin Control</p>
+          <p class="subtitle">@MelodyMusicxbot · Admin</p>
         </div>
       </div>
       <div class="header-right">
@@ -42,10 +42,7 @@
 
     <nav class="tabs glass-card" aria-label="Admin sections">
       <button class="tab-btn active" data-tab="overview" type="button">Overview</button>
-      <button class="tab-btn" data-tab="ops" type="button">Ops</button>
-      <button class="tab-btn" data-tab="controls" type="button">Controls</button>
-      <button class="tab-btn" data-tab="audit" type="button">Audit Log</button>
-      <button class="tab-btn" data-tab="errors" type="button">Errors</button>
+      <button class="tab-btn" data-tab="control" type="button">Control</button>
       <button class="tab-btn" data-tab="chats" type="button">Chats</button>
     </nav>
 
@@ -55,7 +52,7 @@
         <article class="glass-card kpi-card">
           <span class="kpi-label">Users / Groups</span>
           <div class="kpi-value" id="kpi-entities">—</div>
-          <span class="kpi-meta" id="kpi-entities-meta">MongoDB</span>
+          <span class="kpi-meta" id="kpi-entities-meta">Unique MongoDB</span>
         </article>
         <article class="glass-card kpi-card">
           <span class="kpi-label">Active VCs</span>
@@ -69,7 +66,7 @@
         </article>
         <article class="glass-card kpi-card">
           <span class="kpi-label">Indexed Cache</span>
-          <div class="kpi-value accent-violet" id="kpi-cache-count">—</div>
+          <div class="kpi-value accent-berry" id="kpi-cache-count">—</div>
           <span class="kpi-meta" id="kpi-cache-rate">Hit Rate: —</span>
         </article>
       </div>
@@ -132,7 +129,7 @@
 
         <article class="glass-card section-card">
           <div class="section-head">
-            <h2>Infra &amp; Cookies</h2>
+            <h2>Infra, RAM &amp; Webhook</h2>
           </div>
           <div id="infra-list" class="kv-list"></div>
         </article>
@@ -147,107 +144,62 @@
       </article>
     </section>
 
-    <!-- OPS TAB -->
-    <section id="tab-ops" class="tab-panel">
-      <div id="ops-toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-      <div class="kpi-grid">
-        <article class="glass-card kpi-card">
-          <span class="kpi-label">Uptime</span>
-          <div class="kpi-value" id="ops-uptime">—</div>
-          <span class="kpi-meta" id="ops-goversion">Go</span>
-        </article>
-        <article class="glass-card kpi-card">
-          <span class="kpi-label">Goroutines</span>
-          <div class="kpi-value accent-rose" id="ops-goroutines">—</div>
-          <span class="kpi-meta" id="ops-gc">GC: —</span>
-        </article>
-        <article class="glass-card kpi-card">
-          <span class="kpi-label">Heap Inuse</span>
-          <div class="kpi-value accent-emerald" id="ops-heap">—</div>
-          <span class="kpi-meta" id="ops-sys">Sys: —</span>
-        </article>
-        <article class="glass-card kpi-card">
-          <span class="kpi-label">Active Rooms</span>
-          <div class="kpi-value accent-violet" id="ops-rooms-count">—</div>
-          <span class="kpi-meta" id="ops-queued-count">Queued: —</span>
-        </article>
-      </div>
-
-      <article class="glass-card section-card">
-        <div class="section-head">
-          <h2>Operational Alerts &amp; Flags</h2>
-          <span id="ops-sessions-badge" class="chip">0 sessions</span>
-        </div>
-        <div id="ops-alerts-list" class="stack-list"></div>
-      </article>
-
-      <article class="glass-card section-card">
-        <div class="section-head">
-          <h2>Active Rooms &amp; Safe Skip</h2>
-          <span class="chip">Owner Only</span>
-        </div>
-        <div class="toolbar">
-          <input id="ops-skip-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Skip active room by chat ID (e.g. -1001234567890)" />
-          <button id="ops-skip-manual-btn" class="action-btn danger-btn" type="button">Skip Track</button>
-        </div>
-        <div id="ops-rooms-list" class="stack-list"></div>
-      </article>
-    </section>
-
-    <!-- CONTROLS TAB -->
-    <section id="tab-controls" class="tab-panel">
+    <!-- CONTROL TAB -->
+    <section id="tab-control" class="tab-panel">
       <div id="toast-container" class="toast hidden" role="status" aria-live="polite"></div>
 
       <article class="glass-card section-card">
         <div class="section-head">
-          <h2>Runtime State</h2>
+          <h2>Control</h2>
           <span id="ctrl-maint-badge" class="badge badge-muted">NORMAL</span>
         </div>
-        <div id="ctrl-state-grid" class="kpi-grid">
+        <div class="kpi-grid">
           <div class="kv-row">
             <span class="kpi-label">Uptime</span>
             <strong id="ctrl-uptime">—</strong>
+            <span class="row-sub" id="ctrl-goversion">Go</span>
           </div>
           <div class="kv-row">
-            <span class="kpi-label">Active Calls</span>
-            <strong id="ctrl-active-calls">—</strong>
+            <span class="kpi-label">Goroutines</span>
+            <strong id="ctrl-goroutines">—</strong>
+            <span class="row-sub" id="ctrl-gc">GC: —</span>
           </div>
           <div class="kv-row">
-            <span class="kpi-label">VC Bridge</span>
-            <strong id="ctrl-bridge-flag">—</strong>
+            <span class="kpi-label">RAM / Heap</span>
+            <strong id="ctrl-ram">—</strong>
+            <span class="row-sub" id="ctrl-heap">Heap: —</span>
           </div>
           <div class="kv-row">
-            <span class="kpi-label">TypeTube / Cache</span>
-            <strong id="ctrl-other-flags">—</strong>
+            <span class="kpi-label">Rooms / Queued</span>
+            <strong id="ctrl-rooms-queued">—</strong>
+            <span class="row-sub" id="ctrl-bridge-health">Bridge: —</span>
           </div>
         </div>
       </article>
 
       <article class="glass-card section-card">
         <div class="section-head">
-          <h2>Runtime Maintenance Flag</h2>
-          <span class="chip">Owner Only</span>
+          <h2>Operational Alerts &amp; Flags</h2>
+          <span class="chip">Owner/Sudo DM</span>
         </div>
-        <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can update the runtime maintenance flag.</p>
-        <div class="control-form">
-          <label class="toggle-row" for="ctrl-maint-toggle">
-            <span>Enable Maintenance Flag</span>
-            <input id="ctrl-maint-toggle" type="checkbox" />
-          </label>
-          <input id="ctrl-maint-reason" class="search-input" type="text" maxlength="240" placeholder="Optional maintenance reason..." />
-          <button id="ctrl-maint-save" class="action-btn primary-btn" type="button">Apply Maintenance Flag</button>
-        </div>
+        <div id="ctrl-alerts-list" class="stack-list"></div>
       </article>
 
       <div class="two-col">
         <article class="glass-card section-card">
           <div class="section-head">
-            <h2>Lookup Cache</h2>
-            <span class="chip">1 / 15s</span>
+            <h2>Runtime Maintenance Flag</h2>
+            <span class="chip">Owner Only</span>
           </div>
-          <p class="muted-meta">Clears in-memory search and metadata lookup cache.</p>
-          <button id="ctrl-flush-btn" class="action-btn" type="button">Flush Cache</button>
+          <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can update the runtime maintenance flag.</p>
+          <div class="control-form">
+            <label class="toggle-row" for="ctrl-maint-toggle">
+              <span>Enable Maintenance Flag</span>
+              <input id="ctrl-maint-toggle" type="checkbox" />
+            </label>
+            <input id="ctrl-maint-reason" class="search-input" type="text" maxlength="240" placeholder="Optional maintenance reason..." />
+            <button id="ctrl-maint-save" class="action-btn primary-btn" type="button">Apply Maintenance Flag</button>
+          </div>
         </article>
 
         <article class="glass-card section-card">
@@ -255,6 +207,7 @@
             <h2>Leave Chat</h2>
             <span class="chip">5s Timeout</span>
           </div>
+          <p class="muted-meta">Instructs the bot to leave a group chat cleanly.</p>
           <div class="control-form">
             <input id="ctrl-leave-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Target chat ID (e.g. -1001234567890)" />
             <button id="ctrl-leave-btn" class="action-btn danger-btn" type="button">Leave Chat</button>
@@ -263,61 +216,16 @@
       </div>
     </section>
 
-    <!-- AUDIT LOG TAB -->
-    <section id="tab-audit" class="tab-panel">
-      <article class="glass-card section-card">
-        <div class="toolbar">
-          <div class="filter-group">
-            <select id="audit-action-filter" class="select-input" aria-label="Filter by action">
-              <option value="">All Actions</option>
-              <option value="maintenance.toggle">maintenance.toggle</option>
-              <option value="cache.flush">cache.flush</option>
-              <option value="chat.leave">chat.leave</option>
-              <option value="chat_skip">chat_skip</option>
-            </select>
-            <select id="audit-status-filter" class="select-input" aria-label="Filter by status">
-              <option value="">All Statuses</option>
-              <option value="ok">ok</option>
-              <option value="failed">failed</option>
-              <option value="denied">denied</option>
-            </select>
-          </div>
-          <button id="audit-refresh-btn" class="action-btn" type="button">Refresh</button>
-        </div>
-        <div class="toolbar">
-          <input id="audit-query-filter" class="search-input" type="search" placeholder="Search action, target, or request ID..." />
-          <input id="audit-actor-filter" class="search-input" style="max-width: 170px;" type="text" inputmode="numeric" placeholder="Actor ID..." />
-          <button id="audit-search-btn" class="action-btn" type="button">Filter</button>
-        </div>
-        <div id="audit-feed" class="stack-list"></div>
-        <div class="pagination">
-          <span id="audit-count" class="muted-meta">0 entries</span>
-          <button id="audit-more-btn" class="page-btn hidden" type="button">Load Older</button>
-        </div>
-      </article>
-    </section>
-
-    <!-- ERRORS TAB -->
-    <section id="tab-errors" class="tab-panel">
-      <article class="glass-card section-card">
-        <div class="toolbar">
-          <div class="filter-group" role="group" aria-label="Log level filter">
-            <button class="filter-btn active" data-level="ALL" type="button">ALL</button>
-            <button class="filter-btn" data-level="ERROR" type="button">ERROR</button>
-            <button class="filter-btn" data-level="WARN" type="button">WARN</button>
-          </div>
-          <span class="muted-meta" id="errors-count">0 entries</span>
-        </div>
-        <div id="errors-feed" class="stack-list"></div>
-      </article>
-    </section>
-
     <!-- CHATS TAB -->
     <section id="tab-chats" class="tab-panel">
       <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Chats</h2>
+          <span class="chip" id="chats-total-chip">0 groups</span>
+        </div>
         <div class="toolbar">
           <input id="chats-search" class="search-input" type="search" placeholder="Search chat ID..." />
-          <button id="chats-search-btn" class="action-btn" type="button">Search</button>
+          <button id="chats-search-btn" class="action-btn primary-btn" type="button">Search</button>
         </div>
 
         <div id="active-vcs-block" class="sub-block hidden">
