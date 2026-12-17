@@ -1,8 +1,8 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
 	"html"
 
 	"github.com/AshokShau/gotdbot"

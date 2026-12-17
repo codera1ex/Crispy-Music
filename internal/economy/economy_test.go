@@ -1,0 +1,335 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package economy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestParallelCreditRoundRewardIdempotency(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	store := NewStore(nil, cfg)
+
+	const workers = 50
+	var wg sync.WaitGroup
+	var creditedCount atomic.Int32
+	var alreadyCount atomic.Int32
+	errCh := make(chan error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := store.CreditRoundReward(context.Background(), CreditRequest{
+				RewardID:       "wg:-100111-1:9001",
+				UserID:         9001,
+				ChatID:         -100111,
+				GameID:         "-100111-1",
+				RequestedCoins: 10,
+				Reason:         "wordgrid_round_reward",
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if res.Credited == 10 && !res.AlreadyCredited {
+				creditedCount.Add(1)
+			} else if res.AlreadyCredited {
+				alreadyCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("CreditRoundReward failed: %v", err)
+	}
+
+	if creditedCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 credit across %d parallel calls, got %d", workers, creditedCount.Load())
+	}
+	if alreadyCount.Load() != workers-1 {
+		t.Fatalf("expected %d AlreadyCredited responses, got %d", workers-1, alreadyCount.Load())
+	}
+
+	w, err := store.GetWallet(context.Background(), 9001)
+	if err != nil || w.Balance != 10 {
+		t.Fatalf("expected wallet balance=10, got %+v err=%v", w, err)
+	}
+}
+
+func TestConcurrentDailyCapRaceAndLedgerClamping(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.DailyCoinCap = 60
+	store := NewStore(nil, cfg)
+
+	ctx := context.Background()
+	// Seed user to 55 / 60 daily coins across 6 rounds.
+	for i := 1; i <= 5; i++ {
+		if _, err := store.CreditRoundReward(ctx, CreditRequest{
+			RewardID:       fmt.Sprintf("seed-%d", i),
+			UserID:         777,
+			ChatID:         -100222,
+			GameID:         fmt.Sprintf("g-%d", i),
+			RequestedCoins: 10,
+		}); err != nil {
+			t.Fatalf("seed #%d failed: %v", i, err)
+		}
+	}
+	if _, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "seed-6",
+		UserID:         777,
+		ChatID:         -100222,
+		GameID:         "g-6",
+		RequestedCoins: 5,
+	}); err != nil {
+		t.Fatalf("seed-6 failed: %v", err)
+	}
+
+	// Fire two simultaneous +10 rewards from different games when only 5 daily quota remains.
+	var wg sync.WaitGroup
+	results := make([]CreditResult, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = store.CreditRoundReward(ctx, CreditRequest{
+				RewardID:       fmt.Sprintf("race-g-%d", idx),
+				UserID:         777,
+				ChatID:         -100222,
+				GameID:         fmt.Sprintf("race-%d", idx),
+				RequestedCoins: 10,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("race #%d failed: %v", i, err)
+		}
+	}
+
+	totalNew := results[0].Credited + results[1].Credited
+	if totalNew != 5 {
+		t.Fatalf("expected total credited across race to clamp strictly to 5, got %d (%+v, %+v)", totalNew, results[0], results[1])
+	}
+
+	w, err := store.GetWallet(ctx, 777)
+	if err != nil {
+		t.Fatalf("GetWallet failed: %v", err)
+	}
+	if w.DailyEarned != 60 || w.Balance != 60 {
+		t.Fatalf("expected DailyEarned=60 Balance=60, got daily=%d balance=%d", w.DailyEarned, w.Balance)
+	}
+
+	entries, err := store.GetLedger(ctx, 777, 10)
+	if err != nil {
+		t.Fatalf("GetLedger failed: %v", err)
+	}
+	var raceSum int64
+	for _, e := range entries {
+		if e.RewardID == "race-g-0" || e.RewardID == "race-g-1" {
+			raceSum += e.Amount
+		}
+	}
+	if raceSum != 5 {
+		t.Fatalf("expected ledger entries for race to record clamped total 5, got %d", raceSum)
+	}
+}
+
+func TestSpendIdempotencyInsufficientBalanceAndFrozen(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	store := NewStore(nil, cfg)
+	ctx := context.Background()
+
+	if _, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "init-1",
+		UserID:         501,
+		ChatID:         -100333,
+		GameID:         "g-init",
+		RequestedCoins: 10,
+	}); err != nil {
+		t.Fatalf("CreditRoundReward failed: %v", err)
+	}
+
+	// Valid spend + idempotent repeat.
+	res1, err := store.Spend(ctx, SpendRequest{
+		RewardID: "spend-badge-1",
+		UserID:   501,
+		Amount:   6,
+		Reason:   "badge_purchase",
+	})
+	if err != nil || res1.Debited != 6 || res1.Balance != 4 {
+		t.Fatalf("expected debited=6 balance=4, got %+v err=%v", res1, err)
+	}
+	res2, err := store.Spend(ctx, SpendRequest{
+		RewardID: "spend-badge-1",
+		UserID:   501,
+		Amount:   6,
+		Reason:   "badge_purchase",
+	})
+	if err != nil || !res2.AlreadyApplied || res2.Balance != 4 {
+		t.Fatalf("expected AlreadyApplied=true balance=4, got %+v err=%v", res2, err)
+	}
+
+	// Insufficient balance rejected without going negative.
+	if _, err := store.Spend(ctx, SpendRequest{
+		RewardID: "spend-badge-2",
+		UserID:   501,
+		Amount:   10,
+		Reason:   "badge_purchase",
+	}); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("expected ErrInsufficientBalance, got %v", err)
+	}
+
+	// Frozen wallet blocks both Spend and CreditRoundReward.
+	if err := store.FreezeWallet(ctx, 501, "abuse_check"); err != nil {
+		t.Fatalf("FreezeWallet failed: %v", err)
+	}
+	if _, err := store.Spend(ctx, SpendRequest{
+		RewardID: "spend-badge-3",
+		UserID:   501,
+		Amount:   1,
+		Reason:   "badge_purchase",
+	}); !errors.Is(err, ErrWalletFrozen) {
+		t.Fatalf("expected ErrWalletFrozen on Spend, got %v", err)
+	}
+	creditRes, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "frozen-credit",
+		UserID:         501,
+		ChatID:         -100333,
+		GameID:         "g-frozen",
+		RequestedCoins: 5,
+	})
+	if err != nil || !creditRes.Frozen || creditRes.Credited != 0 {
+		t.Fatalf("expected Frozen=true Credited=0, got %+v err=%v", creditRes, err)
+	}
+
+	_ = time.Second // keep time imported cleanly if extended
+}
+
+func TestHintSpendIdempotencyAndInsufficientBalance(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.HintCost = 5
+	store := NewStore(nil, cfg)
+
+	// Credit 7 coins so 1 hint (5 coins) succeeds and a 2nd distinct hint fails with ErrInsufficientBalance.
+	if _, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "hint-seed-credit",
+		UserID:         701,
+		ChatID:         -100555,
+		GameID:         "g-hint-1",
+		RequestedCoins: 7,
+	}); err != nil {
+		t.Fatalf("CreditRoundReward failed: %v", err)
+	}
+
+	res1, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:1",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	})
+	if err != nil || res1.AlreadyApplied || res1.Balance != 2 {
+		t.Fatalf("unexpected first hint spend result: %+v err=%v", res1, err)
+	}
+
+	// Double-tap with the same deterministic key must be idempotent and not charge again.
+	resDup, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:1",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	})
+	if err != nil || !resDup.AlreadyApplied || resDup.Balance != 2 {
+		t.Fatalf("unexpected duplicate hint spend result: %+v err=%v", resDup, err)
+	}
+
+	// Second hint with only 2 coins left must fail with ErrInsufficientBalance.
+	if _, err := store.Spend(ctx, SpendRequest{
+		RewardID: "hint:g-hint-1:701:2",
+		UserID:   701,
+		Amount:   cfg.HintCost,
+		Reason:   "wordgrid_hint",
+	}); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("expected ErrInsufficientBalance, got %v", err)
+	}
+}
+
+func TestBypassCapsForDuelPayoutAndRefund(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.DailyCoinCap = 10
+	cfg.ChatDailyCoinCap = 10
+	store := NewStore(nil, cfg)
+
+	// Hit both personal DailyCoinCap (10) and ChatDailyCoinCap (10).
+	r0, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "cap-fill-801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "g-cap",
+		RequestedCoins: 10,
+	})
+	if err != nil || r0.Credited != 10 {
+		t.Fatalf("expected initial 10 coins credited, got %+v err=%v", r0, err)
+	}
+
+	// Normal round reward must be clamped to 0.
+	rClamped, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "clamped-801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "g-cap-2",
+		RequestedCoins: 5,
+	})
+	if err != nil || rClamped.Credited != 0 || (!rClamped.CappedByDaily && !rClamped.CappedByChat) {
+		t.Fatalf("expected normal reward clamped to 0, got %+v err=%v", rClamped, err)
+	}
+
+	// Duel payout / refund with BypassCaps=true must credit full 40 coins without clamping.
+	rBypass, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "duel_payout:d1:801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "d1",
+		RequestedCoins: 40,
+		Reason:         "duel_payout",
+		BypassCaps:     true,
+	})
+	if err != nil || rBypass.Credited != 40 || rBypass.Balance != 50 {
+		t.Fatalf("expected BypassCaps=true to credit 40 (bal=50), got %+v err=%v", rBypass, err)
+	}
+
+	// Duplicate idempotency key with BypassCaps=true must NOT double-credit.
+	rDup, err := store.CreditRoundReward(ctx, CreditRequest{
+		RewardID:       "duel_payout:d1:801",
+		UserID:         801,
+		ChatID:         -100901,
+		GameID:         "d1",
+		RequestedCoins: 40,
+		Reason:         "duel_payout",
+		BypassCaps:     true,
+	})
+	if err != nil || !rDup.AlreadyCredited || rDup.Credited != 0 || rDup.Balance != 50 {
+		t.Fatalf("expected duplicate BypassCaps credit to be idempotent, got %+v err=%v", rDup, err)
+	}
+}

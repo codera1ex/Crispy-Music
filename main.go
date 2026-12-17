@@ -133,6 +133,7 @@ func main() {
 	web.RegisterRoutes(client, cleanupScheduler.CancelChat)
 
 	manager.Idle()
+	bot.ShutdownWordGrid()
 	stopCleanup()
 	_ = store.Instance.Close()
 	client.Logger.Info("The bot is shutting down...")

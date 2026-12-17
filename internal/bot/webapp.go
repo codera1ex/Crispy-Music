@@ -157,7 +157,9 @@ func webAppCommandHandler(c *td.Client, m *td.Message) error {
 }
 
 func isGroupRoomVerified(chatID int64) bool {
-	if chatID >= 0 { return true }
+	if chatID >= 0 {
+		return true
+	}
 	instance, err := store.Instance.GetTelegramChatInstance(chatID)
 	return err == nil && strings.TrimSpace(instance) != ""
 }

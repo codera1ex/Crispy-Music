@@ -7,11 +7,11 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"

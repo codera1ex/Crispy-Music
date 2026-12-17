@@ -183,7 +183,9 @@ func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64)
 	var row2 []td.InlineKeyboardButton
 	if botUsername != "" {
 		vd := "webapp_verify:np:0"
-		if paused { vd = "webapp_verify:np:1" }
+		if paused {
+			vd = "webapp_verify:np:1"
+		}
 		row2 = append(row2, roomActionButton("ᴏᴘᴇɴ ʀᴏᴏᴍ", vd, botUsername, chatID))
 	}
 	row2 = append(row2, autoplayBtn)
@@ -218,7 +220,9 @@ func queuedTrackKeyboard(paused bool, botUsername string, chatID int64) *td.Repl
 	}
 	if botUsername != "" {
 		vd := "webapp_verify:q:0"
-		if paused { vd = "webapp_verify:q:1" }
+		if paused {
+			vd = "webapp_verify:q:1"
+		}
 		row2 = append(row2, roomActionButton("• ᴏᴘᴇɴ ʀᴏᴏᴍ •", vd, botUsername, chatID))
 	}
 

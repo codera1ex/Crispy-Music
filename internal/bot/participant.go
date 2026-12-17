@@ -7,12 +7,12 @@
 package bot
 
 import (
+	"fmt"
 	"github.com/codera1ex/crispy-music/internal/assistant"
-	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/web"
-	"fmt"
 	"html"
 	"log/slog"
 	"strconv"
@@ -248,7 +248,9 @@ func stripChannelPrefix(chatID int64) int64 {
 }
 
 func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
-	if client == nil || chatID >= 0 { return }
+	if client == nil || chatID >= 0 {
+		return
+	}
 	botName, botUsername := botIdentity(client)
 	caption := fmt.Sprintf(
 		"🎧 <b>%s</b> · ᴄᴏɴɴᴇᴄᴛᴇᴅ\n\n<blockquote><b>✦ ɢᴇᴛᴛɪɴɢ sᴛᴀʀᴛᴇᴅ</b>\n"+
@@ -262,18 +264,24 @@ func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
 	if banner != "" && isAnimatedBanner(banner) {
 		if _, err := client.SendAnimation(chatID, bannerInputFile(banner), &gotdbot.SendAnimationOpts{
 			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
-		}); err == nil { return }
+		}); err == nil {
+			return
+		}
 	}
 	if banner != "" {
 		if _, err := client.SendPhoto(chatID, bannerInputFile(banner), &gotdbot.SendPhotoOpts{
 			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
-		}); err == nil { return }
+		}); err == nil {
+			return
+		}
 	}
 	_, _ = client.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: markup})
 }
 
 func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
-	if config.LoggerId == 0 { return }
+	if config.LoggerId == 0 {
+		return
+	}
 	title := "Unknown Group"
 	if ch, err := client.GetChat(chatID); err == nil && ch != nil && strings.TrimSpace(ch.Title) != "" {
 		title = html.EscapeString(strings.TrimSpace(ch.Title))
@@ -283,12 +291,20 @@ func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
 }
 
 func sendCookieExpiryAlert(c *gotdbot.Client, cookieFile, reason string) {
-	if c == nil { return }
+	if c == nil {
+		return
+	}
 	target := config.LoggerId
-	if target == 0 { target = config.OwnerId }
-	if target == 0 { return }
+	if target == 0 {
+		target = config.OwnerId
+	}
+	if target == 0 {
+		return
+	}
 	fileInfo := "none (no cookie file active)"
-	if strings.TrimSpace(cookieFile) != "" { fileInfo = html.EscapeString(cookieFile) + " (auto-removed)" }
+	if strings.TrimSpace(cookieFile) != "" {
+		fileInfo = html.EscapeString(cookieFile) + " (auto-removed)"
+	}
 	text := fmt.Sprintf(
 		"⚠️ <b>ʏᴏᴜᴛᴜʙᴇ ᴄᴏᴏᴋɪᴇs ᴇxᴘɪʀᴇᴅ</b>\n\n<blockquote>✦ <b>ʀᴇᴀsᴏɴ :-</b> %s\n✦ <b>ꜰɪʟᴇ :-</b> <code>%s</code>\n\n"+
 			"Upload a fresh <code>cookies.txt</code> into <code>data/</code> and set <code>COOKIES_PATH=data/cookies.txt</code>.</blockquote>",

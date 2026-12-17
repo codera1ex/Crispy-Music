@@ -398,17 +398,17 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 
 	token := newBroadcastToken()
 	pending := &pendingBroadcast{
-		Token:           token,
-		RequesterID:     m.SenderID(),
-		Audience:        audience,
-		AudienceLabel:   audienceLabel,
-		ModeLabel:       modeLabel,
-		ForwardMode:     reply != nil && forwardMode,
-		PinMode:         pinMode,
-		InlineText:      inlineText,
-		Targets:         targets,
-		GroupSet:        groupSet,
-		ExpiresAt:       time.Now().Add(10 * time.Minute),
+		Token:         token,
+		RequesterID:   m.SenderID(),
+		Audience:      audience,
+		AudienceLabel: audienceLabel,
+		ModeLabel:     modeLabel,
+		ForwardMode:   reply != nil && forwardMode,
+		PinMode:       pinMode,
+		InlineText:    inlineText,
+		Targets:       targets,
+		GroupSet:      groupSet,
+		ExpiresAt:     time.Now().Add(10 * time.Minute),
 	}
 	if reply != nil {
 		pending.SourceChatID = reply.ChatId
