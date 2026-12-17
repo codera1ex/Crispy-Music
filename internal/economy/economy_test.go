@@ -333,3 +333,180 @@ func TestBypassCapsForDuelPayoutAndRefund(t *testing.T) {
 		t.Fatalf("expected duplicate BypassCaps credit to be idempotent, got %+v err=%v", rDup, err)
 	}
 }
+
+func TestV01ContextExpiryMidCreditRetryAndDailyCap(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	cfg.DailyCoinCap = 12
+	store := NewStore(nil, cfg)
+
+	expCtx, cancel := context.WithCancel(context.Background())
+	store.beforeWalletApplyHook = func(_ context.Context) error {
+		cancel()
+		return expCtx.Err()
+	}
+
+	_, err := store.CreditRoundReward(expCtx, CreditRequest{
+		RewardID:       "v01-exp-1",
+		UserID:         9101,
+		ChatID:         -1009101,
+		GameID:         "g-exp",
+		RequestedCoins: 10,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on mid-credit expiry, got %v", err)
+	}
+	store.beforeWalletApplyHook = nil
+
+	// Ledger entry must remain pending, and wallet balance must still be 0.
+	entries, _ := store.GetLedger(context.Background(), 9101, 5)
+	if len(entries) != 1 || entries[0].Status != LedgerStatusPending {
+		t.Fatalf("expected 1 pending ledger entry, got %+v", entries)
+	}
+	w0, _ := store.GetWallet(context.Background(), 9101)
+	if w0.Balance != 0 {
+		t.Fatalf("expected balance=0 before retry, got %d", w0.Balance)
+	}
+
+	// Retry with fresh context must credit exactly once and mark applied.
+	r1, err := store.CreditRoundReward(context.Background(), CreditRequest{
+		RewardID:       "v01-exp-1",
+		UserID:         9101,
+		ChatID:         -1009101,
+		GameID:         "g-exp",
+		RequestedCoins: 10,
+	})
+	if err != nil || r1.Credited != 10 || r1.AlreadyCredited {
+		t.Fatalf("expected retry to credit 10 once, got %+v err=%v", r1, err)
+	}
+
+	// Second retry must return AlreadyCredited=true without exceeding daily cap.
+	r2, err := store.CreditRoundReward(context.Background(), CreditRequest{
+		RewardID:       "v01-exp-1",
+		UserID:         9101,
+		ChatID:         -1009101,
+		GameID:         "g-exp",
+		RequestedCoins: 10,
+	})
+	if err != nil || !r2.AlreadyCredited || r2.Credited != 0 {
+		t.Fatalf("expected AlreadyCredited=true on second retry, got %+v err=%v", r2, err)
+	}
+
+	// Next distinct reward must be clamped by DailyCoinCap=12 (only +2 allowed).
+	r3, err := store.CreditRoundReward(context.Background(), CreditRequest{
+		RewardID:       "v01-exp-2",
+		UserID:         9101,
+		ChatID:         -1009101,
+		GameID:         "g-exp-2",
+		RequestedCoins: 10,
+	})
+	if err != nil || r3.Credited != 2 || r3.Balance != 12 || !r3.CappedByDaily {
+		t.Fatalf("expected daily cap clamp to +2 (bal=12), got %+v err=%v", r3, err)
+	}
+}
+
+func TestV01CrashBetweenLedgerAndWalletRecoversViaReconcile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	store := NewStore(nil, cfg)
+
+	oldTime := time.Now().UTC().Add(-2 * time.Minute)
+	store.memMu.Lock()
+	// 1. Legacy entry missing status: must be treated as applied and NEVER re-credited.
+	store.memLedgerIdx["legacy-9102"] = len(store.memLedger)
+	store.memLedger = append(store.memLedger, LedgerEntry{
+		RewardID:  "legacy-9102",
+		UserID:    9102,
+		ChatID:    -1009102,
+		Type:      "credit",
+		Amount:    10,
+		Reason:    "wordgrid_round_reward",
+		Status:    "",
+		CreatedAt: oldTime,
+	})
+	// 2. Crash-orphaned pending entry older than 1 minute: must reconcile and credit once.
+	store.memLedgerIdx["pending-9102"] = len(store.memLedger)
+	store.memLedger = append(store.memLedger, LedgerEntry{
+		RewardID:  "pending-9102",
+		UserID:    9102,
+		ChatID:    -1009102,
+		Type:      "credit",
+		Amount:    7,
+		Reason:    "wordgrid_round_reward",
+		Status:    LedgerStatusPending,
+		CreatedAt: oldTime,
+	})
+	store.memMu.Unlock()
+
+	rep, err := store.ReconcilePendingCredits(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("ReconcilePendingCredits failed: %v", err)
+	}
+	if rep.Scanned != 1 || rep.Reconciled != 1 || rep.Failed != 0 {
+		t.Fatalf("expected scanned=1 reconciled=1 failed=0, got %+v", rep)
+	}
+
+	w, err := store.GetWallet(context.Background(), 9102)
+	if err != nil || w.Balance != 7 {
+		t.Fatalf("expected balance=7 (only pending entry credited, legacy skipped), got %+v err=%v", w, err)
+	}
+
+	// Second reconcile sweep must find 0 pending entries.
+	rep2, err := store.ReconcilePendingCredits(context.Background(), time.Minute)
+	if err != nil || rep2.Scanned != 0 {
+		t.Fatalf("expected 0 pending entries on second reconcile, got %+v err=%v", rep2, err)
+	}
+}
+
+func TestV01FiftyParallelPendingCreditsOnce(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CoinsEnabled = true
+	store := NewStore(nil, cfg)
+
+	// Seed a pending ledger entry as if a previous attempt crashed before wallet update.
+	store.memMu.Lock()
+	store.memLedgerIdx["race-pending-9103"] = len(store.memLedger)
+	store.memLedger = append(store.memLedger, LedgerEntry{
+		RewardID:  "race-pending-9103",
+		UserID:    9103,
+		ChatID:    -1009103,
+		Type:      "credit",
+		Amount:    8,
+		Reason:    "wordgrid_round_reward",
+		Status:    LedgerStatusPending,
+		CreatedAt: time.Now().UTC(),
+	})
+	store.memMu.Unlock()
+
+	const workers = 50
+	var wg sync.WaitGroup
+	var creditedCount atomic.Int32
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := store.CreditRoundReward(context.Background(), CreditRequest{
+				RewardID:       "race-pending-9103",
+				UserID:         9103,
+				ChatID:         -1009103,
+				RequestedCoins: 8,
+			})
+			if err != nil {
+				t.Errorf("CreditRoundReward failed: %v", err)
+				return
+			}
+			if res.Credited == 8 && !res.AlreadyCredited {
+				creditedCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if creditedCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 credit across %d parallel pending retries, got %d", workers, creditedCount.Load())
+	}
+	w, _ := store.GetWallet(context.Background(), 9103)
+	if w.Balance != 8 {
+		t.Fatalf("expected balance=8, got %d", w.Balance)
+	}
+}
