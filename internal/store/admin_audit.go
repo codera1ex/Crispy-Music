@@ -267,3 +267,13 @@ func (db *Database) ListAuditLogs(ctx context.Context, f AuditLogFilter) ([]Admi
 	}
 	return items, nextBefore, nil
 }
+
+// CacheIndexCount returns the total number of indexed entries in the VPS file cache index.
+func (db *Database) CacheIndexCount() int {
+	if db == nil || db.cacheIndex == nil {
+		return 0
+	}
+	db.cacheIndex.mu.RLock()
+	defer db.cacheIndex.mu.RUnlock()
+	return len(db.cacheIndex.byKey)
+}

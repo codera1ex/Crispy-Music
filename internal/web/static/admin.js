@@ -4,8 +4,8 @@
     tg.ready();
     tg.expand();
     try {
-      tg.setHeaderColor("#090d16");
-      tg.setBackgroundColor("#090d16");
+      tg.setHeaderColor("#fff5f7");
+      tg.setBackgroundColor("#fff5f7");
     } catch (_) {}
   }
 
@@ -138,12 +138,17 @@
     }, 4500);
   }
 
-  function renderOverview(data) {
+  function applyRoleBadge(role) {
     const roleEl = document.getElementById("role-badge");
-    const role = (data.principal && data.principal.role) || "unknown";
-    state.role = role;
-    roleEl.textContent = role.toUpperCase();
-    roleEl.className = `badge ${role === "owner" ? "badge-owner" : role === "sudo" ? "badge-sudo" : "badge-muted"}`;
+    if (!roleEl) return;
+    const normalized = (role || "unknown").toLowerCase();
+    state.role = normalized;
+    roleEl.textContent = normalized.toUpperCase();
+    roleEl.className = `badge ${normalized === "owner" ? "badge-owner" : normalized === "sudo" ? "badge-sudo" : "badge-muted"}`;
+  }
+
+  function renderOverview(data) {
+    applyRoleBadge((data.principal && data.principal.role) || "unknown");
 
     const ent = data.entities || {};
     document.getElementById("kpi-entities").textContent = `${ent.usersCount ?? 0} / ${ent.groupsCount ?? 0}`;
@@ -155,12 +160,18 @@
     document.getElementById("kpi-songs").textContent = String(m.songsPlayedTotal ?? 0);
     document.getElementById("kpi-songs-24h").textContent = `24h: ${m.songsPlayed24h ?? 0}`;
 
-    const hits = m.cacheHitsTotal ?? 0;
-    const misses = m.cacheMissesTotal ?? 0;
+    const cache = data.cache || {};
+    const indexedCount = cache.indexedCount ?? 0;
+    const hits = cache.hits ?? m.cacheHitsTotal ?? 0;
+    const misses = cache.misses ?? m.cacheMissesTotal ?? 0;
     const totalCache = hits + misses;
     const rate = totalCache > 0 ? `${((hits / totalCache) * 100).toFixed(1)}%` : "—";
-    document.getElementById("kpi-cache").textContent = `${hits} / ${misses}`;
+
+    document.getElementById("kpi-cache-count").textContent = String(indexedCount);
     document.getElementById("kpi-cache-rate").textContent = `Hit Rate: ${rate}`;
+    document.getElementById("cache-qty-indexed").textContent = String(indexedCount);
+    document.getElementById("cache-qty-hits").textContent = String(hits);
+    document.getElementById("cache-qty-misses").textContent = String(misses);
 
     const setLat = (id, nId, stat) => {
       const s = stat || {};
@@ -267,80 +278,9 @@
     }).join("");
   }
 
-  function renderErrors(data) {
-    const entries = data.entries || [];
-    document.getElementById("errors-count").textContent = `${entries.length} / ${data.capacity ?? 500} entries`;
-    if (entries.length === 0) {
-      document.getElementById("errors-feed").innerHTML = `<div class="list-row"><span class="muted-meta">No ${escapeHTML(state.errorLevel)} log entries in ring buffer.</span></div>`;
-      return;
-    }
-    document.getElementById("errors-feed").innerHTML = entries.map((e) => {
-      const badgeCls = e.level === "ERROR" ? "badge-err" : "badge-warn";
-      const attrs = e.attrs && Object.keys(e.attrs).length > 0
-        ? `<pre class="code-attrs">${escapeHTML(JSON.stringify(e.attrs))}</pre>`
-        : "";
-      return `
-        <div class="list-row">
-          <div class="row-top">
-            <span class="badge ${badgeCls}">${escapeHTML(e.level)}</span>
-            <span class="muted-meta">${escapeHTML(new Date(e.time).toLocaleString())}</span>
-          </div>
-          <div class="kv-key">${escapeHTML(e.msg)}</div>
-          ${attrs}
-        </div>
-      `;
-    }).join("");
-  }
-
-  function renderChats(data) {
-    const activeVCs = data.activeVCs || [];
-    const activeBlock = document.getElementById("active-vcs-block");
-    if (activeVCs.length > 0) {
-      activeBlock.classList.remove("hidden");
-      document.getElementById("active-vcs-list").innerHTML = activeVCs.map((vc) => `
-        <div class="list-row">
-          <div class="row-top">
-            <span class="kv-key">${escapeHTML(vc.chatId)}</span>
-            <span class="badge badge-owner">${escapeHTML(vc.engine || vc.state)}</span>
-          </div>
-          <div class="row-sub">${escapeHTML(vc.trackTitle || "No track metadata")} ${vc.assistantId ? `· ${escapeHTML(vc.assistantId)}` : ""}</div>
-        </div>
-      `).join("");
-    } else {
-      activeBlock.classList.add("hidden");
-    }
-
-    const chats = data.chats || [];
-    state.chatsTotal = data.total ?? 0;
-    const totalPages = Math.max(1, Math.ceil(state.chatsTotal / state.chatsLimit));
-    document.getElementById("chats-page-info").textContent = `Page ${state.chatsPage} / ${totalPages} (${state.chatsTotal} total)`;
-    document.getElementById("chats-prev").disabled = state.chatsPage <= 1;
-    document.getElementById("chats-next").disabled = state.chatsPage >= totalPages;
-
-    if (chats.length === 0) {
-      document.getElementById("chats-list").innerHTML = `<div class="list-row"><span class="muted-meta">No chats matched.</span></div>`;
-      return;
-    }
-
-    document.getElementById("chats-list").innerHTML = chats.map((c) => `
-      <div class="list-row">
-        <div class="row-top">
-          <span class="kv-key">${escapeHTML(c.chatId)}</span>
-          <span class="badge ${c.active ? "badge-sudo" : "badge-muted"}">${c.active ? escapeHTML(c.engine || "ACTIVE") : "IDLE"}</span>
-        </div>
-        <div class="row-sub">adminMode: ${escapeHTML(c.adminMode || "default")} · adminPlay: ${Boolean(c.adminPlay)}${c.trackTitle ? ` · ${escapeHTML(c.trackTitle)}` : ""}</div>
-      </div>
-    `).join("");
-  }
-
   function renderOps(data) {
     if (data.role) {
-      state.role = data.role;
-      const roleEl = document.getElementById("role-badge");
-      if (roleEl) {
-        roleEl.textContent = data.role.toUpperCase();
-        roleEl.className = `badge ${data.role === "owner" ? "badge-owner" : data.role === "sudo" ? "badge-sudo" : "badge-muted"}`;
-      }
+      applyRoleBadge(data.role);
     }
     const rt = data.runtime || {};
     const mem = rt.memory || {};
@@ -396,7 +336,7 @@
             <button class="action-btn danger-btn ops-skip-room-btn" data-chatid="${escapeHTML(rm.chatId)}" type="button" ${isOwner ? "" : "disabled"}>Skip</button>
           </div>
         </div>
-        <div class="row-sub">${escapeHTML(rm.playingTitle || "No track")} · queue: ${rm.queueLength ?? 0} · autoplay: ${rm.autoplay ? "on" : "off"}</div>
+        <div class="row-sub">queue: ${rm.queueLength ?? 0} · autoplay: ${rm.autoplay ? "on" : "off"}</div>
       </div>
     `).join("");
 
@@ -407,7 +347,7 @@
 
   function renderControlsState(data) {
     if (data.role) {
-      state.role = data.role;
+      applyRoleBadge(data.role);
     }
     const maint = data.maintenance || {};
     const badge = document.getElementById("ctrl-maint-badge");
@@ -426,7 +366,7 @@
 
     const isOwner = state.role === "owner";
     document.getElementById("ctrl-owner-note").textContent = isOwner
-      ? "Owner role verified. Changes take effect immediately and are recorded in the Audit Log."
+      ? "Owner role verified. Changes update runtime state and are recorded in the Audit Log."
       : "Read-only view (sudo). Write controls require Owner role.";
     document.getElementById("ctrl-maint-save").disabled = !isOwner;
     document.getElementById("ctrl-flush-btn").disabled = !isOwner;
@@ -451,7 +391,7 @@
     document.getElementById("audit-feed").innerHTML = state.auditEntries.map((e) => {
       const badgeCls = e.status === "ok" ? "badge-sudo" : e.status === "denied" ? "badge-warn" : "badge-err";
       const actor = e.actorUsername ? `@${e.actorUsername}` : `id:${e.actorId}`;
-      const errLine = e.error ? `<div class="row-sub" style="color:#fecdd3;">Error: ${escapeHTML(e.error)}</div>` : "";
+      const errLine = e.error ? `<div class="row-sub" style="color:#9f1239;">Error: ${escapeHTML(e.error)}</div>` : "";
       const detailObj = {
         id: e.id || "",
         requestId: e.requestId || "",
@@ -486,6 +426,72 @@
     if (append && state.auditNextBefore) qs.set("before", state.auditNextBefore);
     const data = await apiGet(`/api/admin/audit?${qs.toString()}`);
     renderAudit(data, append);
+  }
+
+  function renderErrors(data) {
+    const entries = data.entries || [];
+    document.getElementById("errors-count").textContent = `${entries.length} / ${data.capacity ?? 500} entries`;
+    if (entries.length === 0) {
+      document.getElementById("errors-feed").innerHTML = `<div class="list-row"><span class="muted-meta">No ${escapeHTML(state.errorLevel)} log entries in ring buffer.</span></div>`;
+      return;
+    }
+    document.getElementById("errors-feed").innerHTML = entries.map((e) => {
+      const badgeCls = e.level === "ERROR" ? "badge-err" : "badge-warn";
+      const attrs = e.attrs && Object.keys(e.attrs).length > 0
+        ? `<pre class="code-attrs">${escapeHTML(JSON.stringify(e.attrs))}</pre>`
+        : "";
+      return `
+        <div class="list-row">
+          <div class="row-top">
+            <span class="badge ${badgeCls}">${escapeHTML(e.level)}</span>
+            <span class="muted-meta">${escapeHTML(new Date(e.time).toLocaleString())}</span>
+          </div>
+          <div class="kv-key">${escapeHTML(e.msg)}</div>
+          ${attrs}
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderChats(data) {
+    const activeVCs = data.activeVCs || [];
+    const activeBlock = document.getElementById("active-vcs-block");
+    if (activeVCs.length > 0) {
+      activeBlock.classList.remove("hidden");
+      document.getElementById("active-vcs-list").innerHTML = activeVCs.map((vc) => `
+        <div class="list-row">
+          <div class="row-top">
+            <span class="kv-key">${escapeHTML(vc.chatId)}</span>
+            <span class="badge badge-owner">${escapeHTML(vc.engine || vc.state)}</span>
+          </div>
+          <div class="row-sub">state: ${escapeHTML(vc.state || "active")}${vc.assistantId ? ` · assistant: ${escapeHTML(vc.assistantId)}` : ""}</div>
+        </div>
+      `).join("");
+    } else {
+      activeBlock.classList.add("hidden");
+    }
+
+    const chats = data.chats || [];
+    state.chatsTotal = data.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(state.chatsTotal / state.chatsLimit));
+    document.getElementById("chats-page-info").textContent = `Page ${state.chatsPage} / ${totalPages} (${state.chatsTotal} total)`;
+    document.getElementById("chats-prev").disabled = state.chatsPage <= 1;
+    document.getElementById("chats-next").disabled = state.chatsPage >= totalPages;
+
+    if (chats.length === 0) {
+      document.getElementById("chats-list").innerHTML = `<div class="list-row"><span class="muted-meta">No chats matched.</span></div>`;
+      return;
+    }
+
+    document.getElementById("chats-list").innerHTML = chats.map((c) => `
+      <div class="list-row">
+        <div class="row-top">
+          <span class="kv-key">${escapeHTML(c.chatId)}</span>
+          <span class="badge ${c.active ? "badge-sudo" : "badge-muted"}">${c.active ? escapeHTML(c.engine || "ACTIVE") : "IDLE"}</span>
+        </div>
+        <div class="row-sub">adminMode: ${escapeHTML(c.adminMode || "default")} · adminPlay: ${Boolean(c.adminPlay)}</div>
+      </div>
+    `).join("");
   }
 
   async function loadCurrentTab() {

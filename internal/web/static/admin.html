@@ -3,12 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Crispy Music · Admin Control</title>
+  <title>Melody」✕「Music」♪ · Admin</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/static/admin.css" />
 </head>
 <body>
-  <div class="bubble-layer" aria-hidden="true">
+  <div class="ambient-bg" aria-hidden="true">
+    <span class="ambient-orb orb-lavender"></span>
+    <span class="ambient-orb orb-peach"></span>
+    <span class="ambient-orb orb-rose"></span>
     <span class="glass-bubble bubble-1"></span>
     <span class="glass-bubble bubble-2"></span>
     <span class="glass-bubble bubble-3"></span>
@@ -20,10 +23,10 @@
   <main class="shell">
     <header class="topbar glass-card">
       <div class="brand">
-        <div class="brand-dot"></div>
+        <div class="brand-mark">♪</div>
         <div>
-          <h1>Admin Control</h1>
-          <p class="subtitle">Operations &amp; Audit · Phase 3</p>
+          <h1>Melody」✕「Music」♪</h1>
+          <p class="subtitle">@MelodyMusicxbot · Admin Control</p>
         </div>
       </div>
       <div class="header-right">
@@ -56,7 +59,7 @@
         </article>
         <article class="glass-card kpi-card">
           <span class="kpi-label">Active VCs</span>
-          <div class="kpi-value accent-cyan" id="kpi-active-vcs">—</div>
+          <div class="kpi-value accent-rose" id="kpi-active-vcs">—</div>
           <span class="kpi-meta" id="kpi-web-rooms">Web Rooms: —</span>
         </article>
         <article class="glass-card kpi-card">
@@ -65,11 +68,35 @@
           <span class="kpi-meta" id="kpi-songs-24h">24h: —</span>
         </article>
         <article class="glass-card kpi-card">
-          <span class="kpi-label">Cache Hit / Miss</span>
-          <div class="kpi-value" id="kpi-cache">—</div>
+          <span class="kpi-label">Indexed Cache</span>
+          <div class="kpi-value accent-violet" id="kpi-cache-count">—</div>
           <span class="kpi-meta" id="kpi-cache-rate">Hit Rate: —</span>
         </article>
       </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Cache Quantities</h2>
+          <span class="chip">Counts Only</span>
+        </div>
+        <div class="latency-grid">
+          <div class="latency-item">
+            <span class="lat-label">Indexed Entries</span>
+            <strong id="cache-qty-indexed">—</strong>
+            <small>cache_index.json</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">Cache Hits</span>
+            <strong id="cache-qty-hits">—</strong>
+            <small>runtime + rollup</small>
+          </div>
+          <div class="latency-item">
+            <span class="lat-label">Cache Misses</span>
+            <strong id="cache-qty-misses">—</strong>
+            <small>runtime + rollup</small>
+          </div>
+        </div>
+      </article>
 
       <article class="glass-card section-card">
         <div class="section-head">
@@ -80,17 +107,17 @@
           <div class="latency-item">
             <span class="lat-label">Search</span>
             <strong id="lat-search">—</strong>
-            <small id="lat-search-n">0 samples</small>
+            <small id="lat-search-n">No samples yet</small>
           </div>
           <div class="latency-item">
             <span class="lat-label">Download</span>
             <strong id="lat-download">—</strong>
-            <small id="lat-download-n">0 samples</small>
+            <small id="lat-download-n">No samples yet</small>
           </div>
           <div class="latency-item">
             <span class="lat-label">VC Join</span>
             <strong id="lat-vcjoin">—</strong>
-            <small id="lat-vcjoin-n">0 samples</small>
+            <small id="lat-vcjoin-n">No samples yet</small>
           </div>
         </div>
       </article>
@@ -132,7 +159,7 @@
         </article>
         <article class="glass-card kpi-card">
           <span class="kpi-label">Goroutines</span>
-          <div class="kpi-value accent-cyan" id="ops-goroutines">—</div>
+          <div class="kpi-value accent-rose" id="ops-goroutines">—</div>
           <span class="kpi-meta" id="ops-gc">GC: —</span>
         </article>
         <article class="glass-card kpi-card">
@@ -142,7 +169,7 @@
         </article>
         <article class="glass-card kpi-card">
           <span class="kpi-label">Active Rooms</span>
-          <div class="kpi-value" id="ops-rooms-count">—</div>
+          <div class="kpi-value accent-violet" id="ops-rooms-count">—</div>
           <span class="kpi-meta" id="ops-queued-count">Queued: —</span>
         </article>
       </div>
@@ -161,7 +188,7 @@
           <span class="chip">Owner Only</span>
         </div>
         <div class="toolbar">
-          <input id="ops-skip-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Skip track by chat ID (e.g. -1001234567890)" />
+          <input id="ops-skip-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Skip active room by chat ID (e.g. -1001234567890)" />
           <button id="ops-skip-manual-btn" class="action-btn danger-btn" type="button">Skip Track</button>
         </div>
         <div id="ops-rooms-list" class="stack-list"></div>
@@ -205,11 +232,11 @@
         <p class="muted-meta" id="ctrl-owner-note">Only the configured Owner can update the runtime maintenance flag.</p>
         <div class="control-form">
           <label class="toggle-row" for="ctrl-maint-toggle">
-            <span>Enable Maintenance Mode</span>
+            <span>Enable Maintenance Flag</span>
             <input id="ctrl-maint-toggle" type="checkbox" />
           </label>
           <input id="ctrl-maint-reason" class="search-input" type="text" maxlength="240" placeholder="Optional maintenance reason..." />
-          <button id="ctrl-maint-save" class="action-btn primary-btn" type="button">Apply Maintenance State</button>
+          <button id="ctrl-maint-save" class="action-btn primary-btn" type="button">Apply Maintenance Flag</button>
         </div>
       </article>
 
@@ -289,7 +316,7 @@
     <section id="tab-chats" class="tab-panel">
       <article class="glass-card section-card">
         <div class="toolbar">
-          <input id="chats-search" class="search-input" type="search" placeholder="Search chat ID or active track..." />
+          <input id="chats-search" class="search-input" type="search" placeholder="Search chat ID..." />
           <button id="chats-search-btn" class="action-btn" type="button">Search</button>
         </div>
 

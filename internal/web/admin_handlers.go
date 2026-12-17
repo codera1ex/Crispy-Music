@@ -46,11 +46,13 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	// 1. Users & Groups from MongoDB
+	// 1. Users & Groups from MongoDB + Cache Index Count
 	var usersCount, groupsCount int64
+	var cacheIndexCount int
 	dbAvailable := false
 	if store.Instance != nil {
 		dbAvailable = true
+		cacheIndexCount = store.Instance.CacheIndexCount()
 		if u, g, err := store.Instance.CountUsersAndGroups(ctx); err == nil {
 			usersCount = u
 			groupsCount = g
@@ -251,6 +253,11 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 			"activeWebRooms":   activeWebRooms,
 			"activeCacheRooms": activeCacheRooms,
 		},
+		"cache": map[string]any{
+			"indexedCount": cacheIndexCount,
+			"hits":         metrics.CacheHitsTotal,
+			"misses":       metrics.CacheMissesTotal,
+		},
 		"metrics":  metrics,
 		"upstream": upstream,
 		"assistants": map[string]any{
@@ -327,14 +334,12 @@ func adminChatsHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal
 					continue
 				}
 				activeByChat[doc.ChatID] = doc
-				if q == "" || strings.Contains(strconv.FormatInt(doc.ChatID, 10), q) || strings.Contains(strings.ToLower(doc.Track.Title), strings.ToLower(q)) {
+				if q == "" || strings.Contains(strconv.FormatInt(doc.ChatID, 10), q) {
 					activeList = append(activeList, map[string]any{
 						"chatId":      doc.ChatID,
 						"engine":      string(doc.Engine),
 						"state":       string(doc.State),
 						"assistantId": doc.AssistantID,
-						"trackTitle":  doc.Track.Title,
-						"trackId":     doc.Track.TrackID,
 						"updatedAt":   doc.UpdatedAt.UTC().Format(time.RFC3339),
 					})
 				}
@@ -358,10 +363,8 @@ func adminChatsHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal
 		activeDoc := activeByChat[ch.ID]
 		isActive := activeDoc != nil
 		engine := ""
-		trackTitle := ""
 		if activeDoc != nil {
 			engine = string(activeDoc.Engine)
-			trackTitle = activeDoc.Track.Title
 		}
 		items = append(items, map[string]any{
 			"chatId":      ch.ID,
@@ -370,7 +373,6 @@ func adminChatsHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal
 			"chatEnabled": ch.ChatEnabled,
 			"active":      isActive,
 			"engine":      engine,
-			"trackTitle":  trackTitle,
 		})
 	}
 

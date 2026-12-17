@@ -55,27 +55,15 @@ func adminOpsSnapshotHandler(w http.ResponseWriter, r *http.Request, principal *
 		if len(roomItems) >= 50 {
 			continue
 		}
-		playing := room.ChatCache.GetPlayingTrack(cid)
-		playingTitle := ""
-		playingTrackID := ""
-		artist := ""
-		if playing != nil {
-			playingTitle = playing.Name
-			playingTrackID = playing.TrackID
-			artist = playing.Channel
-		}
 		engine := ""
 		if doc := activeSessionByChat[cid]; doc != nil {
 			engine = string(doc.Engine)
 		}
 		roomItems = append(roomItems, map[string]any{
-			"chatId":         cid,
-			"playingTitle":   playingTitle,
-			"playingTrackId": playingTrackID,
-			"artist":         artist,
-			"queueLength":    len(queue),
-			"autoplay":       room.ChatCache.GetAutoplay(cid),
-			"engine":         engine,
+			"chatId":      cid,
+			"queueLength": len(queue),
+			"autoplay":    room.ChatCache.GetAutoplay(cid),
+			"engine":      engine,
 		})
 	}
 
