@@ -148,6 +148,20 @@ func adminAuditHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal
 		return
 	}
 
+	var actorID int64
+	if rawActor := strings.TrimSpace(r.URL.Query().Get("actor_id")); rawActor != "" {
+		parsedActor, err := strconv.ParseInt(rawActor, 10, 64)
+		if err != nil || parsedActor <= 0 {
+			writeAdminJSONError(w, http.StatusBadRequest, "invalid_actor_id", "actor_id must be a positive integer")
+			return
+		}
+		actorID = parsedActor
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > 120 {
+		q = q[:120]
+	}
+
 	var before *time.Time
 	if rawBefore := strings.TrimSpace(r.URL.Query().Get("before")); rawBefore != "" {
 		t, err := time.Parse(time.RFC3339Nano, rawBefore)
@@ -174,10 +188,12 @@ func adminAuditHandler(w http.ResponseWriter, r *http.Request, _ *AdminPrincipal
 	}
 
 	entries, nextBefore, err := backend.ListAuditLogs(ctx, store.AuditLogFilter{
-		Limit:  limit,
-		Action: action,
-		Status: status,
-		Before: before,
+		Limit:   limit,
+		Action:  action,
+		Status:  status,
+		ActorID: actorID,
+		Query:   q,
+		Before:  before,
 	})
 	if err != nil {
 		writeAdminJSONError(w, http.StatusInternalServerError, "audit_query_failed", "failed to query audit logs")

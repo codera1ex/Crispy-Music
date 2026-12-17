@@ -14,7 +14,7 @@
         <div class="brand-dot"></div>
         <div>
           <h1>Admin Control</h1>
-          <p class="subtitle">Operations &amp; Audit · Phase 2</p>
+          <p class="subtitle">Operations &amp; Audit · Phase 3</p>
         </div>
       </div>
       <div class="header-right">
@@ -30,6 +30,7 @@
 
     <nav class="tabs glass-card" aria-label="Admin sections">
       <button class="tab-btn active" data-tab="overview" type="button">Overview</button>
+      <button class="tab-btn" data-tab="ops" type="button">Ops</button>
       <button class="tab-btn" data-tab="controls" type="button">Controls</button>
       <button class="tab-btn" data-tab="audit" type="button">Audit Log</button>
       <button class="tab-btn" data-tab="errors" type="button">Errors</button>
@@ -107,6 +108,54 @@
           <div id="assistant-summary" class="pill-row"></div>
         </div>
         <div id="assistant-list" class="stack-list"></div>
+      </article>
+    </section>
+
+    <!-- OPS TAB -->
+    <section id="tab-ops" class="tab-panel">
+      <div id="ops-toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <div class="kpi-grid">
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Uptime</span>
+          <div class="kpi-value" id="ops-uptime">—</div>
+          <span class="kpi-meta" id="ops-goversion">Go</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Goroutines</span>
+          <div class="kpi-value accent-cyan" id="ops-goroutines">—</div>
+          <span class="kpi-meta" id="ops-gc">GC: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Heap Inuse</span>
+          <div class="kpi-value accent-emerald" id="ops-heap">—</div>
+          <span class="kpi-meta" id="ops-sys">Sys: —</span>
+        </article>
+        <article class="glass-card kpi-card">
+          <span class="kpi-label">Active Rooms</span>
+          <div class="kpi-value" id="ops-rooms-count">—</div>
+          <span class="kpi-meta" id="ops-queued-count">Queued: —</span>
+        </article>
+      </div>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Operational Alerts &amp; Flags</h2>
+          <span id="ops-sessions-badge" class="chip">0 sessions</span>
+        </div>
+        <div id="ops-alerts-list" class="stack-list"></div>
+      </article>
+
+      <article class="glass-card section-card">
+        <div class="section-head">
+          <h2>Active Rooms &amp; Safe Skip</h2>
+          <span class="chip">Owner Only</span>
+        </div>
+        <div class="toolbar">
+          <input id="ops-skip-chatid" class="search-input" type="text" inputmode="numeric" placeholder="Skip track by chat ID (e.g. -1001234567890)" />
+          <button id="ops-skip-manual-btn" class="action-btn danger-btn" type="button">Skip Track</button>
+        </div>
+        <div id="ops-rooms-list" class="stack-list"></div>
       </article>
     </section>
 
@@ -188,6 +237,7 @@
               <option value="maintenance.toggle">maintenance.toggle</option>
               <option value="cache.flush">cache.flush</option>
               <option value="chat.leave">chat.leave</option>
+              <option value="chat_skip">chat_skip</option>
             </select>
             <select id="audit-status-filter" class="select-input" aria-label="Filter by status">
               <option value="">All Statuses</option>
@@ -197,6 +247,11 @@
             </select>
           </div>
           <button id="audit-refresh-btn" class="action-btn" type="button">Refresh</button>
+        </div>
+        <div class="toolbar">
+          <input id="audit-query-filter" class="search-input" type="search" placeholder="Search action, target, or request ID..." />
+          <input id="audit-actor-filter" class="search-input" style="max-width: 170px;" type="text" inputmode="numeric" placeholder="Actor ID..." />
+          <button id="audit-search-btn" class="action-btn" type="button">Filter</button>
         </div>
         <div id="audit-feed" class="stack-list"></div>
         <div class="pagination">

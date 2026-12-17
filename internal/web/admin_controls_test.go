@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,16 @@ func (m *mockAuditStore) ListAuditLogs(_ context.Context, f store.AuditLogFilter
 		}
 		if f.Status != "" && e.Status != f.Status {
 			continue
+		}
+		if f.ActorID > 0 && e.ActorID != f.ActorID {
+			continue
+		}
+		if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
+			if !strings.Contains(strings.ToLower(e.Action), q) &&
+				!strings.Contains(strings.ToLower(e.Target), q) &&
+				!strings.Contains(strings.ToLower(e.RequestID), q) {
+				continue
+			}
 		}
 		if f.Before != nil && !e.TS.Before(*f.Before) {
 			continue

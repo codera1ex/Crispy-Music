@@ -19,6 +19,8 @@
     chatsQuery: "",
     auditAction: "",
     auditStatus: "",
+    auditActorId: "",
+    auditQuery: "",
     auditEntries: [],
     auditNextBefore: "",
   };
@@ -125,8 +127,8 @@
   }
 
   let toastTimer = null;
-  function showToast(msg, isError) {
-    const el = document.getElementById("toast-container");
+  function showToast(msg, isError, targetId = "toast-container") {
+    const el = document.getElementById(targetId);
     if (!el) return;
     el.textContent = msg;
     el.className = `toast ${isError ? "toast-err" : "toast-ok"}`;
@@ -331,6 +333,70 @@
     `).join("");
   }
 
+  function renderOps(data) {
+    const rt = data.runtime || {};
+    const mem = rt.memory || {};
+    document.getElementById("ops-uptime").textContent = formatTTL(rt.uptimeSec || 0);
+    document.getElementById("ops-goversion").textContent = rt.goVersion || "Go";
+    document.getElementById("ops-goroutines").textContent = String(rt.goroutines ?? 0);
+    document.getElementById("ops-gc").textContent = `GC: ${mem.numGC ?? 0}`;
+    document.getElementById("ops-heap").textContent = formatBytes(mem.heapInuseBytes ?? 0);
+    document.getElementById("ops-sys").textContent = `Sys: ${formatBytes(mem.sysBytes ?? 0)}`;
+
+    const rooms = data.rooms || {};
+    document.getElementById("ops-rooms-count").textContent = String(rooms.activeRoomCount ?? 0);
+    document.getElementById("ops-queued-count").textContent = `Queued: ${rooms.totalQueuedTracks ?? 0}`;
+    document.getElementById("ops-sessions-badge").textContent = `${rooms.activeSessionsCount ?? 0} sessions`;
+
+    const al = data.alerts || {};
+    const alertItems = al.items || [];
+    const flagsSummary = `VC Bridge: ${al.vcBridgeConfigured ? "ON" : "OFF"} · TypeTube: ${al.typeTubeConfigured ? "ON" : "OFF"} · CacheCh: ${al.cacheChannelConfigured ? "ON" : "OFF"} · Cookies: ${al.cookiesCount ?? 0}`;
+    const alertRows = alertItems.map((msg) => `
+      <div class="list-row">
+        <div class="row-top">
+          <span class="kv-key">${escapeHTML(msg)}</span>
+          <span class="badge badge-warn">ALERT</span>
+        </div>
+      </div>
+    `);
+    alertRows.unshift(`
+      <div class="list-row">
+        <div class="row-top">
+          <span class="kv-key">Runtime Flags</span>
+          <span class="badge ${al.maintenanceEnabled ? "badge-warn" : "badge-sudo"}">${al.maintenanceEnabled ? "MAINTENANCE" : "HEALTHY"}</span>
+        </div>
+        <div class="row-sub">${escapeHTML(flagsSummary)}</div>
+      </div>
+    `);
+    document.getElementById("ops-alerts-list").innerHTML = alertRows.join("");
+
+    const isOwner = state.role === "owner";
+    document.getElementById("ops-skip-manual-btn").disabled = !isOwner;
+    const roomItems = rooms.items || [];
+    if (roomItems.length === 0) {
+      document.getElementById("ops-rooms-list").innerHTML =
+        `<div class="list-row"><span class="muted-meta">No active music rooms right now.</span></div>`;
+      return;
+    }
+
+    document.getElementById("ops-rooms-list").innerHTML = roomItems.map((rm) => `
+      <div class="list-row">
+        <div class="row-top">
+          <span class="kv-key">${escapeHTML(rm.chatId)}</span>
+          <div class="pill-row">
+            <span class="badge badge-owner">${escapeHTML(rm.engine || "webapp")}</span>
+            <button class="action-btn danger-btn ops-skip-room-btn" data-chatid="${escapeHTML(rm.chatId)}" type="button" ${isOwner ? "" : "disabled"}>Skip</button>
+          </div>
+        </div>
+        <div class="row-sub">${escapeHTML(rm.playingTitle || "No track")} · queue: ${rm.queueLength ?? 0} · autoplay: ${rm.autoplay ? "on" : "off"}</div>
+      </div>
+    `).join("");
+
+    document.querySelectorAll(".ops-skip-room-btn").forEach((btn) => {
+      btn.addEventListener("click", () => openSkipConfirm(btn.dataset.chatid));
+    });
+  }
+
   function renderControlsState(data) {
     if (data.role) {
       state.role = data.role;
@@ -378,9 +444,14 @@
       const badgeCls = e.status === "ok" ? "badge-sudo" : e.status === "denied" ? "badge-warn" : "badge-err";
       const actor = e.actorUsername ? `@${e.actorUsername}` : `id:${e.actorId}`;
       const errLine = e.error ? `<div class="row-sub" style="color:#fecdd3;">Error: ${escapeHTML(e.error)}</div>` : "";
-      const paramsLine = e.params && Object.keys(e.params).length > 0
-        ? `<pre class="code-attrs">${escapeHTML(JSON.stringify(e.params))}</pre>`
-        : "";
+      const detailObj = {
+        id: e.id || "",
+        requestId: e.requestId || "",
+        actorId: e.actorId,
+        target: e.target || "",
+        params: e.params || {},
+        error: e.error || "",
+      };
       return `
         <div class="list-row">
           <div class="row-top">
@@ -389,7 +460,10 @@
           </div>
           <div class="row-sub">${escapeHTML(new Date(e.ts).toLocaleString())} · ${escapeHTML(actor)} · target: ${escapeHTML(e.target || "—")}</div>
           ${errLine}
-          ${paramsLine}
+          <details class="audit-details">
+            <summary>Details${e.requestId ? ` (${escapeHTML(e.requestId)})` : ""}</summary>
+            <pre class="code-attrs">${escapeHTML(JSON.stringify(detailObj, null, 2))}</pre>
+          </details>
         </div>
       `;
     }).join("");
@@ -399,6 +473,8 @@
     const qs = new URLSearchParams({ limit: "50" });
     if (state.auditAction) qs.set("action", state.auditAction);
     if (state.auditStatus) qs.set("status", state.auditStatus);
+    if (state.auditActorId) qs.set("actor_id", state.auditActorId);
+    if (state.auditQuery) qs.set("q", state.auditQuery);
     if (append && state.auditNextBefore) qs.set("before", state.auditNextBefore);
     const data = await apiGet(`/api/admin/audit?${qs.toString()}`);
     renderAudit(data, append);
@@ -409,6 +485,9 @@
       if (state.tab === "overview") {
         const data = await apiGet("/api/admin/overview");
         renderOverview(data);
+      } else if (state.tab === "ops") {
+        const data = await apiGet("/api/admin/ops/snapshot");
+        renderOps(data);
       } else if (state.tab === "controls") {
         const data = await apiGet("/api/admin/controls/state");
         renderControlsState(data);
@@ -492,35 +571,66 @@
     }
   });
 
-  let pendingLeaveChatID = "";
+  let pendingConfirmAction = null;
   const confirmModal = document.getElementById("confirm-modal");
+
+  function openLeaveConfirm(chatID) {
+    pendingConfirmAction = { type: "leave", chatID };
+    document.getElementById("confirm-msg").textContent = `Instruct bot to leave chat ${chatID}? This action is audited.`;
+    confirmModal.classList.remove("hidden");
+  }
+
+  function openSkipConfirm(raw) {
+    const chatID = String(raw || "").trim();
+    if (!/^-?\d+$/.test(chatID) || chatID === "0") {
+      showToast("Enter a valid non-zero numeric chat ID.", true, "ops-toast");
+      return;
+    }
+    pendingConfirmAction = { type: "skip", chatID };
+    document.getElementById("confirm-msg").textContent = `Skip the current playing track in chat ${chatID}? This action is audited.`;
+    confirmModal.classList.remove("hidden");
+  }
+
   document.getElementById("ctrl-leave-btn").addEventListener("click", () => {
     const raw = document.getElementById("ctrl-leave-chatid").value.trim();
     if (!/^-?\d+$/.test(raw) || raw === "0") {
       showToast("Enter a valid non-zero numeric chat ID.", true);
       return;
     }
-    pendingLeaveChatID = raw;
-    document.getElementById("confirm-msg").textContent = `Instruct bot to leave chat ${raw}? This action is audited.`;
-    confirmModal.classList.remove("hidden");
+    openLeaveConfirm(raw);
+  });
+
+  document.getElementById("ops-skip-manual-btn").addEventListener("click", () => {
+    openSkipConfirm(document.getElementById("ops-skip-chatid").value);
   });
 
   document.getElementById("confirm-cancel").addEventListener("click", () => {
-    pendingLeaveChatID = "";
+    pendingConfirmAction = null;
     confirmModal.classList.add("hidden");
   });
 
   document.getElementById("confirm-ok").addEventListener("click", async () => {
-    const chatID = pendingLeaveChatID;
-    pendingLeaveChatID = "";
+    const action = pendingConfirmAction;
+    pendingConfirmAction = null;
     confirmModal.classList.add("hidden");
-    if (!chatID) return;
-    try {
-      await apiPost(`/api/admin/controls/chats/${encodeURIComponent(chatID)}/leave`, {});
-      document.getElementById("ctrl-leave-chatid").value = "";
-      showToast(`Bot left chat ${chatID}.`, false);
-    } catch (err) {
-      showToast(err.message || "Failed to leave chat", true);
+    if (!action) return;
+    if (action.type === "leave") {
+      try {
+        await apiPost(`/api/admin/controls/chats/${encodeURIComponent(action.chatID)}/leave`, {});
+        document.getElementById("ctrl-leave-chatid").value = "";
+        showToast(`Bot left chat ${action.chatID}.`, false);
+      } catch (err) {
+        showToast(err.message || "Failed to leave chat", true);
+      }
+    } else if (action.type === "skip") {
+      try {
+        await apiPost(`/api/admin/controls/chats/${encodeURIComponent(action.chatID)}/skip`, {});
+        document.getElementById("ops-skip-chatid").value = "";
+        showToast(`Skipped track in chat ${action.chatID}.`, false, "ops-toast");
+        loadCurrentTab();
+      } catch (err) {
+        showToast(err.message || "Failed to skip track", true, "ops-toast");
+      }
     }
   });
 
@@ -532,6 +642,20 @@
   document.getElementById("audit-status-filter").addEventListener("change", (e) => {
     state.auditStatus = e.target.value;
     loadCurrentTab();
+  });
+
+  function applyAuditSearchFilters() {
+    state.auditQuery = document.getElementById("audit-query-filter").value.trim();
+    state.auditActorId = document.getElementById("audit-actor-filter").value.trim();
+    loadAudit(false);
+  }
+
+  document.getElementById("audit-search-btn").addEventListener("click", applyAuditSearchFilters);
+  document.getElementById("audit-query-filter").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applyAuditSearchFilters();
+  });
+  document.getElementById("audit-actor-filter").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applyAuditSearchFilters();
   });
 
   document.getElementById("audit-refresh-btn").addEventListener("click", () => loadAudit(false));

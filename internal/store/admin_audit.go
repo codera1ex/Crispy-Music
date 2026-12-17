@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -46,10 +47,12 @@ type AdminAuditLog struct {
 
 // AuditLogFilter controls pagination and filtering for ListAuditLogs.
 type AuditLogFilter struct {
-	Limit  int
-	Action string
-	Status string
-	Before *time.Time
+	Limit   int
+	Action  string
+	Status  string
+	ActorID int64
+	Query   string
+	Before  *time.Time
 }
 
 var auditSensitiveFragments = []string{
@@ -214,6 +217,21 @@ func (db *Database) ListAuditLogs(ctx context.Context, f AuditLogFilter) ([]Admi
 	}
 	if st := strings.TrimSpace(f.Status); st != "" {
 		filter["status"] = st
+	}
+	if f.ActorID > 0 {
+		filter["actor_id"] = f.ActorID
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		if len(q) > 120 {
+			q = q[:120]
+		}
+		escaped := regexp.QuoteMeta(q)
+		re := bson.M{"$regex": escaped, "$options": "i"}
+		filter["$or"] = bson.A{
+			bson.M{"action": re},
+			bson.M{"target": re},
+			bson.M{"request_id": re},
+		}
 	}
 	if f.Before != nil && !f.Before.IsZero() {
 		filter["ts"] = bson.M{"$lt": f.Before.UTC()}
