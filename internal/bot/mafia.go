@@ -32,12 +32,13 @@ func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyb
 	if d.client == nil || chatID == 0 {
 		return
 	}
+	formattedText, formattedKB := formatMafiaGroupMessage(htmlText, keyboard)
 	opts := &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
-		ReplyMarkup:           toMafiaTDKeyboard(keyboard),
+		ReplyMarkup:           toMafiaTDKeyboard(formattedKB),
 	}
-	if _, err := d.client.SendMessage(chatID, htmlText, opts); err != nil {
+	if _, err := d.client.SendMessage(chatID, formattedText, opts); err != nil {
 		slog.Warn("[Mafia] Failed to send group message", "chat_id", chatID, "error", err)
 	}
 }
@@ -57,6 +58,95 @@ func (d *tdMafiaDispatcher) SendDM(userID int64, htmlText string, keyboard *mafi
 
 func (d *tdMafiaDispatcher) OnGameEnded(_ int64, _ []int64) {}
 
+func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (string, *mafia.InlineKeyboard) {
+	switch {
+	case strings.Contains(htmlText, "Registration Open!"):
+		text := "<blockquote>Gather your crew — registration is open.</blockquote>\n" + htmlText
+		kb := &mafia.InlineKeyboard{
+			Rows: [][]mafia.InlineButton{
+				{
+					{Text: "🎭 Join Game", CallbackData: "mafia:join"},
+					{Text: "▶️ Start Game", CallbackData: "mafia:start"},
+				},
+				{
+					{Text: "📊 Status", CallbackData: "mafia:status"},
+					{Text: "🛑 Cancel", CallbackData: "mafia:cancel"},
+				},
+			},
+		}
+		return text, kb
+
+	case strings.Contains(htmlText, "Morning — Round"):
+		return "<blockquote>Dawn breaks over the town.</blockquote>\n" + htmlText, keyboard
+
+	case strings.Contains(htmlText, "Defense Phase"):
+		return "<blockquote>The accused takes the stand.</blockquote>\n" + htmlText, keyboard
+
+	case strings.Contains(htmlText, "Judgement Vote"):
+		return "<blockquote>Time to deliver the town's verdict.</blockquote>\n" + htmlText, keyboard
+
+	case strings.Contains(htmlText, "Voting"):
+		return htmlText, compactMafiaVoteKeyboard(keyboard)
+
+	default:
+		return htmlText, keyboard
+	}
+}
+
+func compactMafiaVoteKeyboard(kb *mafia.InlineKeyboard) *mafia.InlineKeyboard {
+	if kb == nil || len(kb.Rows) == 0 {
+		return kb
+	}
+	var players []mafia.InlineButton
+	var skipBtn *mafia.InlineButton
+	for _, row := range kb.Rows {
+		for _, btn := range row {
+			if btn.CallbackData == "mafia:skip" {
+				b := btn
+				skipBtn = &b
+				continue
+			}
+			players = append(players, btn)
+		}
+	}
+	rows := make([][]mafia.InlineButton, 0, (len(players)+1)/2+1)
+	for i := 0; i < len(players); i += 2 {
+		end := i + 2
+		if end > len(players) {
+			end = len(players)
+		}
+		rows = append(rows, players[i:end])
+	}
+	if skipBtn != nil {
+		rows = append(rows, []mafia.InlineButton{*skipBtn})
+	}
+	return &mafia.InlineKeyboard{Rows: rows}
+}
+
+func formatMafiaStatusCard(statusHTML string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	text := "<blockquote>Current match overview.</blockquote>\n" + statusHTML
+	kb := toMafiaTDKeyboard(&mafia.InlineKeyboard{
+		Rows: [][]mafia.InlineButton{
+			{
+				{Text: "🔄 Refresh", CallbackData: "mafia:status"},
+				{Text: "🛑 Cancel", CallbackData: "mafia:cancel"},
+			},
+		},
+	})
+	return text, kb
+}
+
+func mafiaButtonStyle(callbackData string) gotdbot.ButtonStyle {
+	switch callbackData {
+	case "mafia:join", "mafia:start":
+		return gotdbot.ButtonStylePrimary{}
+	case "mafia:def:guilty", "mafia:cancel":
+		return gotdbot.ButtonStyleDanger{}
+	default:
+		return gotdbot.ButtonStyleDefault{}
+	}
+}
+
 func toMafiaTDKeyboard(kb *mafia.InlineKeyboard) *gotdbot.ReplyMarkupInlineKeyboard {
 	if kb == nil || len(kb.Rows) == 0 {
 		return nil
@@ -66,8 +156,9 @@ func toMafiaTDKeyboard(kb *mafia.InlineKeyboard) *gotdbot.ReplyMarkupInlineKeybo
 		tdRow := make([]gotdbot.InlineKeyboardButton, 0, len(row))
 		for _, btn := range row {
 			tdRow = append(tdRow, gotdbot.InlineKeyboardButton{
-				Text: btn.Text,
-				Type: &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(btn.CallbackData)},
+				Text:  btn.Text,
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(btn.CallbackData)},
+				Style: mafiaButtonStyle(btn.CallbackData),
 			})
 		}
 		rows = append(rows, tdRow)
@@ -213,9 +304,12 @@ func mafiaStatusHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		})
 		return err
 	}
-	_, err := c.SendMessage(m.ChatId, room.StatusHTML(), &gotdbot.SendMessageOpts{
-		ParseMode: "HTML",
-		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	statusText, statusKB := formatMafiaStatusCard(room.StatusHTML())
+	_, err := c.SendMessage(m.ChatId, statusText, &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		ReplyMarkup:           statusKB,
 	})
 	return err
 }
@@ -284,6 +378,45 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			return nil
 		}
 		_ = cb.Answer(c, "Starting Mafia game!", nil)
+		return nil
+
+	case data == "mafia:status":
+		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		if !ok {
+			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, "Status updated.", nil)
+		statusText, statusKB := formatMafiaStatusCard(room.StatusHTML())
+		go func() {
+			if cb.MessageId != 0 {
+				if _, err := c.EditMessageText(chatID, cb.MessageId, statusText, &gotdbot.EditMessageTextOpts{
+					ParseMode:             "HTML",
+					DisableWebPagePreview: true,
+					ReplyMarkup:           statusKB,
+				}); err == nil {
+					return
+				}
+			}
+			_, _ = c.SendMessage(chatID, statusText, &gotdbot.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           statusKB,
+			})
+		}()
+		return nil
+
+	case data == "mafia:cancel":
+		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		if !ok {
+			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		if err := room.Cancel(uid, isGroupAdminUserID(c, chatID, uid)); err != nil {
+			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, "Game cancelled.", nil)
 		return nil
 
 	case data == "mafia:skip":
