@@ -602,6 +602,10 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 		slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", "miss", "channel_id", config.CacheChannelID, "message_id", 0)
 		return "", false
 	}
+	if !store.ValidateCachedTrackRecord(rec, cached.Name, cached.Channel, cached.Duration) {
+		slog.Warn("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", "mismatch_rejected", "cached_title", rec.Title, "cached_duration", rec.DurationSec, "expected_title", cached.Name, "expected_duration", cached.Duration)
+		return "", false
+	}
 	slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", matchedBy, "channel_id", rec.ChannelID, "message_id", rec.MessageID)
 
 	dlCtx, cancel := context.WithTimeout(ctx, channelDownloadTimeout)
@@ -610,6 +614,10 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 	path, dlErr := currentChannelTransfer().DownloadFromChannel(dlCtx, bot, rec)
 	if dlErr != nil || path == "" {
 		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "channel_transfer", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
+		return "", false
+	}
+	if info, statErr := os.Stat(path); statErr != nil || info.IsDir() || info.Size() <= 0 {
+		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "stat_check", "path", path, "error", statErr)
 		return "", false
 	}
 	if rec.Artist == "" && cached.Channel != "" || (rec.DurationSec == 0 && cached.Duration > 0) {

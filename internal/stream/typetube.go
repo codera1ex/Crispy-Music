@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
 )
 
@@ -35,8 +36,69 @@ const (
 var (
 	ErrTypeTubeDisabled        = errors.New("typetube: disabled (TYPETUBE_API_KEY not set)")
 	ErrTypeTubeRegionalBlocked = errors.New("typetube: track restricted to cluster region (HTTP 403)")
+	ErrTypeTubeQuotaExhausted  = errors.New("typetube: quota or credit exhausted")
 	ErrTypeTubeUnavailable     = errors.New("typetube: service unavailable")
 )
+
+const (
+	typeTubeMaxConsecutiveFails = 5
+	typeTubeFailureCooldown     = 2 * time.Minute
+	typeTubeQuotaCooldown       = 5 * time.Minute
+)
+
+var (
+	typeTubeCircuitMu        sync.Mutex
+	typeTubeConsecutiveFails int
+	typeTubeCooldownUntil    time.Time
+)
+
+// ResetTypeTubeCircuitForTest clears the TypeTube fallback circuit breaker state in unit tests.
+func ResetTypeTubeCircuitForTest() {
+	typeTubeCircuitMu.Lock()
+	typeTubeConsecutiveFails = 0
+	typeTubeCooldownUntil = time.Time{}
+	typeTubeCircuitMu.Unlock()
+}
+
+func typeTubeCircuitOpen() bool {
+	typeTubeCircuitMu.Lock()
+	defer typeTubeCircuitMu.Unlock()
+	return !typeTubeCooldownUntil.IsZero() && time.Now().Before(typeTubeCooldownUntil)
+}
+
+func recordTypeTubeSuccess() {
+	typeTubeCircuitMu.Lock()
+	typeTubeConsecutiveFails = 0
+	typeTubeCooldownUntil = time.Time{}
+	typeTubeCircuitMu.Unlock()
+}
+
+func recordTypeTubeFailure(err error) {
+	if err == nil {
+		return
+	}
+	typeTubeCircuitMu.Lock()
+	defer typeTubeCircuitMu.Unlock()
+	if errors.Is(err, ErrTypeTubeQuotaExhausted) {
+		typeTubeCooldownUntil = time.Now().Add(typeTubeQuotaCooldown)
+		return
+	}
+	typeTubeConsecutiveFails++
+	if typeTubeConsecutiveFails >= typeTubeMaxConsecutiveFails {
+		typeTubeCooldownUntil = time.Now().Add(typeTubeFailureCooldown)
+	}
+}
+
+func isTypeTubeQuotaResponse(statusCode int, snippet string) bool {
+	if statusCode == http.StatusPaymentRequired || statusCode == http.StatusTooManyRequests {
+		return true
+	}
+	lower := strings.ToLower(snippet)
+	return strings.Contains(lower, "quota") ||
+		strings.Contains(lower, "credit") ||
+		strings.Contains(lower, "insufficient") ||
+		strings.Contains(lower, "limit exceeded")
+}
 
 type typeTubeAudioStream struct {
 	Itag     int    `json:"itag"`
@@ -201,6 +263,11 @@ func (c *httpTypeTubeClient) doJSON(ctx context.Context, path string, query url.
 		return ErrTypeTubeRegionalBlocked
 	}
 	if resp.StatusCode != http.StatusOK {
+		errSnippetBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		errSnippet := strings.TrimSpace(string(errSnippetBytes))
+		if isTypeTubeQuotaResponse(resp.StatusCode, errSnippet) {
+			return fmt.Errorf("%w: status %d", ErrTypeTubeQuotaExhausted, resp.StatusCode)
+		}
 		return fmt.Errorf("%w: status %d", ErrTypeTubeUnavailable, resp.StatusCode)
 	}
 
@@ -381,48 +448,84 @@ func sanitizeFileID(raw string) string {
 }
 
 func tryTypeTubeSearch(query string, limit int) ([]utils.GetUrlTrack, bool) {
-	if !typeTubeEnabled() {
+	if !typeTubeEnabled() || typeTubeCircuitOpen() {
 		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
 	defer cancel()
 	tracks, err := currentTypeTube().Search(ctx, query, limit)
 	if err != nil {
-		slog.Warn("[TypeTube] Search failed; falling back to native YouTube search", "query", query, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
+		recordTypeTubeFailure(err)
+		slog.Warn("[TypeTube] Search failed; falling back to native YouTube search",
+			"query", query,
+			"quota_exhausted", errors.Is(err, ErrTypeTubeQuotaExhausted),
+			"regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked),
+			"error", err,
+		)
 		return nil, false
 	}
-	if len(tracks) == 0 {
+	var matched []utils.GetUrlTrack
+	for _, tr := range tracks {
+		if store.IsQueryMatchValid(query, tr.Title, tr.Channel, tr.Duration) {
+			matched = append(matched, tr)
+		}
+	}
+	if len(matched) == 0 {
+		if len(tracks) > 0 {
+			slog.Warn("[TypeTube] Search result mismatched query; falling back to native YouTube search",
+				"query", query,
+				"resolved_title", tracks[0].Title,
+				"duration_sec", tracks[0].Duration,
+			)
+		}
 		return nil, false
 	}
-	return tracks, true
+	recordTypeTubeSuccess()
+	return matched, true
 }
 
 func tryTypeTubeResolve(videoIDOrURL string) (*utils.GetUrlTrack, bool) {
-	if !typeTubeEnabled() {
+	if !typeTubeEnabled() || typeTubeCircuitOpen() {
 		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
 	defer cancel()
 	tr, err := currentTypeTube().ResolveTrack(ctx, videoIDOrURL)
 	if err != nil {
-		slog.Warn("[TypeTube] Track resolve failed; falling back to native resolver", "target", videoIDOrURL, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
+		recordTypeTubeFailure(err)
+		slog.Warn("[TypeTube] Track resolve failed; falling back to native resolver",
+			"target", videoIDOrURL,
+			"quota_exhausted", errors.Is(err, ErrTypeTubeQuotaExhausted),
+			"regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked),
+			"error", err,
+		)
 		return nil, false
 	}
+	recordTypeTubeSuccess()
 	resolved := toGetUrlTrack(*tr)
 	return &resolved, true
 }
 
 func tryTypeTubeDownload(videoID string) (string, bool) {
-	if !typeTubeEnabled() || strings.TrimSpace(videoID) == "" {
+	if !typeTubeEnabled() || typeTubeCircuitOpen() || strings.TrimSpace(videoID) == "" {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeDownloadTimeout)
 	defer cancel()
 	path, err := currentTypeTube().DownloadAudio(ctx, videoID, config.DownloadsDir)
 	if err != nil || path == "" {
-		slog.Warn("[TypeTube] Audio download failed; falling back to existing downloader", "video_id", videoID, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
+		if err != nil {
+			recordTypeTubeFailure(err)
+		}
+		slog.Warn("[TypeTube] Audio download failed; falling back to existing downloader",
+			"video_id", videoID,
+			"quota_exhausted", errors.Is(err, ErrTypeTubeQuotaExhausted),
+			"regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked),
+			"error", err,
+		)
 		return "", false
 	}
+	recordTypeTubeSuccess()
 	slog.Info("[TypeTube] Audio downloaded via TypeTube", "video_id", videoID, "path", path)
 	return path, true
 }

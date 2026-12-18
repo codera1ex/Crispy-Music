@@ -8,6 +8,7 @@ package stream
 
 import (
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"time"
 
@@ -142,6 +143,19 @@ func (y *youTubeData) getInfo() (*utils.PlatformTracks, error) {
 	return nil, errors.New("no video or playlist results were found")
 }
 
+func filterMatchingTracks(query string, tracks []utils.GetUrlTrack) []utils.GetUrlTrack {
+	if len(tracks) == 0 {
+		return nil
+	}
+	var matched []utils.GetUrlTrack
+	for _, tr := range tracks {
+		if store.IsQueryMatchValid(query, tr.Title, tr.Channel, tr.Duration) {
+			matched = append(matched, tr)
+		}
+	}
+	return matched
+}
+
 func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 	if y.isValid() {
 		return y.getInfo()
@@ -152,10 +166,23 @@ func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 	}
 
 	tracks, err := searchYouTubeMusic(context.Background(), y.Query, 10)
+	if err == nil {
+		if matched := filterMatchingTracks(y.Query, tracks); len(matched) > 0 {
+			return &utils.PlatformTracks{Results: matched}, nil
+		}
+	}
+
+	if y.ApiUrl != "" && y.APIKey != "" {
+		if apiRes, apiErr := newApiData(y.Query).search(); apiErr == nil && apiRes != nil {
+			if matched := filterMatchingTracks(y.Query, apiRes.Results); len(matched) > 0 {
+				return &utils.PlatformTracks{Results: matched}, nil
+			}
+		}
+	}
+
 	if err != nil {
 		return nil, err
 	}
-
 	return &utils.PlatformTracks{Results: tracks}, nil
 }
 

@@ -184,8 +184,13 @@ func (idx *FileCacheIndex) saveLocked() error {
 	}
 
 	tracks := make([]*CachedTrack, 0, len(idx.byKey))
+	seen := make(map[*CachedTrack]struct{}, len(idx.byKey))
 	for _, rec := range idx.byKey {
 		if rec != nil {
+			if _, ok := seen[rec]; ok {
+				continue
+			}
+			seen[rec] = struct{}{}
 			cp := *rec
 			tracks = append(tracks, &cp)
 		}
@@ -367,7 +372,116 @@ func NormalizeSearchQueryKey(query string) string {
 	return "query:" + strings.Join(fields, " ")
 }
 
-// GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.
+var queryFillerTokens = map[string]struct{}{
+	"song": {}, "audio": {}, "video": {}, "official": {}, "lyrics": {},
+	"lyric": {}, "hd": {}, "4k": {}, "full": {}, "music": {}, "by": {},
+	"the": {}, "a": {}, "an": {}, "feat": {}, "ft": {}, "mp3": {},
+}
+
+func tokenizeForMatch(raw string, dropFillers bool) []string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	fields := strings.Fields(b.String())
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(fields))
+	seen := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		if dropFillers {
+			if _, skip := queryFillerTokens[f]; skip {
+				continue
+			}
+		}
+		if _, dup := seen[f]; dup {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
+// IsQueryMatchValid verifies that a resolved track's title/artist and duration
+// plausibly match the user's text query so mismatched songs are never cached or played.
+func IsQueryMatchValid(query, title, artist string, durationSec int32) bool {
+	if durationSec <= 0 {
+		return false
+	}
+	titleTrim := strings.TrimSpace(title)
+	if titleTrim == "" {
+		return false
+	}
+	qTokens := tokenizeForMatch(query, true)
+	if len(qTokens) == 0 {
+		qTokens = tokenizeForMatch(query, false)
+	}
+	if len(qTokens) == 0 {
+		return false
+	}
+
+	candTokens := tokenizeForMatch(titleTrim+" "+strings.TrimSpace(artist), false)
+	if len(candTokens) == 0 {
+		return false
+	}
+	candSet := make(map[string]struct{}, len(candTokens))
+	for _, ct := range candTokens {
+		candSet[ct] = struct{}{}
+	}
+
+	matches := 0
+	for _, qt := range qTokens {
+		if _, ok := candSet[qt]; ok {
+			matches++
+		}
+	}
+	if matches == 0 {
+		normQ := strings.Join(qTokens, " ")
+		normCand := strings.Join(candTokens, " ")
+		return len(normQ) >= 3 && strings.Contains(normCand, normQ)
+	}
+	required := (len(qTokens) + 1) / 2
+	return matches >= required
+}
+
+// ValidateCachedTrackRecord checks title/artist and duration sanity for a cached index hit.
+func ValidateCachedTrackRecord(rec *CachedTrack, expectedTitle, expectedArtist string, expectedDuration int32) bool {
+	if rec == nil {
+		return false
+	}
+	if expectedTitle != "" && rec.Title != "" {
+		dur := rec.DurationSec
+		if dur <= 0 {
+			dur = 1
+		}
+		if !IsQueryMatchValid(expectedTitle, rec.Title, rec.Artist, dur) {
+			return false
+		}
+	}
+	if expectedDuration > 0 && rec.DurationSec > 0 {
+		diff := expectedDuration - rec.DurationSec
+		if diff < 0 {
+			diff = -diff
+		}
+		tol := expectedDuration / 4
+		if tol < 30 {
+			tol = 30
+		}
+		if diff > tol {
+			return false
+		}
+	}
+	return true
+}
+
+// GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query,
+// validating title and duration sanity before treating it as a hit.
 func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*CachedTrack, error) {
 	key := NormalizeSearchQueryKey(query)
 	if db == nil || key == "" {
@@ -380,15 +494,22 @@ func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*Cach
 	if rec == nil || strings.TrimSpace(rec.FileID) == "" {
 		return nil, nil
 	}
+	if !IsQueryMatchValid(query, rec.Title, rec.Artist, rec.DurationSec) {
+		return nil, nil
+	}
 	cp := *rec
 	return &cp, nil
 }
 
-// SaveQueryTrackMapping persists a normalized search query -> videoID/metadata mapping on disk.
+// SaveQueryTrackMapping persists a normalized search query -> videoID/metadata mapping on disk
+// only when the track metadata passes query match & duration sanity checks.
 func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, title, artist string, durationSec int32, thumbnail, platform string) error {
 	key := NormalizeSearchQueryKey(query)
 	vid := strings.TrimSpace(videoID)
 	if db == nil || key == "" || vid == "" {
+		return nil
+	}
+	if !IsQueryMatchValid(query, title, artist, durationSec) {
 		return nil
 	}
 	idx := db.ensureCacheIndex()

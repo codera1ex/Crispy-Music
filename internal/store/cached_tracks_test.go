@@ -167,3 +167,58 @@ func TestImportedVariantsPrefixAndTitleFallbackMerge(t *testing.T) {
 		t.Fatalf("expected merged metadata with preserved message_id=203, got %+v", merged)
 	}
 }
+
+func TestQueryMappingRejectsCorruptAndMismatchedCache(t *testing.T) {
+	cleanup := SetTestDatabase(room.NewCache[*Chats](5 * time.Minute))
+	defer cleanup()
+
+	ctx := context.Background()
+	if err := Instance.SaveQueryTrackMapping(ctx, "tum hi ho", "vidTumHiHo", "Tum Hi Ho", "Arijit Singh", 262, "", "youtube"); err != nil {
+		t.Fatalf("SaveQueryTrackMapping failed: %v", err)
+	}
+	hit, err := Instance.GetQueryTrackMapping(ctx, "tum hi ho")
+	if err != nil || hit == nil || hit.FileID != "vidTumHiHo" {
+		t.Fatalf("expected valid query mapping hit, got rec=%+v err=%v", hit, err)
+	}
+
+	idx := Instance.ensureCacheIndex()
+	idx.mu.Lock()
+	idx.byKey["query:kesariya"] = &CachedTrack{
+		TrackKey:    "query:kesariya",
+		FileID:      "vidWrong",
+		Title:       "Completely Unrelated Podcast Episode",
+		Artist:      "Someone Else",
+		DurationSec: 300,
+	}
+	idx.byKey["query:zero dur"] = &CachedTrack{
+		TrackKey:    "query:zero dur",
+		FileID:      "vidZero",
+		Title:       "Zero Dur Song",
+		DurationSec: 0,
+	}
+	idx.mu.Unlock()
+
+	if bad, _ := Instance.GetQueryTrackMapping(ctx, "kesariya"); bad != nil {
+		t.Fatalf("expected mismatched cache entry to be ignored, got %+v", bad)
+	}
+	if zero, _ := Instance.GetQueryTrackMapping(ctx, "zero dur"); zero != nil {
+		t.Fatalf("expected zero-duration cache entry to be ignored, got %+v", zero)
+	}
+
+	if ValidateCachedTrackRecord(&CachedTrack{Title: "Tum Hi Ho", DurationSec: 25}, "Tum Hi Ho", "Arijit Singh", 262) {
+		t.Fatal("expected ValidateCachedTrackRecord to reject >25% duration mismatch")
+	}
+}
+
+func TestSaveQueryTrackMappingRejectsBadSearchMatch(t *testing.T) {
+	cleanup := SetTestDatabase(room.NewCache[*Chats](5 * time.Minute))
+	defer cleanup()
+
+	ctx := context.Background()
+	if err := Instance.SaveQueryTrackMapping(ctx, "tum hi ho", "vidBad1", "Random Remix 2025", "DJ Unknown", 180, "", "youtube"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rec, _ := Instance.GetQueryTrackMapping(ctx, "tum hi ho"); rec != nil {
+		t.Fatalf("expected mismatched search result not to be cached, got %+v", rec)
+	}
+}

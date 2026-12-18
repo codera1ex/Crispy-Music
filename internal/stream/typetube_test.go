@@ -212,3 +212,56 @@ func TestTypeTubePreservesCacheFirstAndDedup(t *testing.T) {
 		t.Fatalf("expected cache-first hit without upstream/typetube, got path=%q err=%v calls=%d", got, err, upstreamCalls.Load())
 	}
 }
+
+func TestTypeTubeQuotaExhaustedAndFailureCircuitFallback(t *testing.T) {
+	ResetTypeTubeCircuitForTest()
+	defer ResetTypeTubeCircuitForTest()
+
+	var calls atomic.Int32
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusPaymentRequired)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(int(statusCode.Load()))
+		_, _ = w.Write([]byte(`{"error":"API quota exceeded"}`))
+	}))
+	defer srv.Close()
+
+	prevKey, prevBase := config.TypeTubeAPIKey, config.TypeTubeBaseURL
+	config.TypeTubeAPIKey = "tt-quota-test"
+	config.TypeTubeBaseURL = srv.URL
+	defer func() {
+		config.TypeTubeAPIKey, config.TypeTubeBaseURL = prevKey, prevBase
+	}()
+
+	// 1) Quota exhaustion (HTTP 402) returns ErrTypeTubeQuotaExhausted, triggers fallback, and opens circuit
+	if _, err := currentTypeTube().Search(context.Background(), "TypeTube Song", 5); !errors.Is(err, ErrTypeTubeQuotaExhausted) {
+		t.Fatalf("expected ErrTypeTubeQuotaExhausted on HTTP 402, got %v", err)
+	}
+	if _, ok := tryTypeTubeSearch("TypeTube Song", 5); ok {
+		t.Fatal("expected tryTypeTubeSearch to return false on quota exhaustion for fallback")
+	}
+	if !typeTubeCircuitOpen() {
+		t.Fatal("expected TypeTube circuit breaker to open on quota exhaustion")
+	}
+	callsAfterOpen := calls.Load()
+	if _, ok := tryTypeTubeSearch("TypeTube Song", 5); ok {
+		t.Fatal("expected open circuit to skip TypeTube and fall back")
+	}
+	if calls.Load() != callsAfterOpen {
+		t.Fatalf("expected circuit breaker to avoid hitting exhausted TypeTube server, calls went from %d to %d", callsAfterOpen, calls.Load())
+	}
+
+	// 2) 5 consecutive HTTP 500 errors also open the circuit breaker
+	ResetTypeTubeCircuitForTest()
+	statusCode.Store(http.StatusInternalServerError)
+	for i := 0; i < 5; i++ {
+		if _, ok := tryTypeTubeSearch("TypeTube Song", 5); ok {
+			t.Fatal("expected HTTP 500 to fail and trigger fallback")
+		}
+	}
+	if !typeTubeCircuitOpen() {
+		t.Fatal("expected TypeTube circuit breaker to open after 5 consecutive failures")
+	}
+}

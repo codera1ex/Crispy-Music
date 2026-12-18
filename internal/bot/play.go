@@ -247,6 +247,7 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 	if idx := strings.IndexByte(rawQuery, ' '); idx >= 0 && strings.HasPrefix(rawQuery, "@") {
 		rawQuery = strings.TrimSpace(rawQuery[idx+1:])
 	}
+	normKey := store.NormalizeSearchQueryKey(rawQuery)
 
 	if store.Instance != nil && rawQuery != "" {
 		if rec, qErr := store.Instance.GetQueryTrackMapping(context.Background(), rawQuery); qErr == nil && rec != nil && rec.FileID != "" {
@@ -263,7 +264,19 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 				Platform:  platform,
 				Url:       "https://www.youtube.com/watch?v=" + rec.FileID,
 			}
-			slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", 0, "source", "query_index", "track_id", song.Id)
+			slog.Info("[PlayResolve]",
+				"chat_id", chatId,
+				"raw_query", rawQuery,
+				"norm_key", normKey,
+				"cache_hit", true,
+				"cache_index_key", rec.TrackKey,
+				"file_path", stream.LookupLocalHotCache(&utils.PlayerCache{TrackID: song.Id}),
+				"provider", string(song.Platform),
+				"track_id", song.Id,
+				"resolved_title", song.Title,
+				"duration_sec", song.Duration,
+				"stream_source", "query_index",
+			)
 			if _track := room.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
 				_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 				return err
@@ -281,15 +294,54 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 		return err
 	}
 
-	if searchResult.Results == nil || len(searchResult.Results) == 0 {
+	if searchResult == nil || len(searchResult.Results) == 0 {
 		_, err = updater.EditText(c, "✕ <b>No Results</b> · Try a different song title or link.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
 	}
 
-	song := searchResult.Results[0]
+	var song utils.GetUrlTrack
+	matched := false
+	for _, cand := range searchResult.Results {
+		if store.IsQueryMatchValid(rawQuery, cand.Title, cand.Channel, cand.Duration) {
+			song = cand
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		slog.Warn("[PlayResolve]",
+			"chat_id", chatId,
+			"raw_query", rawQuery,
+			"norm_key", normKey,
+			"cache_hit", false,
+			"cache_index_key", "",
+			"file_path", "",
+			"provider", "upstream",
+			"track_id", searchResult.Results[0].Id,
+			"resolved_title", searchResult.Results[0].Title,
+			"duration_sec", searchResult.Results[0].Duration,
+			"stream_source", "rejected_mismatch",
+		)
+		_, err = updater.EditText(c, "✕ <b>No Matching Results</b> · Could not find a matching track for that query.", &td.EditMessageTextOpts{ParseMode: "HTML"})
+		return err
+	}
+
 	if store.Instance != nil && rawQuery != "" && song.Id != "" {
 		_ = store.Instance.SaveQueryTrackMapping(context.Background(), rawQuery, song.Id, song.Title, song.Channel, song.Duration, song.Thumbnail, string(song.Platform))
 	}
+	slog.Info("[PlayResolve]",
+		"chat_id", chatId,
+		"raw_query", rawQuery,
+		"norm_key", normKey,
+		"cache_hit", false,
+		"cache_index_key", store.NormalizeTrackKey(song.Id, song.Title, song.Channel),
+		"file_path", stream.LookupLocalHotCache(&utils.PlayerCache{TrackID: song.Id}),
+		"provider", string(song.Platform),
+		"track_id", song.Id,
+		"resolved_title", song.Title,
+		"duration_sec", song.Duration,
+		"stream_source", "upstream_search",
+	)
 	if _track := room.ChatCache.GetTrackIfExists(chatId, song.Id); _track != nil {
 		_, err := updater.EditText(c, "▸ <b>Already Queued</b> · This track is already in the room.", &td.EditMessageTextOpts{ParseMode: "HTML"})
 		return err
