@@ -673,6 +673,9 @@ func startHandler(c *td.Client, m *td.Message) error {
 		if strings.EqualFold(payload, "wordgrid_rules") {
 			return sendWordGridRulesDM(c, chatID)
 		}
+		if strings.HasPrefix(payload, "mafia_join_") {
+			return handleMafiaDeepLinkJoin(c, m, payload)
+		}
 
 		userID := m.SenderID()
 		if userID == 0 {

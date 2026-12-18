@@ -84,6 +84,11 @@ type NightMuteHandler interface {
 	OnNightUnmute(chatID int64)
 }
 
+// NotifyMeHandler is an optional Dispatcher extension for sending "Notify Me for Next Game" DMs.
+type NotifyMeHandler interface {
+	OnNotifyMePrompt(chatID int64, userIDs []int64)
+}
+
 // GameResult describes the outcome of a finished or cancelled Mafia game.
 type GameResult struct {
 	GameID      string
@@ -200,18 +205,20 @@ type GameRoom struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	phase          Phase
-	round          int
-	players        map[int64]*Player
-	playerOrder    []int64
-	nightActions   map[int64]NightAction
-	journalistPick map[int64]int64   // journalist userID -> first picked targetID
-	votes          map[int64]int64   // voterID -> targetID (0 = skip)
-	defenseVotes   map[int64]Verdict // voterID -> guilty/innocent
-	nominatedID    int64
-	kamikazeID     int64
-	luckyRNG       func() float64
-	statsRecorded  bool
+	phase           Phase
+	round           int
+	players         map[int64]*Player
+	playerOrder     []int64
+	nightActions    map[int64]NightAction
+	nightFlavorSent map[Role]bool
+	journalistPick  map[int64]int64   // journalist userID -> first picked targetID
+	votes           map[int64]int64   // voterID -> targetID (0 = skip)
+	defenseVotes    map[int64]Verdict // voterID -> guilty/innocent
+	nominatedID     int64
+	kamikazeID      int64
+	luckyRNG        func() float64
+	notifySent      map[int64]bool
+	statsRecorded   bool
 
 	winnerTeam Team
 	winnerName string
@@ -238,21 +245,23 @@ func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispat
 	seq := gameIDCounter.Add(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &GameRoom{
-		gameID:         fmt.Sprintf("%d-%d-%d", chatID, time.Now().Unix(), seq),
-		chatID:         chatID,
-		starterID:      starterID,
-		botUsername:    botUsername,
-		cfg:            cfg,
-		dispatcher:     dispatcher,
-		ctx:            ctx,
-		cancel:         cancel,
-		phase:          PhaseRegistration,
-		players:        make(map[int64]*Player),
-		nightActions:   make(map[int64]NightAction),
-		journalistPick: make(map[int64]int64),
-		votes:          make(map[int64]int64),
-		defenseVotes:   make(map[int64]Verdict),
-		luckyRNG:       rand.Float64,
+		gameID:          fmt.Sprintf("%d-%d-%d", chatID, time.Now().Unix(), seq),
+		chatID:          chatID,
+		starterID:       starterID,
+		botUsername:     botUsername,
+		cfg:             cfg,
+		dispatcher:      dispatcher,
+		ctx:             ctx,
+		cancel:          cancel,
+		phase:           PhaseRegistration,
+		players:         make(map[int64]*Player),
+		nightActions:    make(map[int64]NightAction),
+		nightFlavorSent: make(map[Role]bool),
+		journalistPick:  make(map[int64]int64),
+		votes:           make(map[int64]int64),
+		defenseVotes:    make(map[int64]Verdict),
+		notifySent:      make(map[int64]bool),
+		luckyRNG:        rand.Float64,
 	}
 }
 
@@ -421,6 +430,7 @@ func (r *GameRoom) Leave(userID int64) (string, error) {
 
 	p.Alive = false
 	name := p.Name
+	info := GetRoleInfo(p.Role)
 	var dms []outboundDM
 	r.promoteDonLocked(&dms)
 	r.promoteSergeantLocked(&dms)
@@ -428,7 +438,7 @@ func (r *GameRoom) Leave(userID int64) (string, error) {
 	r.mu.Unlock()
 
 	r.deliverDMsWithFallback(dms)
-	r.sendGroup(fmt.Sprintf("🚪 <b>%s</b> left the match.", html.EscapeString(name)), nil)
+	r.sendGroup(fmt.Sprintf("🚪 <b>%s</b> left the match. They were a %s <b>%s</b>.", html.EscapeString(name), info.Emoji, html.EscapeString(string(p.Role))), nil)
 	if ended {
 		r.sendGroup(winMsg, nil)
 		r.finishCleanup(result, playerIDs)
@@ -785,19 +795,30 @@ func (r *GameRoom) startVote() {
 	clear(r.votes)
 
 	voteDur := r.effectiveVoteDurationLocked()
-	kb := r.buildVoteKeyboardLocked()
+	var kb *InlineKeyboard
+	if cleanUser := strings.TrimPrefix(strings.TrimSpace(r.botUsername), "@"); cleanUser != "" {
+		kb = &InlineKeyboard{
+			Rows: [][]InlineButton{
+				{
+					{Text: "ᴠᴏᴛᴇ", URL: fmt.Sprintf("https://t.me/%s", cleanUser)},
+				},
+			},
+		}
+	}
 	msg := fmt.Sprintf(
-		"🗳 <b>Day %d — Voting</b>\n\n"+
-			"<blockquote>Select a suspect to put on trial (%ds).</blockquote>",
+		"🗳 <b>Day %d — Mob Justice</b>\n\n"+
+			"<blockquote>It's mob justice time! Vote for the most suspicious player in DM. Voting lasts %ds.</blockquote>",
 		r.round,
 		max(1, int(voteDur.Seconds())),
 	)
+	voteDMs := r.buildVoteDMsLocked(voteDur)
 	r.scheduleTimerLocked(voteDur, func() {
 		r.EndVote()
 	})
 	r.mu.Unlock()
 
 	r.sendGroup(msg, kb)
+	r.deliverDMsWithFallback(voteDMs)
 }
 
 // EndVote tallies daytime votes and transitions to defense, night, or ended.
@@ -903,16 +924,17 @@ func (r *GameRoom) StartJudgement() {
 	}
 
 	msg := fmt.Sprintf(
-		"⚖️ <b>Judgement — %s</b>\n\n"+
-			"<blockquote>Cast your final verdict (%ds).</blockquote>",
+		"⚖️ <b>Lynch Confirmation — %s</b>\n\n"+
+			"<blockquote>Are you sure about lynching <b>%s</b>? (%ds)</blockquote>",
+		html.EscapeString(nomName),
 		html.EscapeString(nomName),
 		max(1, int(r.cfg.JudgementDuration.Seconds())),
 	)
 	kb := &InlineKeyboard{
 		Rows: [][]InlineButton{
 			{
-				{Text: "ɢᴜɪʟᴛʏ", CallbackData: "mafia:def:guilty"},
-				{Text: "ɪɴɴᴏᴄᴇɴᴛ", CallbackData: "mafia:def:innocent"},
+				{Text: "👍 0", CallbackData: "mafia:def:guilty"},
+				{Text: "👎 0", CallbackData: "mafia:def:innocent"},
 			},
 		},
 	}
@@ -948,30 +970,44 @@ func (r *GameRoom) EndJudgement() {
 	}
 
 	nominated := r.players[r.nominatedID]
+	pollMsg := fmt.Sprintf("📊 <b>Poll results:</b> %d 👍 | %d 👎", guilty, innocent)
 	var resultMsg string
+	var notifyIDs []int64
 	lynched := false
 	if nominated != nil && guilty > innocent {
 		nominated.Alive = false
 		lynched = true
-		roleReveal := ""
-		if r.cfg.ShowRolesOnDeath {
-			info := GetRoleInfo(nominated.Role)
-			roleReveal = fmt.Sprintf(" (%s %s)", info.Emoji, html.EscapeString(string(nominated.Role)))
+		notifyIDs = r.claimNotifyTargetsLocked(nominated.ID)
+		info := GetRoleInfo(nominated.Role)
+		if nominated.Role == RoleSuicide {
+			resultMsg = fmt.Sprintf(
+				"🔥 <b>%s</b> was lynched!\n\n<blockquote>%s was a %s <b>%s</b> — and is thrilled to get what they wanted while the townsfolk watch in shock!</blockquote>",
+				html.EscapeString(nominated.Name),
+				html.EscapeString(nominated.Name),
+				info.Emoji,
+				html.EscapeString(string(nominated.Role)),
+			)
+		} else {
+			resultMsg = fmt.Sprintf(
+				"🔥 <b>%s</b> was lynched!\n\n<blockquote>%s was a %s <b>%s</b>.</blockquote>",
+				html.EscapeString(nominated.Name),
+				html.EscapeString(nominated.Name),
+				info.Emoji,
+				html.EscapeString(string(nominated.Role)),
+			)
 		}
-		resultMsg = fmt.Sprintf(
-			"🔥 <b>Executed: %s</b>%s\n\n<blockquote>Guilty: %d · Innocent: %d</blockquote>",
-			html.EscapeString(nominated.Name), roleReveal, guilty, innocent,
-		)
 	} else if nominated != nil {
 		resultMsg = fmt.Sprintf(
-			"🕊 <b>Spared: %s</b>\n\n<blockquote>Guilty: %d · Innocent: %d</blockquote>",
-			html.EscapeString(nominated.Name), guilty, innocent,
+			"🕊 <b>Spared: %s</b>\n\n<blockquote>The town decided not to lynch <b>%s</b>.</blockquote>",
+			html.EscapeString(nominated.Name),
+			html.EscapeString(nominated.Name),
 		)
 	}
 
 	if lynched && nominated.Role == RoleSuicide {
 		winMsg, result, playerIDs := r.triggerSuicideWinLocked(nominated)
 		r.mu.Unlock()
+		r.sendGroup(pollMsg, nil)
 		if resultMsg != "" {
 			r.sendGroup(resultMsg, nil)
 		}
@@ -994,6 +1030,7 @@ func (r *GameRoom) EndJudgement() {
 		})
 		r.mu.Unlock()
 
+		r.sendGroup(pollMsg, nil)
 		if resultMsg != "" {
 			r.sendGroup(resultMsg, nil)
 		}
@@ -1013,9 +1050,11 @@ func (r *GameRoom) EndJudgement() {
 	ended, winMsg, result, playerIDs := r.checkWinLocked()
 	r.mu.Unlock()
 
+	r.sendGroup(pollMsg, nil)
 	if resultMsg != "" {
 		r.sendGroup(resultMsg, nil)
 	}
+	r.promptNotifyMe(notifyIDs)
 	r.deliverDMsWithFallback(dms)
 	if ended {
 		r.sendGroup(winMsg, nil)
@@ -1034,6 +1073,7 @@ func (r *GameRoom) StartNight() {
 	}
 	r.phase = PhaseNight
 	clear(r.nightActions)
+	clear(r.nightFlavorSent)
 	clear(r.journalistPick)
 	for _, p := range r.players {
 		p.TargetID = 0
@@ -1465,12 +1505,14 @@ func (r *GameRoom) EndNight() {
 				continue
 			}
 			p := r.players[uid]
-			roleText := ""
-			if r.cfg.ShowRolesOnDeath {
-				info := GetRoleInfo(p.Role)
-				roleText = fmt.Sprintf(" (%s %s)", info.Emoji, html.EscapeString(string(p.Role)))
-			}
-			morningSB.WriteString(fmt.Sprintf("• <b>%s</b>%s — %s\n", html.EscapeString(p.Name), roleText, html.EscapeString(deathReasons[uid])))
+			info := GetRoleInfo(p.Role)
+			morningSB.WriteString(fmt.Sprintf(
+				"• <b>%s</b> was a %s <b>%s</b> — %s\n",
+				html.EscapeString(p.Name),
+				info.Emoji,
+				html.EscapeString(string(p.Role)),
+				html.EscapeString(deathReasons[uid]),
+			))
 		}
 	}
 	morningSB.WriteString("</blockquote>")
@@ -1497,6 +1539,11 @@ func (r *GameRoom) EndNight() {
 			r.startDay()
 		})
 	}
+	var killedIDs []int64
+	for uid := range killed {
+		killedIDs = append(killedIDs, uid)
+	}
+	notifyIDs := r.claimNotifyTargetsLocked(killedIDs...)
 	bs := r.buffStore
 	r.mu.Unlock()
 
@@ -1504,6 +1551,7 @@ func (r *GameRoom) EndNight() {
 	if nm, ok := r.dispatcher.(NightMuteHandler); ok {
 		nm.OnNightUnmute(r.chatID)
 	}
+	r.promptNotifyMe(notifyIDs)
 	r.deliverDMsWithFallback(dms)
 	r.sendGroup(morningSB.String(), nil)
 	if ended {
@@ -1517,42 +1565,55 @@ func (r *GameRoom) EndNight() {
 // SubmitNightAction records a player's night action.
 func (r *GameRoom) SubmitNightAction(userID int64, role Role, targetID int64) (string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
 		return "", ErrNoActiveGame
 	}
 	if r.phase != PhaseNight {
+		r.mu.Unlock()
 		return "", ErrInvalidPhase
 	}
 	actor, ok := r.players[userID]
 	if !ok || !actor.Alive {
+		r.mu.Unlock()
 		return "", ErrPlayerNotAlive
 	}
 	if actor.Role != role {
+		r.mu.Unlock()
 		return "", ErrUnauthorized
 	}
 
 	info := GetRoleInfo(role)
 	if info.Action == "" {
+		r.mu.Unlock()
 		return "", ErrInvalidPhase
 	}
 
 	if targetID == 0 {
 		r.nightActions[userID] = NightAction{Action: info.Action, TargetID: 0}
+		r.mu.Unlock()
 		return "🚫 Night action skipped.", nil
 	}
 
 	target, ok := r.players[targetID]
 	if !ok || !target.Alive {
+		r.mu.Unlock()
 		return "", ErrInvalidTarget
 	}
 	if targetID == userID && role != RoleDoctor {
+		r.mu.Unlock()
 		return "", ErrInvalidTarget
 	}
 
 	r.nightActions[userID] = NightAction{Action: info.Action, TargetID: targetID}
-	return fmt.Sprintf("✅ You chose to %s <b>%s</b>.", info.ActionVerb, html.EscapeString(target.Name)), nil
+	flavor := r.claimNightFlavorLocked(role, info.Action)
+	confirm := fmt.Sprintf("✅ You chose to %s <b>%s</b>.", info.ActionVerb, html.EscapeString(target.Name))
+	r.mu.Unlock()
+
+	if flavor != "" {
+		r.sendGroup(flavor, nil)
+	}
+	return confirm, nil
 }
 
 // SubmitVote records a daytime vote (targetID == 0 means skip).
@@ -1620,17 +1681,41 @@ func (r *GameRoom) SubmitDefenceVote(voterID int64, verdict Verdict) (string, er
 	}
 
 	r.defenseVotes[voterID] = verdict
-	label := "INNOCENT"
-	emoji := "🕊"
+	label := "👎 No"
 	if verdict == VerdictGuilty {
-		label = "GUILTY"
-		emoji = "🔥"
+		label = "👍 Yes"
 	}
-	msg := fmt.Sprintf("%s <b>%s</b> voted <b>%s</b>.", emoji, html.EscapeString(voter.Name), label)
+	eligibleVoters := 0
+	for _, uid := range r.playerOrder {
+		if p := r.players[uid]; p != nil && p.Alive && p.ID != r.nominatedID {
+			eligibleVoters++
+		}
+	}
+	allVoted := eligibleVoters > 0 && len(r.defenseVotes) >= eligibleVoters
 	r.mu.Unlock()
 
-	r.sendGroup(msg, nil)
-	return fmt.Sprintf("Verdict recorded: %s", label), nil
+	if allVoted {
+		r.EndJudgement()
+	}
+	return fmt.Sprintf("Vote recorded: %s", label), nil
+}
+
+// DefenceCounts returns the current 👍 (yes) and 👎 (no) counts in PhaseJudgement.
+func (r *GameRoom) DefenceCounts() (yes int, no int) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for voterID, v := range r.defenseVotes {
+		weight := 1
+		if voter := r.players[voterID]; voter != nil && voter.Alive && voter.Role == RoleMayor {
+			weight = 2
+		}
+		if v == VerdictGuilty {
+			yes += weight
+		} else if v == VerdictInnocent {
+			no += weight
+		}
+	}
+	return yes, no
 }
 
 // ================= WIN CONDITIONS & HELPERS =================
@@ -1798,25 +1883,94 @@ func (r *GameRoom) allPlayerIDsLocked() []int64 {
 	return ids
 }
 
+// RegistrationLobbyHTML returns the current registration lobby card HTML including joined players.
+func (r *GameRoom) RegistrationLobbyHTML() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.buildRegistrationTextLocked()
+}
+
 func (r *GameRoom) buildRegistrationTextLocked() string {
+	var listSB strings.Builder
+	if len(r.playerOrder) == 0 {
+		listSB.WriteString("<i>No players joined yet.</i>")
+	} else {
+		for _, uid := range r.playerOrder {
+			if p := r.players[uid]; p != nil {
+				listSB.WriteString(fmt.Sprintf("• <b>%s</b>\n", html.EscapeString(p.Name)))
+			}
+		}
+	}
 	return fmt.Sprintf(
 		"🎭 <b>Mafia — Registration Open</b>\n\n"+
-			"<blockquote>Tap <b>Join Game</b> or send <code>/join</code> to enter the lobby.</blockquote>\n\n"+
+			"<blockquote>Tap <b>Join Game</b> to enter via bot DM.\n\n%s</blockquote>\n\n"+
 			"👥 <b>Players:</b> %d / %d (min %d)\n"+
 			"⏱ <b>Auto-start:</b> %ds",
+		strings.TrimRight(listSB.String(), "\n"),
 		len(r.players), r.cfg.MaxPlayers, r.cfg.MinPlayers, max(1, int(r.cfg.RegistrationDuration.Seconds())),
 	)
 }
 
 func (r *GameRoom) buildRegistrationKeyboardLocked() *InlineKeyboard {
+	joinBtn := InlineButton{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"}
+	if cleanUser := strings.TrimPrefix(strings.TrimSpace(r.botUsername), "@"); cleanUser != "" {
+		joinBtn = InlineButton{
+			Text: "ᴊᴏɪɴ ɢᴀᴍᴇ",
+			URL:  fmt.Sprintf("https://t.me/%s?start=mafia_join_%d", cleanUser, r.chatID),
+		}
+	}
 	return &InlineKeyboard{
 		Rows: [][]InlineButton{
 			{
-				{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"},
+				joinBtn,
 				{Text: "ꜱᴛᴀʀᴛ ɢᴀᴍᴇ", CallbackData: "mafia:start"},
 			},
 		},
 	}
+}
+
+func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
+	var alive []*Player
+	for _, uid := range r.playerOrder {
+		if p := r.players[uid]; p != nil && p.Alive {
+			alive = append(alive, p)
+		}
+	}
+	dms := make([]outboundDM, 0, len(alive))
+	for _, voter := range alive {
+		var rows [][]InlineButton
+		var currentRow []InlineButton
+		for _, target := range alive {
+			if target.ID == voter.ID {
+				continue
+			}
+			currentRow = append(currentRow, InlineButton{
+				Text:         target.Name,
+				CallbackData: fmt.Sprintf("mafia:vote:%d", target.ID),
+			})
+			if len(currentRow) == 2 {
+				rows = append(rows, currentRow)
+				currentRow = nil
+			}
+		}
+		if len(currentRow) > 0 {
+			rows = append(rows, currentRow)
+		}
+		rows = append(rows, []InlineButton{
+			{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:skip"},
+		})
+		dms = append(dms, outboundDM{
+			userID:   voter.ID,
+			userName: voter.Name,
+			text: fmt.Sprintf(
+				"🗳 <b>Day %d — Mob Justice</b>\n\n<blockquote>Choose the most suspicious player to lynch (%ds):</blockquote>",
+				r.round,
+				max(1, int(voteDur.Seconds())),
+			),
+			keyboard: &InlineKeyboard{Rows: rows},
+		})
+	}
+	return dms
 }
 
 func (r *GameRoom) buildVoteKeyboardLocked() *InlineKeyboard {
@@ -1907,6 +2061,22 @@ func (r *GameRoom) finishCleanup(result GameResult, playerIDs []int64) {
 		r.cancel()
 		if nm, ok := r.dispatcher.(NightMuteHandler); ok {
 			nm.OnNightUnmute(r.chatID)
+		}
+		if !result.Cancelled {
+			r.mu.Lock()
+			winnerSet := make(map[int64]bool, len(result.WinnerIDs))
+			for _, wid := range result.WinnerIDs {
+				winnerSet[wid] = true
+			}
+			var loserIDs []int64
+			for _, uid := range r.playerOrder {
+				if !winnerSet[uid] {
+					loserIDs = append(loserIDs, uid)
+				}
+			}
+			notifyIDs := r.claimNotifyTargetsLocked(loserIDs...)
+			r.mu.Unlock()
+			r.promptNotifyMe(notifyIDs)
 		}
 		if !result.Cancelled && r.buffStore != nil {
 			r.mu.Lock()
@@ -2153,20 +2323,26 @@ func (r *GameRoom) SubmitKamikazeRevenge(userID, targetID int64) (string, error)
 
 	var groupMsg string
 	var confirmMsg string
+	var draggedID int64
 	if targetID == 0 {
 		groupMsg = fmt.Sprintf("💣 <b>%s</b> chose not to drag anyone down.", html.EscapeString(kamikaze.Name))
 		confirmMsg = "🚫 You chose not to drag anyone down."
 	} else {
+		draggedID = targetID
 		target := r.players[targetID]
-		roleReveal := ""
-		if r.cfg.ShowRolesOnDeath {
-			tInfo := GetRoleInfo(target.Role)
-			roleReveal = fmt.Sprintf(" (%s %s)", tInfo.Emoji, html.EscapeString(string(target.Role)))
-		}
-		groupMsg = fmt.Sprintf("💥 <b>%s</b> dragged <b>%s</b>%s down with them!", html.EscapeString(kamikaze.Name), html.EscapeString(target.Name), roleReveal)
+		tInfo := GetRoleInfo(target.Role)
+		groupMsg = fmt.Sprintf(
+			"💥 <b>%s</b> dragged <b>%s</b> down with them! %s was a %s <b>%s</b>.",
+			html.EscapeString(kamikaze.Name),
+			html.EscapeString(target.Name),
+			html.EscapeString(target.Name),
+			tInfo.Emoji,
+			html.EscapeString(string(target.Role)),
+		)
 		confirmMsg = fmt.Sprintf("💥 You dragged <b>%s</b> down with you!", html.EscapeString(target.Name))
 	}
 
+	notifyIDs := r.claimNotifyTargetsLocked(draggedID)
 	var dms []outboundDM
 	r.promoteDonLocked(&dms)
 	r.promoteSergeantLocked(&dms)
@@ -2174,6 +2350,7 @@ func (r *GameRoom) SubmitKamikazeRevenge(userID, targetID int64) (string, error)
 	r.mu.Unlock()
 
 	r.sendGroup(groupMsg, nil)
+	r.promptNotifyMe(notifyIDs)
 	r.deliverDMsWithFallback(dms)
 	if ended {
 		r.sendGroup(winMsg, nil)
@@ -2276,19 +2453,22 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 // SelectJournalistPick handles the two-step Journalist DM selection flow.
 func (r *GameRoom) SelectJournalistPick(userID int64, step string, targetID int64) (string, *InlineKeyboard, bool, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
 		return "", nil, false, ErrNoActiveGame
 	}
 	if r.phase != PhaseNight {
+		r.mu.Unlock()
 		return "", nil, false, ErrInvalidPhase
 	}
 	actor, ok := r.players[userID]
 	if !ok || !actor.Alive {
+		r.mu.Unlock()
 		return "", nil, false, ErrPlayerNotAlive
 	}
 	if actor.Role != RoleJournalist {
+		r.mu.Unlock()
 		return "", nil, false, ErrUnauthorized
 	}
 
@@ -2296,23 +2476,28 @@ func (r *GameRoom) SelectJournalistPick(userID int64, step string, targetID int6
 	case "reset":
 		delete(r.journalistPick, userID)
 		text, kb := r.buildJournalistPromptLocked(userID, 0)
+		r.mu.Unlock()
 		return text, kb, false, nil
 	case "1":
 		target, ok := r.players[targetID]
 		if !ok || !target.Alive || targetID == userID {
+			r.mu.Unlock()
 			return "", nil, false, ErrInvalidTarget
 		}
 		r.journalistPick[userID] = targetID
 		text, kb := r.buildJournalistPromptLocked(userID, targetID)
+		r.mu.Unlock()
 		return text, kb, false, nil
 	case "2":
 		firstID := r.journalistPick[userID]
 		if firstID == 0 || targetID == 0 || targetID == firstID || targetID == userID {
+			r.mu.Unlock()
 			return "", nil, false, ErrInvalidTarget
 		}
 		p1, ok1 := r.players[firstID]
 		p2, ok2 := r.players[targetID]
 		if !ok1 || !ok2 || !p1.Alive || !p2.Alive {
+			r.mu.Unlock()
 			return "", nil, false, ErrInvalidTarget
 		}
 		delete(r.journalistPick, userID)
@@ -2321,12 +2506,19 @@ func (r *GameRoom) SelectJournalistPick(userID int64, step string, targetID int6
 			TargetID:       firstID,
 			SecondTargetID: targetID,
 		}
-		return fmt.Sprintf(
+		flavor := r.claimNightFlavorLocked(RoleJournalist, ActionJournalistCheck)
+		confirm := fmt.Sprintf(
 			"✅ You chose to compare <b>%s</b> and <b>%s</b>.",
 			html.EscapeString(p1.Name),
 			html.EscapeString(p2.Name),
-		), nil, true, nil
+		)
+		r.mu.Unlock()
+		if flavor != "" {
+			r.sendGroup(flavor, nil)
+		}
+		return confirm, nil, true, nil
 	default:
+		r.mu.Unlock()
 		return "", nil, false, ErrInvalidTarget
 	}
 }
@@ -2428,28 +2620,98 @@ func (r *GameRoom) SetDetectiveShootMode(userID int64, shoot bool) (string, *Inl
 // SubmitDetectiveShoot records a Detective lethal shot for the current night.
 func (r *GameRoom) SubmitDetectiveShoot(userID, targetID int64) (string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
 		return "", ErrNoActiveGame
 	}
 	if r.phase != PhaseNight {
+		r.mu.Unlock()
 		return "", ErrInvalidPhase
 	}
 	actor, ok := r.players[userID]
 	if !ok || !actor.Alive {
+		r.mu.Unlock()
 		return "", ErrPlayerNotAlive
 	}
 	if actor.Role != RoleDetective {
+		r.mu.Unlock()
 		return "", ErrUnauthorized
 	}
 	if !r.cfg.DetectiveShootEnabled || actor.DetectiveShotsUsed >= MaxDetectiveShots {
+		r.mu.Unlock()
 		return "", ErrInvalidPhase
 	}
 	target, ok := r.players[targetID]
 	if !ok || !target.Alive || targetID == userID {
+		r.mu.Unlock()
 		return "", ErrInvalidTarget
 	}
 	r.nightActions[userID] = NightAction{Action: ActionDetectiveShoot, TargetID: targetID}
-	return fmt.Sprintf("🔫 You aimed your shot at <b>%s</b>.", html.EscapeString(target.Name)), nil
+	flavor := r.claimNightFlavorLocked(RoleDetective, ActionDetectiveShoot)
+	confirm := fmt.Sprintf("🔫 You aimed your shot at <b>%s</b>.", html.EscapeString(target.Name))
+	r.mu.Unlock()
+
+	if flavor != "" {
+		r.sendGroup(flavor, nil)
+	}
+	return confirm, nil
+}
+
+func (r *GameRoom) claimNightFlavorLocked(role Role, action ActionType) string {
+	key := role
+	if role == RoleDon {
+		key = RoleMafia
+	}
+	if r.nightFlavorSent[key] {
+		return ""
+	}
+	r.nightFlavorSent[key] = true
+	switch key {
+	case RoleMafia:
+		return "🤵 <i>Mafia chose a victim...</i>"
+	case RoleDetective:
+		if action == ActionDetectiveShoot {
+			return "🔫 <i>Detective has his weapons lock'n'loaded...</i>"
+		}
+		return "🕵️ <i>Detective is out investigating a suspect...</i>"
+	case RoleDoctor:
+		return "👨‍⚕️ <i>Doctor is heading out with a medkit...</i>"
+	case RoleEscort:
+		return "💃 <i>Hooker is already waiting for someone to pay her visit...</i>"
+	case RoleManiac:
+		return "🔪 <i>Maniac is sharpening his blade...</i>"
+	case RoleBodyguard:
+		return "🛡️ <i>Bodyguard is standing watch outside a door...</i>"
+	case RoleLawyer:
+		return "⚖️ <i>Lawyer is reviewing confidential case files...</i>"
+	case RoleJournalist:
+		return "📰 <i>Journalist is preparing tonight's interviews...</i>"
+	default:
+		return ""
+	}
+}
+
+func (r *GameRoom) claimNotifyTargetsLocked(userIDs ...int64) []int64 {
+	if len(userIDs) == 0 {
+		return nil
+	}
+	var out []int64
+	for _, uid := range userIDs {
+		if uid <= 0 || r.notifySent[uid] {
+			continue
+		}
+		r.notifySent[uid] = true
+		out = append(out, uid)
+	}
+	return out
+}
+
+func (r *GameRoom) promptNotifyMe(userIDs []int64) {
+	if len(userIDs) == 0 || r.dispatcher == nil {
+		return
+	}
+	if nh, ok := r.dispatcher.(NotifyMeHandler); ok {
+		nh.OnNotifyMePrompt(r.chatID, userIDs)
+	}
 }

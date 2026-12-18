@@ -44,11 +44,15 @@ var (
 	mafiaBuffStoreInst     mafia.BuffStore
 	mafiaSettingsStoreOnce sync.Once
 	mafiaSettingsStoreInst mafia.GroupSettingsStore
+	mafiaNotifyStoreOnce   sync.Once
+	mafiaNotifyStoreInst   mafia.NotifyStore
 	mafiaMuteMu            sync.Mutex
 	mafiaSavedPerms        = make(map[int64]*gotdbot.ChatPermissions)
 	mafiaMuteWarned        = make(map[int64]bool)
 	mafiaBuyAttemptMu      sync.Mutex
 	mafiaBuyAttempts       = make(map[string]int)
+	mafiaJudgeMsgMu        sync.Mutex
+	mafiaJudgeMsgs         = make(map[int64]int64)
 )
 
 func getMafiaBuffStore() mafia.BuffStore {
@@ -89,6 +93,26 @@ func getMafiaGroupSettingsStore() mafia.GroupSettingsStore {
 		mafiaSettingsStoreInst = gs
 	})
 	return mafiaSettingsStoreInst
+}
+
+func getMafiaNotifyStore() mafia.NotifyStore {
+	mafiaNotifyStoreOnce.Do(func() {
+		var db *mongo.Database
+		if store.Instance != nil {
+			db = store.Instance.DB
+		}
+		if db == nil {
+			slog.Warn("[Mafia] MongoDB unavailable; notify store running in memory-only fallback")
+		}
+		ns := mafia.NewNotifyStore(db)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := ns.EnsureIndexes(ctx); err != nil {
+			slog.Warn("[Mafia] Failed to ensure notify indexes", "error", err)
+		}
+		cancel()
+		mafiaNotifyStoreInst = ns
+	})
+	return mafiaNotifyStoreInst
 }
 
 func ensureMafiaRewardHook() {
@@ -192,6 +216,10 @@ func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyb
 				_ = c.PinChatMessage(cid, mid, &gotdbot.PinChatMessageOpts{DisableNotification: true})
 			}(d.client, chatID, msg.Id)
 		}
+	} else if msg != nil && msg.Id != 0 && strings.Contains(htmlText, "Lynch Confirmation") {
+		mafiaJudgeMsgMu.Lock()
+		mafiaJudgeMsgs[chatID] = msg.Id
+		mafiaJudgeMsgMu.Unlock()
 	} else if strings.Contains(htmlText, "Mafia Game Started") {
 		unpinMafiaLobby(d.client, chatID)
 	}
@@ -213,6 +241,57 @@ func (d *tdMafiaDispatcher) SendDM(userID int64, htmlText string, keyboard *mafi
 func (d *tdMafiaDispatcher) OnGameEnded(chatID int64, _ []int64) {
 	unpinMafiaLobby(d.client, chatID)
 	d.OnNightUnmute(chatID)
+	mafiaJudgeMsgMu.Lock()
+	delete(mafiaJudgeMsgs, chatID)
+	mafiaJudgeMsgMu.Unlock()
+}
+
+func (d *tdMafiaDispatcher) OnNotifyMePrompt(chatID int64, userIDs []int64) {
+	if d.client == nil || chatID == 0 || len(userIDs) == 0 {
+		return
+	}
+	go func() {
+		title, groupLink := getMafiaGroupTitleAndLink(d.client, chatID)
+		text := fmt.Sprintf(
+			"🔔 <b>Mafia — %s</b>\n\n"+
+				"<blockquote>Want to be notified when the next Mafia game opens in this group?</blockquote>",
+			html.EscapeString(title),
+		)
+		rows := [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "ɴᴏᴛɪꜰʏ ᴍᴇ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("mafia:notify:yes:%d", chatID))},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+				{
+					Text:  "ɴᴏ ᴛʜᴀɴᴋꜱ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(fmt.Sprintf("mafia:notify:no:%d", chatID))},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+		}
+		if groupLink != "" {
+			rows = append(rows, []gotdbot.InlineKeyboardButton{
+				{
+					Text:  "« ʙᴀᴄᴋ ᴛᴏ ɢʀᴏᴜᴘ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: groupLink},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			})
+		}
+		kb := &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
+		for _, uid := range userIDs {
+			if uid <= 0 {
+				continue
+			}
+			_, _ = d.client.SendMessage(uid, text, &gotdbot.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}
+	}()
 }
 
 func (d *tdMafiaDispatcher) OnNightMute(chatID int64) {
@@ -322,10 +401,14 @@ func unpinMafiaLobby(c *gotdbot.Client, chatID int64) {
 func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (string, *mafia.InlineKeyboard, string) {
 	switch {
 	case strings.Contains(htmlText, "Registration Open"):
+		joinBtn := mafia.InlineButton{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"}
+		if keyboard != nil && len(keyboard.Rows) > 0 && len(keyboard.Rows[0]) > 0 {
+			joinBtn = keyboard.Rows[0][0]
+		}
 		kb := &mafia.InlineKeyboard{
 			Rows: [][]mafia.InlineButton{
 				{
-					{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"},
+					joinBtn,
 					{Text: "ʟᴇᴀᴠᴇ", CallbackData: "mafia:leave"},
 				},
 				{
@@ -485,11 +568,10 @@ func mafiaHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	name := firstName(c, m)
 	_, username := mafiaUserInfo(c, uid)
-	if _, count, joinErr := mafia.DefaultManager.JoinRoom(m.ChatId, uid, name, username); joinErr == nil {
-		_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("✅ <b>%s</b> joined the Mafia lobby! (%d players)", html.EscapeString(name), count), &gotdbot.SendMessageOpts{
-			ParseMode: "HTML",
-		})
+	if _, _, joinErr := mafia.DefaultManager.JoinRoom(m.ChatId, uid, name, username); joinErr == nil {
+		refreshMafiaLobbyMessage(c, m.ChatId)
 	}
+	notifyOptedInMafiaPlayers(c, m.ChatId, botUsername)
 	return nil
 }
 
@@ -1101,16 +1183,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 
 	switch {
 	case data == "mafia:join":
-		name, username := mafiaUserInfo(c, uid)
-		_, count, err := mafia.DefaultManager.JoinRoom(chatID, uid, name, username)
-		if err != nil {
-			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
-			return nil
-		}
-		_ = cb.Answer(c, fmt.Sprintf("Joined! (%d players)", count), nil)
-		go func() {
-			_, _ = c.SendMessage(chatID, fmt.Sprintf("✅ <b>%s</b> joined the Mafia game! (%d players)", html.EscapeString(name), count), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
-		}()
+		_ = cb.Answer(c, "Tap Join Game to enter via bot DM!", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 		return nil
 
 	case data == "mafia:start":
@@ -1245,7 +1318,15 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		return nil
 
 	case data == "mafia:skip":
-		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		var (
+			room *mafia.GameRoom
+			ok   bool
+		)
+		if chatID > 0 {
+			room, ok = mafia.DefaultManager.GetRoomForUser(uid)
+		} else {
+			room, ok = mafia.DefaultManager.GetRoom(chatID)
+		}
 		if !ok {
 			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
@@ -1256,6 +1337,11 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
+		if chatID > 0 {
+			go func() {
+				_, _ = c.EditMessageText(chatID, cb.MessageId, "⏭ <b>Vote skipped.</b>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			}()
+		}
 		return nil
 
 	case strings.HasPrefix(data, "mafia:vote:"):
@@ -1265,7 +1351,15 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			_ = cb.Answer(c, "Invalid vote target.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		var (
+			room *mafia.GameRoom
+			ok   bool
+		)
+		if chatID > 0 {
+			room, ok = mafia.DefaultManager.GetRoomForUser(uid)
+		} else {
+			room, ok = mafia.DefaultManager.GetRoom(chatID)
+		}
 		if !ok {
 			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
@@ -1276,6 +1370,11 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
+		if chatID > 0 {
+			go func() {
+				_, _ = c.EditMessageText(chatID, cb.MessageId, fmt.Sprintf("✅ <b>%s</b>", html.EscapeString(msg)), &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			}()
+		}
 		return nil
 
 	case data == "mafia:def:guilty" || data == "mafia:def:innocent":
@@ -1290,10 +1389,59 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		msg, err := room.SubmitDefenceVote(uid, verdict)
 		if err != nil {
+			if errors.Is(err, mafia.ErrCannotVoteSelf) || errors.Is(err, mafia.ErrPlayerNotAlive) || errors.Is(err, mafia.ErrNotInGame) {
+				_ = cb.Answer(c, "This vote is not for you!", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+				return nil
+			}
 			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
+		yesCnt, noCnt := room.DefenceCounts()
+		if room.Snapshot().Phase == mafia.PhaseJudgement {
+			liveKB := toMafiaTDKeyboard(&mafia.InlineKeyboard{
+				Rows: [][]mafia.InlineButton{
+					{
+						{Text: fmt.Sprintf("👍 %d", yesCnt), CallbackData: "mafia:def:guilty"},
+						{Text: fmt.Sprintf("👎 %d", noCnt), CallbackData: "mafia:def:innocent"},
+					},
+				},
+			})
+			go func() {
+				_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, &gotdbot.EditMessageReplyMarkupOpts{
+					ReplyMarkup: liveKB,
+				})
+			}()
+		}
+		return nil
+
+	case strings.HasPrefix(data, "mafia:notify:"):
+		parts := strings.Split(strings.TrimPrefix(data, "mafia:notify:"), ":")
+		if len(parts) != 2 {
+			_ = cb.Answer(c, "Invalid notification choice.", nil)
+			return nil
+		}
+		targetChatID, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || targetChatID == 0 {
+			_ = cb.Answer(c, "Invalid group ID.", nil)
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		ns := getMafiaNotifyStore()
+		if parts[0] == "yes" {
+			_ = ns.Subscribe(ctx, targetChatID, uid)
+			_ = cb.Answer(c, "Subscribed! We'll DM you when the next game opens.", nil)
+			go func() {
+				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔔 <b>Notification Enabled</b>\n\n<blockquote>You will be notified when the next Mafia game opens in this group.</blockquote>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			}()
+		} else {
+			_ = ns.Unsubscribe(ctx, targetChatID, uid)
+			_ = cb.Answer(c, "Okay, we won't notify you.", nil)
+			go func() {
+				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔕 <b>No Problem</b>\n\n<blockquote>You won't be notified for the next game.</blockquote>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			}()
+		}
 		return nil
 
 	case strings.HasPrefix(data, "mafia:dmode:"):
@@ -1546,4 +1694,186 @@ func buildMafiaGroupSettingsCard(gs mafia.GroupSettings) (string, *gotdbot.Reply
 		},
 	}
 	return text, kb
+}
+
+func getMafiaGroupTitleAndLink(c *gotdbot.Client, chatID int64) (string, string) {
+	title := "the group"
+	var link string
+	if c == nil || chatID == 0 {
+		return title, link
+	}
+	chat, err := c.GetChat(chatID)
+	if err == nil && chat != nil {
+		if strings.TrimSpace(chat.Title) != "" {
+			title = strings.TrimSpace(chat.Title)
+		}
+		if sg, ok := chat.Type.(*gotdbot.ChatTypeSupergroup); ok && sg.SupergroupId != 0 {
+			if info, sgErr := c.GetSupergroup(sg.SupergroupId); sgErr == nil && info != nil && info.Usernames != nil && len(info.Usernames.ActiveUsernames) > 0 {
+				link = "https://t.me/" + strings.TrimPrefix(info.Usernames.ActiveUsernames[0], "@")
+			}
+		}
+	}
+	return title, link
+}
+
+func refreshMafiaLobbyMessage(c *gotdbot.Client, chatID int64) {
+	if c == nil || chatID == 0 {
+		return
+	}
+	room, ok := mafia.DefaultManager.GetRoom(chatID)
+	if !ok || room.Snapshot().Phase != mafia.PhaseRegistration {
+		return
+	}
+	mafiaPinMu.Lock()
+	msgID := mafiaPinnedMsgs[chatID]
+	mafiaPinMu.Unlock()
+	if msgID == 0 {
+		return
+	}
+
+	_, botUsername := botIdentity(c)
+	cleanUser := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+	var lobbyKB *mafia.InlineKeyboard
+	if cleanUser != "" {
+		lobbyKB = &mafia.InlineKeyboard{
+			Rows: [][]mafia.InlineButton{
+				{
+					{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", URL: fmt.Sprintf("https://t.me/%s?start=mafia_join_%d", cleanUser, chatID)},
+				},
+			},
+		}
+	}
+	lobbyText := room.RegistrationLobbyHTML()
+	_, formattedKB, bannerName := formatMafiaGroupMessage("Registration Open", lobbyKB)
+	tdKB := toMafiaTDKeyboard(formattedKB)
+
+	go func() {
+		if mafiaBannerPath(bannerName) != "" {
+			if _, err := c.EditMessageCaption(chatID, msgID, lobbyText, &gotdbot.EditMessageCaptionOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: tdKB,
+			}); err == nil {
+				return
+			}
+		}
+		_, _ = c.EditMessageText(chatID, msgID, lobbyText, &gotdbot.EditMessageTextOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           tdKB,
+		})
+	}()
+}
+
+func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload string) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	rawID := strings.TrimPrefix(payload, "mafia_join_")
+	targetChatID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+	if err != nil || targetChatID >= 0 {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Invalid Mafia lobby link.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+
+	uid := m.SenderID()
+	if uid <= 0 {
+		uid = m.ChatId
+	}
+	name := firstName(c, m)
+	if strings.TrimSpace(name) == "" {
+		name, _ = mafiaUserInfo(c, uid)
+	}
+	_, username := mafiaUserInfo(c, uid)
+
+	room, count, joinErr := mafia.DefaultManager.JoinRoom(targetChatID, uid, name, username)
+	if joinErr != nil {
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ <b>Could not join Mafia:</b>\n<blockquote>%s.</blockquote>", html.EscapeString(joinErr.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return sendErr
+	}
+
+	title, groupLink := getMafiaGroupTitleAndLink(c, targetChatID)
+	snap := room.Snapshot()
+	text := fmt.Sprintf(
+		"✅ <b>Joined Mafia in %s</b>\n\n"+
+			"<blockquote>You're in the lobby (<code>%d / %d</code> players). Stay tuned here for your secret role!</blockquote>",
+		html.EscapeString(title),
+		count,
+		snap.MaxPlayers,
+	)
+	var kb *gotdbot.ReplyMarkupInlineKeyboard
+	if groupLink != "" {
+		kb = &gotdbot.ReplyMarkupInlineKeyboard{
+			Rows: [][]gotdbot.InlineKeyboardButton{
+				{
+					{
+						Text:  "« ʙᴀᴄᴋ ᴛᴏ ɢʀᴏᴜᴘ",
+						Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: groupLink},
+						Style: gotdbot.ButtonStylePrimary{},
+					},
+				},
+			},
+		}
+	}
+	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           kb,
+	})
+	refreshMafiaLobbyMessage(c, targetChatID)
+	return sendErr
+}
+
+func notifyOptedInMafiaPlayers(c *gotdbot.Client, chatID int64, botUsername string) {
+	if c == nil || chatID >= 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		subs, err := getMafiaNotifyStore().PopSubscribers(ctx, chatID)
+		cancel()
+		if err != nil || len(subs) == 0 {
+			return
+		}
+		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		if !ok {
+			return
+		}
+		snap := room.Snapshot()
+		joined := make(map[int64]bool, len(snap.Players))
+		for _, p := range snap.Players {
+			joined[p.ID] = true
+		}
+
+		title, _ := getMafiaGroupTitleAndLink(c, chatID)
+		cleanUser := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+		text := fmt.Sprintf(
+			"🎭 <b>New Mafia Game Open in %s!</b>\n\n"+
+				"<blockquote>A new lobby just opened. Tap below to join via DM!</blockquote>",
+			html.EscapeString(title),
+		)
+		var kb *gotdbot.ReplyMarkupInlineKeyboard
+		if cleanUser != "" {
+			kb = &gotdbot.ReplyMarkupInlineKeyboard{
+				Rows: [][]gotdbot.InlineKeyboardButton{
+					{
+						{
+							Text:  "ᴊᴏɪɴ ɢᴀᴍᴇ",
+							Type:  &gotdbot.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=mafia_join_%d", cleanUser, chatID)},
+							Style: gotdbot.ButtonStylePrimary{},
+						},
+					},
+				},
+			}
+		}
+		for _, uid := range subs {
+			if uid <= 0 || joined[uid] {
+				continue
+			}
+			_, _ = c.SendMessage(uid, text, &gotdbot.SendMessageOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}
+	}()
 }
