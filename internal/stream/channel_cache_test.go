@@ -135,6 +135,7 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	}
 
 	// Enqueue same track twice concurrently -> second enqueue is deduplicated.
+	defer waitUploaderIdle(t, uploader)
 	if ok := uploader.Enqueue(&td.Client{}, track, localAudio); !ok {
 		t.Fatal("expected first enqueue to succeed")
 	}
@@ -288,6 +289,7 @@ func TestDlCachedTrackCacheFirstSkipsUpstreamAndSyncsSharedChannel(t *testing.T)
 		Platform: utils.YouTube,
 		URL:      "https://www.youtube.com/watch?v=a5uQMwRMHcs",
 	}
+	defer waitUploaderIdle(t, defaultUploader)
 	gotPath, err := DlCachedTrack(hitTrack, &td.Client{}, nil)
 	if err != nil || gotPath != cachedFile {
 		t.Fatalf("expected cache-first path %q, got %q err=%v", cachedFile, gotPath, err)
@@ -358,6 +360,7 @@ func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T
 		return true, nil
 	})
 	defer restoreProbe()
+	defer waitUploaderIdle(t, defaultUploader)
 
 	// 1) Playing with "yt:vid12345" hits "id:vid12345" and skips yt-dlp.
 	p1, err := DlCachedTrack(&utils.PlayerCache{
@@ -400,6 +403,7 @@ func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T
 		Channel:  "Bhavin, Shaan",
 		Duration: 215,
 	}
+	defer waitUploaderIdle(t, uploader)
 	if ok := uploader.Enqueue(&td.Client{}, newTrack, cachedFile); !ok {
 		t.Fatal("expected enqueue accepted")
 	}
@@ -536,5 +540,19 @@ func TestDlCachedTrackSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
 
 	if calls.Load() != 1 {
 		t.Fatalf("expected singleflight to coalesce 4 concurrent requests into 1 upstream call, got %d", calls.Load())
+	}
+}
+
+func waitUploaderIdle(t *testing.T, u *ChannelUploader) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		u.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("channel uploader did not go idle")
 	}
 }

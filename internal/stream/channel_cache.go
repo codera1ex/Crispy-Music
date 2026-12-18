@@ -285,6 +285,7 @@ type ChannelUploader struct {
 	transfer    ChannelTransfer
 	minInterval time.Duration
 	sleepFn     func(time.Duration)
+	inflight    sync.WaitGroup
 }
 
 func newChannelUploader(transfer ChannelTransfer, interval time.Duration) *ChannelUploader {
@@ -388,10 +389,12 @@ func (u *ChannelUploader) Enqueue(bot *td.Client, cached *utils.PlayerCache, fil
 		release:  release,
 	}
 
+	u.inflight.Add(1)
 	select {
 	case u.queue <- job:
 		return true
 	default:
+		u.inflight.Done()
 		release()
 		u.mu.Lock()
 		delete(u.inFlight, trackKey)
@@ -406,22 +409,25 @@ func (u *ChannelUploader) Enqueue(bot *td.Client, cached *utils.PlayerCache, fil
 func (u *ChannelUploader) run() {
 	var lastRun time.Time
 	for job := range u.queue {
-		if !lastRun.IsZero() {
-			if wait := u.minInterval - time.Since(lastRun); wait > 0 {
-				u.sleepFn(wait)
+		func() {
+			defer u.inflight.Done()
+			if !lastRun.IsZero() {
+				if wait := u.minInterval - time.Since(lastRun); wait > 0 {
+					u.sleepFn(wait)
+				}
 			}
-		}
-		u.processJob(job)
-		lastRun = time.Now()
-		if job.release != nil {
-			job.release()
-		}
-		u.mu.Lock()
-		delete(u.inFlight, job.trackKey)
-		if job.metaKey != "" {
-			delete(u.inFlight, job.metaKey)
-		}
-		u.mu.Unlock()
+			u.processJob(job)
+			lastRun = time.Now()
+			if job.release != nil {
+				job.release()
+			}
+			u.mu.Lock()
+			delete(u.inFlight, job.trackKey)
+			if job.metaKey != "" {
+				delete(u.inFlight, job.metaKey)
+			}
+			u.mu.Unlock()
+		}()
 	}
 }
 
