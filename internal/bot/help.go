@@ -100,8 +100,8 @@ func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
 					Style: td.ButtonStyleDefault{},
 				},
 				{
-					Text:  "🎮 Word Grid",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
+					Text:  "🎮 Games",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
 					Style: td.ButtonStyleDefault{},
 				},
 			},
@@ -363,6 +363,32 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
+	if key == "help_games" {
+		capHTML, richHTML := buildGamesHelpCard()
+		_ = cb.Answer(c, "Games", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpGamesKeyboard())
+		return nil
+	}
+
+	if key == "help_games_chat" {
+		capHTML, richHTML := buildChatGamesHelpCard()
+		_ = cb.Answer(c, "On Chat Games", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpChatGamesKeyboard())
+		return nil
+	}
+
+	if key == "help_games_web" {
+		_ = cb.Answer(c, "Web Games are coming soon. Stay tuned!", &td.CallbackAnswerOpts{ShowAlert: false})
+		return nil
+	}
+
+	if key == "help_mafia" {
+		capHTML, richHTML := buildMafiaHelpCard()
+		_ = cb.Answer(c, "Mafia", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpMafiaKeyboard())
+		return nil
+	}
+
 	if key == "help_wordgrid" {
 		_, botUsername := botIdentity(c)
 		capHTML, richHTML := buildWordGridHelpCard()
@@ -444,7 +470,104 @@ func helpWordGridKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
 			{
 				{
 					Text:  "« ʙᴀᴄᴋ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+}
+
+func buildGamesHelpCard() (captionHTML, richHTML string) {
+	capHTML := "🎮 <b>Games Hub</b>\n\n" +
+		"<blockquote>Choose how you want to play:\n" +
+		"• <b>On Chat Games</b> — Play interactive multiplayer games directly inside your Telegram group chat.\n" +
+		"• <b>On Web Games</b> — Interactive Mini App games (coming soon).</blockquote>"
+	return capHTML, capHTML
+}
+
+func helpGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "💬 On Chat Games",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
+					Style: td.ButtonStyleDefault{},
+				},
+				{
+					Text:  "🌐 On Web Games",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_web")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_all")},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+}
+
+func buildChatGamesHelpCard() (captionHTML, richHTML string) {
+	capHTML := "💬 <b>On Chat Games</b>\n\n" +
+		"<blockquote>Pick a group game below to view its rules and commands:\n" +
+		"• <b>Word Grid</b> — 8×8 word-hunt puzzle, daily challenges &amp; 1v1 Blitz Duels.\n" +
+		"• <b>Mafia</b> — Social deduction with hidden roles, night actions &amp; day voting.</blockquote>"
+	return capHTML, capHTML
+}
+
+func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "🧩 Word Grid",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
+					Style: td.ButtonStyleDefault{},
+				},
+				{
+					Text:  "🎭 Mafia",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
+					Style: td.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+}
+
+func buildMafiaHelpCard() (captionHTML, richHTML string) {
+	capHTML := "🎭 <b>Mafia (Group Social Deduction)</b>\n\n" +
+		"<b>Lobby &amp; Match Commands</b>\n" +
+		"<blockquote><code>/mafia</code> — Open a new Mafia lobby in the group\n" +
+		"<code>/join</code> — Join the open Mafia lobby\n" +
+		"<code>/startgame</code> — Start the match early (4+ players)\n" +
+		"<code>/status</code> — View alive players and current phase\n" +
+		"<code>/cancel</code> — Cancel the active lobby or match</blockquote>\n\n" +
+		"<b>How to Play</b>\n" +
+		"<blockquote>• Secret roles (Mafia, Doctor, Detective, Villagers) are sent via bot DM.\n" +
+		"• Night actions happen in DM; Day discussion &amp; elimination voting happen in group chat.\n" +
+		"• Winning team members earn coins when Economy is enabled.</blockquote>"
+	return capHTML, capHTML
+}
+
+func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
+	return &td.ReplyMarkupInlineKeyboard{
+		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
 					Style: td.ButtonStylePrimary{},
 				},
 			},
