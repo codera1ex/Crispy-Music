@@ -7,17 +7,20 @@
 package mafia
 
 import (
+	"context"
 	"sync"
+	"time"
 )
 
 // Manager coordinates per-chat Mafia GameRooms and user-to-chat DM routing.
 type Manager struct {
-	mu          sync.RWMutex
-	rooms       map[int64]*GameRoom
-	userToChat  map[int64]int64
-	cfg         Config
-	onGameEnded func(GameResult)
-	buffStore   BuffStore
+	mu            sync.RWMutex
+	rooms         map[int64]*GameRoom
+	userToChat    map[int64]int64
+	cfg           Config
+	onGameEnded   func(GameResult)
+	buffStore     BuffStore
+	settingsStore GroupSettingsStore
 }
 
 // Stats holds a thread-safe snapshot of active Mafia rooms and players.
@@ -77,8 +80,28 @@ func (m *Manager) SetBuffStore(store BuffStore) {
 	m.mu.Unlock()
 }
 
+// SetGroupSettingsStore registers the per-group settings store for newly created rooms.
+func (m *Manager) SetGroupSettingsStore(store GroupSettingsStore) {
+	m.mu.Lock()
+	m.settingsStore = store
+	m.mu.Unlock()
+}
+
 // CreateRoom opens a new Mafia game in registration phase for chatID.
 func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispatcher Dispatcher) (*GameRoom, error) {
+	m.mu.RLock()
+	ss := m.settingsStore
+	baseCfg := m.cfg
+	m.mu.RUnlock()
+
+	if ss != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if gs, err := ss.GetGroupSettings(ctx, chatID); err == nil {
+			baseCfg = gs.ApplyToConfig(baseCfg)
+		}
+		cancel()
+	}
+
 	m.mu.Lock()
 	if existing, ok := m.rooms[chatID]; ok {
 		if existing.Snapshot().Phase != PhaseEnded {
@@ -89,7 +112,7 @@ func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispat
 	}
 
 	wrapped := &managerDispatcher{mgr: m, inner: dispatcher}
-	room := NewGameRoom(chatID, starterID, botUsername, m.cfg, wrapped)
+	room := NewGameRoom(chatID, starterID, botUsername, baseCfg, wrapped)
 	if m.onGameEnded != nil {
 		room.SetOnGameEnded(m.onGameEnded)
 	}

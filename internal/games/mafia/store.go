@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -512,13 +513,21 @@ func PurchaseBuff(ctx context.Context, eco *economy.Store, store BuffStore, user
 	if grantErr != nil {
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, _ = eco.CreditRoundReward(rbCtx, economy.CreditRequest{
+		if _, rbErr := eco.CreditRoundReward(rbCtx, economy.CreditRequest{
 			RewardID:       purchaseID + ":rollback",
 			UserID:         userID,
 			RequestedCoins: price,
 			Reason:         "mafia_buff_refund",
 			BypassCaps:     true,
-		})
+		}); rbErr != nil {
+			slog.Error("[Mafia][Economy] Buff purchase rollback failed",
+				"user_id", userID,
+				"buff", buff,
+				"purchase_id", purchaseID,
+				"grant_error", grantErr,
+				"rollback_error", rbErr,
+			)
+		}
 		return PurchaseResult{}, grantErr
 	}
 

@@ -127,7 +127,7 @@ func TestGetRolesPoolScaling(t *testing.T) {
 	}
 
 	p8 := GetRolesPool(8)
-	if countRole(p8, RoleMafia) != 2 || countRole(p8, RoleDon) != 1 || countRole(p8, RoleEscort) != 1 || countRole(p8, RoleManiac) != 1 {
+	if countRole(p8, RoleMafia) != 1 || countRole(p8, RoleDon) != 1 || countRole(p8, RoleEscort) != 1 || countRole(p8, RoleManiac) != 1 {
 		t.Fatalf("unexpected 8-player pool: %v", p8)
 	}
 
@@ -158,7 +158,7 @@ func TestStartDistributesRolesAlliesAndDMFallback(t *testing.T) {
 	}
 	defer room.Shutdown()
 
-	for i := int64(101); i <= 105; i++ {
+	for i := int64(101); i <= 106; i++ {
 		if _, _, err := mgr.JoinRoom(-1001, i, fmt.Sprintf("User%d", i), ""); err != nil {
 			t.Fatalf("JoinRoom(%d) failed: %v", i, err)
 		}
@@ -169,11 +169,11 @@ func TestStartDistributesRolesAlliesAndDMFallback(t *testing.T) {
 	}
 
 	snap := room.Snapshot()
-	if len(snap.Players) != 5 {
-		t.Fatalf("expected 5 players, got %d", len(snap.Players))
+	if len(snap.Players) != 6 {
+		t.Fatalf("expected 6 players, got %d", len(snap.Players))
 	}
 
-	// Verify Mafia & Don know each other in 5-player game (1 Mafia + 1 Don)
+	// Verify Mafia & Don know each other in 6-player game (1 Mafia + 1 Don)
 	for _, p := range snap.Players {
 		if p.ID == 103 {
 			continue

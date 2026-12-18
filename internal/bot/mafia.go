@@ -22,6 +22,7 @@ import (
 
 	"github.com/codera1ex/crispy-music/internal/economy"
 	"github.com/codera1ex/crispy-music/internal/games/mafia"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/store"
 
 	"github.com/AshokShau/gotdbot"
@@ -36,11 +37,18 @@ const (
 )
 
 var (
-	mafiaPinMu         sync.Mutex
-	mafiaPinnedMsgs    = make(map[int64]int64)
-	mafiaHookOnce      sync.Once
-	mafiaBuffStoreOnce sync.Once
-	mafiaBuffStoreInst mafia.BuffStore
+	mafiaPinMu             sync.Mutex
+	mafiaPinnedMsgs        = make(map[int64]int64)
+	mafiaHookOnce          sync.Once
+	mafiaBuffStoreOnce     sync.Once
+	mafiaBuffStoreInst     mafia.BuffStore
+	mafiaSettingsStoreOnce sync.Once
+	mafiaSettingsStoreInst mafia.GroupSettingsStore
+	mafiaMuteMu            sync.Mutex
+	mafiaSavedPerms        = make(map[int64]*gotdbot.ChatPermissions)
+	mafiaMuteWarned        = make(map[int64]bool)
+	mafiaBuyAttemptMu      sync.Mutex
+	mafiaBuyAttempts       = make(map[string]int)
 )
 
 func getMafiaBuffStore() mafia.BuffStore {
@@ -48,6 +56,9 @@ func getMafiaBuffStore() mafia.BuffStore {
 		var db *mongo.Database
 		if store.Instance != nil {
 			db = store.Instance.DB
+		}
+		if db == nil {
+			slog.Warn("[Mafia] MongoDB unavailable; buff/stats store running in memory-only fallback")
 		}
 		bs := mafia.NewBuffStore(db)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -60,9 +71,30 @@ func getMafiaBuffStore() mafia.BuffStore {
 	return mafiaBuffStoreInst
 }
 
+func getMafiaGroupSettingsStore() mafia.GroupSettingsStore {
+	mafiaSettingsStoreOnce.Do(func() {
+		var db *mongo.Database
+		if store.Instance != nil {
+			db = store.Instance.DB
+		}
+		if db == nil {
+			slog.Warn("[Mafia] MongoDB unavailable; group settings store running in memory-only fallback")
+		}
+		gs := mafia.NewGroupSettingsStore(db)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := gs.EnsureIndexes(ctx); err != nil {
+			slog.Warn("[Mafia] Failed to ensure group settings indexes", "error", err)
+		}
+		cancel()
+		mafiaSettingsStoreInst = gs
+	})
+	return mafiaSettingsStoreInst
+}
+
 func ensureMafiaRewardHook() {
 	mafiaHookOnce.Do(func() {
 		mafia.DefaultManager.SetBuffStore(getMafiaBuffStore())
+		mafia.DefaultManager.SetGroupSettingsStore(getMafiaGroupSettingsStore())
 		mafia.DefaultManager.SetOnGameEnded(func(result mafia.GameResult) {
 			awardMafiaWinners(result)
 		})
@@ -180,6 +212,90 @@ func (d *tdMafiaDispatcher) SendDM(userID int64, htmlText string, keyboard *mafi
 
 func (d *tdMafiaDispatcher) OnGameEnded(chatID int64, _ []int64) {
 	unpinMafiaLobby(d.client, chatID)
+	d.OnNightUnmute(chatID)
+}
+
+func (d *tdMafiaDispatcher) OnNightMute(chatID int64) {
+	if d.client == nil || chatID >= 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		gs, err := getMafiaGroupSettingsStore().GetGroupSettings(ctx, chatID)
+		cancel()
+		if err != nil || !gs.NightMuteEnabled {
+			return
+		}
+
+		me, err := d.client.GetMe()
+		if err != nil || me == nil || me.Id == 0 {
+			return
+		}
+		member, err := room.GetUserAdmin(d.client, chatID, me.Id, false)
+		canRestrict := false
+		if err == nil && member != nil {
+			switch st := member.Status.(type) {
+			case *gotdbot.ChatMemberStatusCreator:
+				canRestrict = true
+			case *gotdbot.ChatMemberStatusAdministrator:
+				canRestrict = st.Rights != nil && st.Rights.CanRestrictMembers
+			}
+		}
+		if !canRestrict {
+			mafiaMuteMu.Lock()
+			warned := mafiaMuteWarned[chatID]
+			mafiaMuteWarned[chatID] = true
+			mafiaMuteMu.Unlock()
+			if !warned {
+				slog.Warn("[Mafia] Night mute skipped: bot lacks CanRestrictMembers", "chat_id", chatID)
+			}
+			return
+		}
+
+		mafiaMuteMu.Lock()
+		defer mafiaMuteMu.Unlock()
+		if curRoom, ok := mafia.DefaultManager.GetRoom(chatID); !ok || curRoom.Snapshot().Phase != mafia.PhaseNight {
+			return
+		}
+		if _, exists := mafiaSavedPerms[chatID]; !exists {
+			chat, err := d.client.GetChat(chatID)
+			if err != nil || chat == nil || chat.Permissions == nil {
+				slog.Warn("[Mafia] Night mute skipped: failed to snapshot chat permissions", "chat_id", chatID, "error", err)
+				return
+			}
+			cp := *chat.Permissions
+			mafiaSavedPerms[chatID] = &cp
+		}
+		if err := d.client.SetChatPermissions(chatID, &gotdbot.ChatPermissions{}); err != nil {
+			slog.Warn("[Mafia] Failed to mute chat for night", "chat_id", chatID, "error", err)
+		}
+	}()
+}
+
+func (d *tdMafiaDispatcher) OnNightUnmute(chatID int64) {
+	if d.client == nil || chatID >= 0 {
+		return
+	}
+	go func() {
+		mafiaMuteMu.Lock()
+		saved, ok := mafiaSavedPerms[chatID]
+		mafiaMuteMu.Unlock()
+		if !ok || saved == nil {
+			return
+		}
+		err := d.client.SetChatPermissions(chatID, saved)
+		if err != nil {
+			time.Sleep(500 * time.Millisecond)
+			err = d.client.SetChatPermissions(chatID, saved)
+		}
+		if err != nil {
+			slog.Warn("[Mafia] Failed to restore chat permissions after night", "chat_id", chatID, "error", err)
+			return
+		}
+		mafiaMuteMu.Lock()
+		delete(mafiaSavedPerms, chatID)
+		mafiaMuteMu.Unlock()
+	}()
 }
 
 func setMafiaPinnedMsg(chatID, msgID int64) {
@@ -210,10 +326,14 @@ func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (s
 			Rows: [][]mafia.InlineButton{
 				{
 					{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"},
-					{Text: "ꜱᴛᴀʀᴛ ɢᴀᴍᴇ", CallbackData: "mafia:start"},
+					{Text: "ʟᴇᴀᴠᴇ", CallbackData: "mafia:leave"},
 				},
 				{
+					{Text: "ꜱᴛᴀʀᴛ ɢᴀᴍᴇ", CallbackData: "mafia:start"},
 					{Text: "ꜱᴛᴀᴛᴜꜱ", CallbackData: "mafia:status"},
+				},
+				{
+					{Text: "ꜱᴇᴛᴛɪɴɢꜱ", CallbackData: "mafia:settings"},
 					{Text: "ᴄᴀɴᴄᴇʟ", CallbackData: "mafia:cancel"},
 				},
 			},
@@ -870,9 +990,20 @@ func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 		owned = inv.ActiveRole
 	}
 
-	purchaseID := fmt.Sprintf("mafia_buy:%d:%s:%d:%d", uid, itemKey, cb.MessageId, owned)
+	attemptKey := fmt.Sprintf("%d:%s:%d", uid, itemKey, cb.MessageId)
+	mafiaBuyAttemptMu.Lock()
+	attempt := mafiaBuyAttempts[attemptKey]
+	mafiaBuyAttemptMu.Unlock()
+
+	purchaseID := fmt.Sprintf("mafia_buy:%d:%s:%d:%d:%d", uid, itemKey, cb.MessageId, owned, attempt)
 	res, err := mafia.PurchaseBuff(ctx, ecoStore, bs, uid, buff, purchaseID)
 	if err != nil {
+		mafiaBuyAttemptMu.Lock()
+		if len(mafiaBuyAttempts) > 1000 {
+			clear(mafiaBuyAttempts)
+		}
+		mafiaBuyAttempts[attemptKey] = attempt + 1
+		mafiaBuyAttemptMu.Unlock()
 		switch {
 		case errors.Is(err, economy.ErrInsufficientBalance):
 			_ = cb.Answer(c, fmt.Sprintf("Not enough coins! Need %d coins.", price), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
@@ -887,6 +1018,9 @@ func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 		return nil
 	}
 
+	mafiaBuyAttemptMu.Lock()
+	delete(mafiaBuyAttempts, attemptKey)
+	mafiaBuyAttemptMu.Unlock()
 	_ = cb.Answer(c, fmt.Sprintf("Purchased %s for %d coins! (Owned: %d)", mafia.BuffDisplayName(buff), res.Price, res.Inventory.Count(buff)), nil)
 	text, kb := buildMafiaStoreItemCard(uid, itemKey, prefix, backCallback)
 	go func() {
@@ -1018,6 +1152,85 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}()
 		return nil
 
+	case data == "mafia:leave":
+		room, ok := mafia.DefaultManager.GetRoom(chatID)
+		if !ok {
+			_ = cb.Answer(c, "No active Mafia game in this chat.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		msg, err := room.Leave(uid)
+		if err != nil {
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, msg, nil)
+		return nil
+
+	case data == "mafia:settings" || data == "mafia:settings:back" || strings.HasPrefix(data, "mafia:set:"):
+		room, hasRoom := mafia.DefaultManager.GetRoom(chatID)
+		isStarter := hasRoom && room.Snapshot().StarterID == uid
+		if !isGroupAdminUserID(c, chatID, uid) && !isStarter {
+			_ = cb.Answer(c, "Only group admins or the game host can change Mafia settings.", nil)
+			return nil
+		}
+		if data == "mafia:settings:back" {
+			if !hasRoom {
+				_ = cb.Answer(c, "Lobby is no longer active.", nil)
+				return nil
+			}
+			_ = cb.Answer(c, "Back to Lobby", nil)
+			snap := room.Snapshot()
+			lobbyText := fmt.Sprintf(
+				"🎭 <b>Mafia — Registration Open</b>\n\n"+
+					"<blockquote>Players: <code>%d / %d</code> (Min: <code>%d</code>)</blockquote>",
+				len(snap.Players), snap.MaxPlayers, snap.MinPlayers,
+			)
+			_, lobbyKB, _ := formatMafiaGroupMessage("Registration Open", nil)
+			tdKB := toMafiaTDKeyboard(lobbyKB)
+			go func() {
+				_, _ = c.EditMessageText(chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
+					ParseMode:   "HTML",
+					ReplyMarkup: tdKB,
+				})
+			}()
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ss := getMafiaGroupSettingsStore()
+		gs, _ := ss.GetGroupSettings(ctx, chatID)
+		if strings.HasPrefix(data, "mafia:set:") {
+			field := strings.TrimPrefix(data, "mafia:set:")
+			switch field {
+			case "buffs":
+				gs.BuffsEnabled = !gs.BuffsEnabled
+			case "night_mute":
+				gs.NightMuteEnabled = !gs.NightMuteEnabled
+			case "det_shoot":
+				gs.DetectiveShootEnabled = !gs.DetectiveShootEnabled
+			case "speed":
+				gs.PhaseSpeed = mafia.NextPhaseSpeed(gs.PhaseSpeed)
+			}
+			if err := ss.SaveGroupSettings(ctx, gs); err != nil {
+				slog.Warn("[Mafia] Failed to save group settings", "chat_id", chatID, "error", err)
+			}
+			if hasRoom {
+				room.ApplyGroupSettings(gs)
+			}
+			_ = cb.Answer(c, "Setting updated!", nil)
+		} else {
+			_ = cb.Answer(c, "Mafia Settings", nil)
+		}
+		cancel()
+		text, kb := buildMafiaGroupSettingsCard(gs)
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}()
+		return nil
+
 	case data == "mafia:cancel":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
@@ -1083,15 +1296,32 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, msg, nil)
 		return nil
 
+	case strings.HasPrefix(data, "mafia:dmode:"):
+		mode := strings.TrimPrefix(data, "mafia:dmode:")
+		room, ok := mafia.DefaultManager.GetRoomForUser(uid)
+		if !ok {
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		text, kb, err := room.SetDetectiveShootMode(uid, mode == "shoot")
+		if err != nil {
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, "Mode switched!", nil)
+		tdKB := toMafiaTDKeyboard(kb)
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: tdKB,
+			})
+		}()
+		return nil
+
 	case strings.HasPrefix(data, "mafia:act:"):
 		parts := strings.Split(strings.TrimPrefix(data, "mafia:act:"), ":")
 		if len(parts) != 2 {
 			_ = cb.Answer(c, "Invalid action.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
-			return nil
-		}
-		role, ok := mafia.RoleFromActionCode(parts[0])
-		if !ok {
-			_ = cb.Answer(c, "Unknown role action.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		targetID, err := strconv.ParseInt(parts[1], 10, 64)
@@ -1104,7 +1334,17 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		confirmMsg, err := room.SubmitNightAction(uid, role, targetID)
+		var confirmMsg string
+		if parts[0] == "detective_shoot" {
+			confirmMsg, err = room.SubmitDetectiveShoot(uid, targetID)
+		} else {
+			role, ok := mafia.RoleFromActionCode(parts[0])
+			if !ok {
+				_ = cb.Answer(c, "Unknown role action.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+				return nil
+			}
+			confirmMsg, err = room.SubmitNightAction(uid, role, targetID)
+		}
 		if err != nil {
 			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
@@ -1247,4 +1487,63 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Unknown Mafia action.", nil)
 		return nil
 	}
+}
+
+func onOffSmallCaps(v bool) string {
+	if v {
+		return "ᴏɴ"
+	}
+	return "ᴏꜰꜰ"
+}
+
+func buildMafiaGroupSettingsCard(gs mafia.GroupSettings) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	speedLabel := toSmallCaps(mafia.NormalizePhaseSpeed(gs.PhaseSpeed))
+	text := fmt.Sprintf(
+		"⚙️ <b>Mafia Group Settings</b>\n\n"+
+			"<blockquote>• <b>Buffs Enabled:</b> <code>%v</code>\n"+
+			"• <b>Night Chat Mute:</b> <code>%v</code>\n"+
+			"• <b>Detective Shoot Mode:</b> <code>%v</code>\n"+
+			"• <b>Phase Speed:</b> <code>%s</code></blockquote>\n\n"+
+			"<i>Only group admins or the game host can adjust these settings.</i>",
+		gs.BuffsEnabled,
+		gs.NightMuteEnabled,
+		gs.DetectiveShootEnabled,
+		html.EscapeString(mafia.NormalizePhaseSpeed(gs.PhaseSpeed)),
+	)
+	kb := &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "ʙᴜꜰꜰꜱ: " + onOffSmallCaps(gs.BuffsEnabled),
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("mafia:set:buffs")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+				{
+					Text:  "ɴɪɢʜᴛ ᴍᴜᴛᴇ: " + onOffSmallCaps(gs.NightMuteEnabled),
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("mafia:set:night_mute")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "ᴅᴇᴛᴇᴄᴛɪᴠᴇ ꜱʜᴏᴏᴛ: " + onOffSmallCaps(gs.DetectiveShootEnabled),
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("mafia:set:det_shoot")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+				{
+					Text:  "ꜱᴘᴇᴇᴅ: " + speedLabel,
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("mafia:set:speed")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ ᴛᴏ ʟᴏʙʙʏ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("mafia:settings:back")},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+	return text, kb
 }

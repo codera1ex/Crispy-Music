@@ -44,6 +44,7 @@ const (
 	ActionMafiaKill        ActionType = "mafia_kill"
 	ActionDoctorHeal       ActionType = "doctor_heal"
 	ActionDetectiveCheck   ActionType = "detective_check"
+	ActionDetectiveShoot   ActionType = "detective_shoot"
 	ActionEscortBlock      ActionType = "escort_block"
 	ActionManiacKill       ActionType = "maniac_kill"
 	ActionBodyguardProtect ActionType = "bodyguard_protect"
@@ -135,7 +136,7 @@ var roleCatalog = map[Role]RoleInfo{
 		Role:        RoleLawyer,
 		Emoji:       "⚖️",
 		Team:        TeamCivilian,
-		Description: "Advocate. If the Town votes to execute your protected ward, you step in and die in their place.",
+		Description: "Advocate. Each night you defend one player, masking Mafia alignment from investigations and sacrificing yourself if the Town votes to execute your ward.",
 		Action:      ActionLawyerDefend,
 		ActionVerb:  "defend",
 	},
@@ -232,13 +233,13 @@ func GetRolesPool(count int) []Role {
 
 	templates := map[int][]Role{
 		4:  {RoleMafia, RoleDetective, RoleDoctor, RoleTown},
-		5:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleTown},
+		5:  {RoleDon, RoleDetective, RoleDoctor, RoleSergeant, RoleTown},
 		6:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleSergeant},
-		7:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleLawyer},
-		8:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleMayor},
+		7:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleLawyer, RoleTown},
+		8:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleMayor, RoleBodyguard},
 		9:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleJournalist},
-		10: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleLucky},
-		11: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleBodyguard, RoleSergeant},
+		10: {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleLucky, RoleMayor},
+		11: {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleBodyguard, RoleSergeant, RoleLucky},
 		12: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleBodyguard, RoleLawyer, RoleKamikaze, RoleSuicide},
 	}
 
@@ -246,12 +247,14 @@ func GetRolesPool(count int) []Role {
 		pool := make([]Role, count)
 		copy(pool, templates[12])
 		extraSpecials := []Role{RoleSergeant, RoleMayor, RoleJournalist, RoleLucky, RoleVagrant}
+		specIdx := 0
 		for i := 12; i < count; i++ {
 			offset := i - 12
 			if offset%4 == 3 {
 				pool[i] = RoleMafia
-			} else if offset < len(extraSpecials) {
-				pool[i] = extraSpecials[offset]
+			} else if specIdx < len(extraSpecials) {
+				pool[i] = extraSpecials[specIdx]
+				specIdx++
 			} else {
 				pool[i] = RoleTown
 			}
