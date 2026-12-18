@@ -415,7 +415,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if key == "help_mafia_store" {
-		text, kb := buildMafiaStoreCard("help_", "help_mafia_profile")
+		text, kb := buildMafiaStoreCard(cb.SenderUserId, "help_", "help_mafia_profile")
 		_ = cb.Answer(c, "Buff Store", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
 		return nil
@@ -423,10 +423,15 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if strings.HasPrefix(data, "help_mafia_item:") {
 		itemKey := strings.TrimPrefix(data, "help_mafia_item:")
-		text, kb := buildMafiaStoreItemCard(itemKey, "help_mafia_store")
-		_ = cb.Answer(c, "Coming soon — coin purchases are not enabled yet.", nil)
+		text, kb := buildMafiaStoreItemCard(cb.SenderUserId, itemKey, "help_", "help_mafia_store")
+		_ = cb.Answer(c, "Buff Details", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
 		return nil
+	}
+
+	if strings.HasPrefix(data, "help_mafia_buy:") {
+		itemKey := strings.TrimPrefix(data, "help_mafia_buy:")
+		return handleMafiaBuyCallback(c, cb, itemKey, "help_", "help_mafia_store")
 	}
 
 	if key == "help_mafia_rules" {

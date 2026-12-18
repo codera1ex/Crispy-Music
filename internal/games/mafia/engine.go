@@ -99,6 +99,7 @@ type Config struct {
 	DefenseDuration      time.Duration
 	JudgementDuration    time.Duration
 	ShowRolesOnDeath     bool
+	BuffsEnabled         bool
 }
 
 // DefaultConfig returns production Mafia timings and limits.
@@ -115,6 +116,7 @@ func DefaultConfig() Config {
 		DefenseDuration:      30 * time.Second,
 		JudgementDuration:    30 * time.Second,
 		ShowRolesOnDeath:     true,
+		BuffsEnabled:         true,
 	}
 }
 
@@ -130,6 +132,8 @@ type Player struct {
 	BlockedBy   int64
 	HealedBy    int64
 	ProtectedBy int64
+	HasShield   bool
+	HasFakeID   bool
 }
 
 // NightAction records a player's submitted night action.
@@ -176,18 +180,20 @@ type GameRoom struct {
 	cfg         Config
 	dispatcher  Dispatcher
 	onGameEnded func(GameResult)
+	buffStore   BuffStore
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	phase        Phase
-	round        int
-	players      map[int64]*Player
-	playerOrder  []int64
-	nightActions map[int64]NightAction
-	votes        map[int64]int64   // voterID -> targetID (0 = skip)
-	defenseVotes map[int64]Verdict // voterID -> guilty/innocent
-	nominatedID  int64
+	phase         Phase
+	round         int
+	players       map[int64]*Player
+	playerOrder   []int64
+	nightActions  map[int64]NightAction
+	votes         map[int64]int64   // voterID -> targetID (0 = skip)
+	defenseVotes  map[int64]Verdict // voterID -> guilty/innocent
+	nominatedID   int64
+	statsRecorded bool
 
 	winnerTeam Team
 	winnerName string
@@ -231,6 +237,13 @@ func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispat
 func (r *GameRoom) SetOnGameEnded(fn func(GameResult)) {
 	r.mu.Lock()
 	r.onGameEnded = fn
+	r.mu.Unlock()
+}
+
+// SetBuffStore attaches a persistent BuffStore for player buffs and match stats.
+func (r *GameRoom) SetBuffStore(store BuffStore) {
+	r.mu.Lock()
+	r.buffStore = store
 	r.mu.Unlock()
 }
 
@@ -499,12 +512,92 @@ func (r *GameRoom) StatusHTML() string {
 
 func (r *GameRoom) distributeRolesLocked() {
 	pool := GetRolesPool(len(r.playerOrder))
-	rand.Shuffle(len(pool), func(i, j int) {
-		pool[i], pool[j] = pool[j], pool[i]
+	wantsActiveRole := make(map[int64]bool, len(r.playerOrder))
+
+	var bctx context.Context
+	var bcancel context.CancelFunc
+	if r.cfg.BuffsEnabled && r.buffStore != nil {
+		bctx, bcancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer bcancel()
+		for _, uid := range r.playerOrder {
+			p := r.players[uid]
+			if p == nil {
+				continue
+			}
+			inv, err := r.buffStore.GetInventory(bctx, uid)
+			if err != nil {
+				continue
+			}
+			if inv.Protection > 0 {
+				p.HasShield = true
+			}
+			if inv.FakeID > 0 {
+				p.HasFakeID = true
+			}
+			if inv.ActiveRole > 0 {
+				wantsActiveRole[uid] = true
+			}
+		}
+	}
+
+	var activePool []Role
+	var townPool []Role
+	for _, role := range pool {
+		if role != RoleTown {
+			activePool = append(activePool, role)
+		} else {
+			townPool = append(townPool, role)
+		}
+	}
+	rand.Shuffle(len(activePool), func(i, j int) {
+		activePool[i], activePool[j] = activePool[j], activePool[i]
 	})
-	for idx, uid := range r.playerOrder {
+	rand.Shuffle(len(townPool), func(i, j int) {
+		townPool[i], townPool[j] = townPool[j], townPool[i]
+	})
+
+	assigned := make(map[int64]bool, len(r.playerOrder))
+	if len(wantsActiveRole) > 0 && len(activePool) > 0 {
+		boosted := make([]int64, 0, len(wantsActiveRole))
+		for _, uid := range r.playerOrder {
+			if wantsActiveRole[uid] {
+				boosted = append(boosted, uid)
+			}
+		}
+		rand.Shuffle(len(boosted), func(i, j int) {
+			boosted[i], boosted[j] = boosted[j], boosted[i]
+		})
+		for _, uid := range boosted {
+			if len(activePool) == 0 {
+				break
+			}
+			role := activePool[0]
+			activePool = activePool[1:]
+			p := r.players[uid]
+			p.Role = role
+			p.Team = GetTeam(role)
+			assigned[uid] = true
+			if r.buffStore != nil && bctx != nil {
+				_, _ = r.buffStore.ConsumeBuff(bctx, uid, BuffActiveRole)
+			}
+		}
+	}
+
+	remainingPool := make([]Role, 0, len(activePool)+len(townPool))
+	remainingPool = append(remainingPool, activePool...)
+	remainingPool = append(remainingPool, townPool...)
+	rand.Shuffle(len(remainingPool), func(i, j int) {
+		remainingPool[i], remainingPool[j] = remainingPool[j], remainingPool[i]
+	})
+
+	rIdx := 0
+	for _, uid := range r.playerOrder {
+		if assigned[uid] {
+			continue
+		}
 		p := r.players[uid]
-		role := pool[idx]
+		role := remainingPool[rIdx]
+		rIdx++
 		p.Role = role
 		p.Team = GetTeam(role)
 	}
@@ -1013,22 +1106,31 @@ func (r *GameRoom) EndNight() {
 
 	// 6. Resolve deaths
 	doctorSaved := false
+	shieldSaved := false
 	if mafiaVictim != 0 && !killed[mafiaVictim] && !bodyguardSaved {
 		if healed[mafiaVictim] {
 			doctorSaved = true
 		} else if victim := r.players[mafiaVictim]; victim != nil {
-			victim.Alive = false
-			killed[mafiaVictim] = true
-			deathReasons[mafiaVictim] = "Killed by the Mafia"
+			if r.cfg.BuffsEnabled && victim.HasShield && r.consumeShieldLocked(victim, &dms) {
+				shieldSaved = true
+			} else {
+				victim.Alive = false
+				killed[mafiaVictim] = true
+				deathReasons[mafiaVictim] = "Killed by the Mafia"
+			}
 		}
 	}
 	if maniacVictim != 0 && !killed[maniacVictim] {
 		if healed[maniacVictim] {
 			doctorSaved = true
 		} else if victim := r.players[maniacVictim]; victim != nil {
-			victim.Alive = false
-			killed[maniacVictim] = true
-			deathReasons[maniacVictim] = "Killed by the Maniac"
+			if r.cfg.BuffsEnabled && victim.HasShield && r.consumeShieldLocked(victim, &dms) {
+				shieldSaved = true
+			} else {
+				victim.Alive = false
+				killed[maniacVictim] = true
+				deathReasons[maniacVictim] = "Killed by the Maniac"
+			}
 		}
 	}
 
@@ -1048,7 +1150,11 @@ func (r *GameRoom) EndNight() {
 				if target := r.players[act.TargetID]; target != nil {
 					res := "🟢 Innocent"
 					if target.Team == TeamMafia {
-						res = "🔴 MAFIA!"
+						if r.cfg.BuffsEnabled && target.HasFakeID && r.consumeFakeIDLocked(target) {
+							res = "🟢 Innocent"
+						} else {
+							res = "🔴 MAFIA!"
+						}
 					}
 					dms = append(dms, outboundDM{
 						userID:   actor.ID,
@@ -1118,6 +1224,9 @@ func (r *GameRoom) EndNight() {
 	morningSB.WriteString("</blockquote>")
 	if doctorSaved {
 		morningSB.WriteString("\n\n🏥 <i>The Doctor saved someone's life last night.</i>")
+	}
+	if shieldSaved {
+		morningSB.WriteString("\n\n🛡 <i>A mysterious shield shattered in the dark, absorbing a lethal blow.</i>")
 	}
 
 	ended, winMsg, result, playerIDs := r.checkWinLocked()
@@ -1503,9 +1612,70 @@ func (r *GameRoom) deliverDMsWithFallback(dms []outboundDM) {
 	}
 }
 
+func (r *GameRoom) consumeShieldLocked(victim *Player, dms *[]outboundDM) bool {
+	if victim == nil || !victim.HasShield {
+		return false
+	}
+	if r.buffStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ok, err := r.buffStore.ConsumeBuff(ctx, victim.ID, BuffProtection)
+		cancel()
+		if err != nil || !ok {
+			return false
+		}
+	}
+	victim.HasShield = false
+	*dms = append(*dms, outboundDM{
+		userID:   victim.ID,
+		userName: victim.Name,
+		text:     "🛡 <b>Your Protection Shield shattered!</b>\nIt absorbed a lethal attack tonight and kept you alive.",
+	})
+	return true
+}
+
+func (r *GameRoom) consumeFakeIDLocked(target *Player) bool {
+	if target == nil || !target.HasFakeID {
+		return false
+	}
+	if r.buffStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ok, err := r.buffStore.ConsumeBuff(ctx, target.ID, BuffFakeID)
+		cancel()
+		if err != nil || !ok {
+			return false
+		}
+	}
+	target.HasFakeID = false
+	return true
+}
+
 func (r *GameRoom) finishCleanup(result GameResult, playerIDs []int64) {
 	r.endedOnce.Do(func() {
 		r.cancel()
+		if !result.Cancelled && r.buffStore != nil {
+			r.mu.Lock()
+			alreadyRecorded := r.statsRecorded
+			var outcomes []PlayerMatchOutcome
+			if !alreadyRecorded {
+				r.statsRecorded = true
+				outcomes = make([]PlayerMatchOutcome, 0, len(r.playerOrder))
+				for _, uid := range r.playerOrder {
+					if p := r.players[uid]; p != nil {
+						outcomes = append(outcomes, PlayerMatchOutcome{
+							UserID:   p.ID,
+							Won:      p.Team == result.WinnerTeam,
+							Survived: p.Alive,
+						})
+					}
+				}
+			}
+			r.mu.Unlock()
+			if len(outcomes) > 0 {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = r.buffStore.RecordMatchOutcome(ctx, result.GameID, outcomes)
+				cancel()
+			}
+		}
 		r.mu.RLock()
 		onEnded := r.onGameEnded
 		r.mu.RUnlock()

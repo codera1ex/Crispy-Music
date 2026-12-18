@@ -22,8 +22,10 @@ import (
 
 	"github.com/codera1ex/crispy-music/internal/economy"
 	"github.com/codera1ex/crispy-music/internal/games/mafia"
+	"github.com/codera1ex/crispy-music/internal/store"
 
 	"github.com/AshokShau/gotdbot"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -34,13 +36,33 @@ const (
 )
 
 var (
-	mafiaPinMu      sync.Mutex
-	mafiaPinnedMsgs = make(map[int64]int64)
-	mafiaHookOnce   sync.Once
+	mafiaPinMu         sync.Mutex
+	mafiaPinnedMsgs    = make(map[int64]int64)
+	mafiaHookOnce      sync.Once
+	mafiaBuffStoreOnce sync.Once
+	mafiaBuffStoreInst mafia.BuffStore
 )
+
+func getMafiaBuffStore() mafia.BuffStore {
+	mafiaBuffStoreOnce.Do(func() {
+		var db *mongo.Database
+		if store.Instance != nil {
+			db = store.Instance.DB
+		}
+		bs := mafia.NewBuffStore(db)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := bs.EnsureIndexes(ctx); err != nil {
+			slog.Warn("[Mafia] Failed to ensure buff/stats indexes", "error", err)
+		}
+		cancel()
+		mafiaBuffStoreInst = bs
+	})
+	return mafiaBuffStoreInst
+}
 
 func ensureMafiaRewardHook() {
 	mafiaHookOnce.Do(func() {
+		mafia.DefaultManager.SetBuffStore(getMafiaBuffStore())
 		mafia.DefaultManager.SetOnGameEnded(func(result mafia.GameResult) {
 			awardMafiaWinners(result)
 		})
@@ -619,16 +641,33 @@ func buildMafiaProfileCard(c *gotdbot.Client, userID int64, userName, prefix, ba
 		balanceLine = "<code>0</code> coins (economy offline)"
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	bs := getMafiaBuffStore()
+	inv, _ := bs.GetInventory(ctx, userID)
+	stats, _ := bs.GetStats(ctx, userID)
+	cancel()
+
 	text := fmt.Sprintf(
 		"🎭 <b>Mafia Profile — %s</b>\n\n"+
 			"<b>Balance:</b> %s\n\n"+
+			"<b>Match Stats</b>\n"+
+			"<blockquote>• Games Played: <code>%d</code>\n"+
+			"• Wins: <code>%d</code>  |  Losses: <code>%d</code>\n"+
+			"• Survived: <code>%d</code>  |  Best Streak: <code>%d</code></blockquote>\n\n"+
 			"<b>Buff Inventory</b>\n"+
-			"<blockquote>• Protection: <code>0</code>\n"+
-			"• Fake ID: <code>0</code>\n"+
-			"• Active role: <code>0</code>\n"+
-			"<i>Buff inventory &amp; coin purchases are coming soon.</i></blockquote>",
+			"<blockquote>• Protection: <code>%d</code>\n"+
+			"• Fake ID: <code>%d</code>\n"+
+			"• Active role: <code>%d</code></blockquote>",
 		html.EscapeString(userName),
 		balanceLine,
+		stats.GamesPlayed,
+		stats.Wins,
+		stats.Losses,
+		stats.Survived,
+		stats.BestStreak,
+		inv.Protection,
+		inv.FakeID,
+		inv.ActiveRole,
 	)
 
 	storeCB := "mafia:store"
@@ -664,10 +703,29 @@ func buildMafiaProfileCard(c *gotdbot.Client, userID int64, userName, prefix, ba
 	return text, &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
 }
 
-func buildMafiaStoreCard(prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
-	text := "🪙 <b>Mafia Buff Store</b>\n\n" +
-		"<blockquote>Select an item below to preview its effect.\n" +
-		"<i>Coin purchases are coming soon.</i></blockquote>"
+func buildMafiaStoreCard(userID int64, prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	balance, online := lookupMafiaCoinBalance(userID)
+	balanceLine := fmt.Sprintf("<code>%d</code> coins", balance)
+	if !online {
+		balanceLine = "<code>0</code> coins (economy offline)"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	inv, _ := getMafiaBuffStore().GetInventory(ctx, userID)
+	cancel()
+
+	text := fmt.Sprintf(
+		"🪙 <b>Mafia Buff Store</b>\n\n"+
+			"<b>Balance:</b> %s\n\n"+
+			"<blockquote>• <b>Protection</b> — <code>%d</code> coins (Owned: <code>%d</code>)\n"+
+			"• <b>Fake ID</b> — <code>%d</code> coins (Owned: <code>%d</code>)\n"+
+			"• <b>Active role</b> — <code>%d</code> coins (Owned: <code>%d</code>)</blockquote>\n\n"+
+			"<i>Select an item below to view details and buy.</i>",
+		balanceLine,
+		mafia.PriceProtection, inv.Protection,
+		mafia.PriceFakeID, inv.FakeID,
+		mafia.PriceActiveRole, inv.ActiveRole,
+	)
 
 	itemPrefix := "mafia:item:"
 	if prefix == "help_" {
@@ -707,40 +765,135 @@ func buildMafiaStoreCard(prefix, backCallback string) (string, *gotdbot.ReplyMar
 	return text, kb
 }
 
-func buildMafiaStoreItemCard(itemKey, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
-	title := "Buff Item"
-	desc := "Coming soon."
-	switch itemKey {
-	case "fake_id":
-		title = "Fake ID"
-		desc = "Disguises your alignment from Detective investigations for one night."
-	case "protection":
-		title = "Protection"
-		desc = "Shields you from a single night attack during the match."
-	case "active_role":
-		title = "Active Role"
-		desc = "Increases your priority for receiving a special role at match start."
+func buildMafiaStoreItemCard(userID int64, itemKey, prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	buff := mafia.BuffType(itemKey)
+	title := mafia.BuffDisplayName(buff)
+	price, valid := mafia.BuffPrice(buff)
+	desc := "Single-use match buff."
+	switch buff {
+	case mafia.BuffFakeID:
+		desc = "Disguises your Mafia alignment as Innocent from Detective investigations for one check."
+	case mafia.BuffProtection:
+		desc = "Shields you from a single lethal night attack during the match."
+	case mafia.BuffActiveRole:
+		desc = "Boosts your priority for receiving an active (non-Town) role at match start."
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	inv, _ := getMafiaBuffStore().GetInventory(ctx, userID)
+	cancel()
+	owned := 0
+	switch buff {
+	case mafia.BuffProtection:
+		owned = inv.Protection
+	case mafia.BuffFakeID:
+		owned = inv.FakeID
+	case mafia.BuffActiveRole:
+		owned = inv.ActiveRole
+	}
+
+	balance, online := lookupMafiaCoinBalance(userID)
+	balanceLine := fmt.Sprintf("<code>%d</code> coins", balance)
+	if !online {
+		balanceLine = "economy offline"
 	}
 
 	text := fmt.Sprintf(
 		"🪙 <b>%s</b>\n\n"+
 			"<blockquote>%s\n\n"+
-			"<i>Status: Coming soon — coin purchases are not enabled yet.</i></blockquote>",
+			"• Price: <code>%d</code> coins\n"+
+			"• Owned: <code>%d</code>\n"+
+			"• Balance: %s</blockquote>",
 		html.EscapeString(title),
 		html.EscapeString(desc),
+		price,
+		owned,
+		balanceLine,
 	)
-	kb := &gotdbot.ReplyMarkupInlineKeyboard{
-		Rows: [][]gotdbot.InlineKeyboardButton{
-			{
-				{
-					Text:  "« ʙᴀᴄᴋ",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
-					Style: gotdbot.ButtonStylePrimary{},
-				},
-			},
-		},
+
+	buyPrefix := "mafia:buy:"
+	if prefix == "help_" {
+		buyPrefix = "help_mafia_buy:"
 	}
-	return text, kb
+
+	var rows [][]gotdbot.InlineKeyboardButton
+	if valid {
+		rows = append(rows, []gotdbot.InlineKeyboardButton{
+			{
+				Text:  fmt.Sprintf("ʙᴜʏ (%d)", price),
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(buyPrefix + itemKey)},
+				Style: gotdbot.ButtonStylePrimary{},
+			},
+		})
+	}
+	rows = append(rows, []gotdbot.InlineKeyboardButton{
+		{
+			Text:  "« ʙᴀᴄᴋ",
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+			Style: gotdbot.ButtonStyleDefault{},
+		},
+	})
+	return text, &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery, itemKey, prefix, backCallback string) error {
+	if cb == nil {
+		return nil
+	}
+	uid := cb.SenderUserId
+	buff := mafia.BuffType(itemKey)
+	price, valid := mafia.BuffPrice(buff)
+	if !valid {
+		_ = cb.Answer(c, "Unknown buff item.", nil)
+		return nil
+	}
+	ecoStore, _ := getEconomyStoreAndCfg()
+	if ecoStore == nil {
+		_ = cb.Answer(c, "Economy service is currently offline.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bs := getMafiaBuffStore()
+	inv, _ := bs.GetInventory(ctx, uid)
+	owned := 0
+	switch buff {
+	case mafia.BuffProtection:
+		owned = inv.Protection
+	case mafia.BuffFakeID:
+		owned = inv.FakeID
+	case mafia.BuffActiveRole:
+		owned = inv.ActiveRole
+	}
+
+	purchaseID := fmt.Sprintf("mafia_buy:%d:%s:%d:%d", uid, itemKey, cb.MessageId, owned)
+	res, err := mafia.PurchaseBuff(ctx, ecoStore, bs, uid, buff, purchaseID)
+	if err != nil {
+		switch {
+		case errors.Is(err, economy.ErrInsufficientBalance):
+			_ = cb.Answer(c, fmt.Sprintf("Not enough coins! Need %d coins.", price), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		case errors.Is(err, economy.ErrWalletFrozen):
+			_ = cb.Answer(c, "Your wallet is currently frozen.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		case errors.Is(err, mafia.ErrEconomyOffline):
+			_ = cb.Answer(c, "Economy service is currently offline.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		default:
+			slog.Warn("[Mafia] Buff purchase failed", "user_id", uid, "buff", itemKey, "error", err)
+			_ = cb.Answer(c, "Purchase failed. Please try again.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+		}
+		return nil
+	}
+
+	_ = cb.Answer(c, fmt.Sprintf("Purchased %s for %d coins! (Owned: %d)", mafia.BuffDisplayName(buff), res.Price, res.Inventory.Count(buff)), nil)
+	text, kb := buildMafiaStoreItemCard(uid, itemKey, prefix, backCallback)
+	go func() {
+		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           kb,
+		})
+	}()
+	return nil
 }
 
 func mafiaCancelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
@@ -974,7 +1127,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 
 	case data == "mafia:store":
 		_ = cb.Answer(c, "Buff Store", nil)
-		text, kb := buildMafiaStoreCard("mafia_", "mafia:profile")
+		text, kb := buildMafiaStoreCard(uid, "mafia_", "mafia:profile")
 		go func() {
 			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
@@ -986,8 +1139,8 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 
 	case strings.HasPrefix(data, "mafia:item:"):
 		itemKey := strings.TrimPrefix(data, "mafia:item:")
-		_ = cb.Answer(c, "Coming soon — coin purchases are not enabled yet.", nil)
-		text, kb := buildMafiaStoreItemCard(itemKey, "mafia:store")
+		_ = cb.Answer(c, "Buff Details", nil)
+		text, kb := buildMafiaStoreItemCard(uid, itemKey, "mafia_", "mafia:store")
 		go func() {
 			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
@@ -996,6 +1149,10 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			})
 		}()
 		return nil
+
+	case strings.HasPrefix(data, "mafia:buy:"):
+		itemKey := strings.TrimPrefix(data, "mafia:buy:")
+		return handleMafiaBuyCallback(c, cb, itemKey, "mafia_", "mafia:store")
 
 	case data == "mafia:roles":
 		_ = cb.Answer(c, "Mafia Roles", nil)

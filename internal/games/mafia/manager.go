@@ -17,6 +17,7 @@ type Manager struct {
 	userToChat  map[int64]int64
 	cfg         Config
 	onGameEnded func(GameResult)
+	buffStore   BuffStore
 }
 
 // Stats holds a thread-safe snapshot of active Mafia rooms and players.
@@ -69,6 +70,13 @@ func (m *Manager) SetOnGameEnded(fn func(GameResult)) {
 	m.mu.Unlock()
 }
 
+// SetBuffStore registers the persistent buff/stats store for newly created rooms.
+func (m *Manager) SetBuffStore(store BuffStore) {
+	m.mu.Lock()
+	m.buffStore = store
+	m.mu.Unlock()
+}
+
 // CreateRoom opens a new Mafia game in registration phase for chatID.
 func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispatcher Dispatcher) (*GameRoom, error) {
 	m.mu.Lock()
@@ -84,6 +92,9 @@ func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispat
 	room := NewGameRoom(chatID, starterID, botUsername, m.cfg, wrapped)
 	if m.onGameEnded != nil {
 		room.SetOnGameEnded(m.onGameEnded)
+	}
+	if m.buffStore != nil {
+		room.SetBuffStore(m.buffStore)
 	}
 	m.rooms[chatID] = room
 	m.mu.Unlock()
