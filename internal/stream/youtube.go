@@ -169,8 +169,15 @@ func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {
 	}
 
 	if y.ApiUrl != "" && y.APIKey != "" {
-		if trackInfo, err := newApiData(y.Query).getTrack(); err == nil {
+		apiStart := time.Now()
+		trackInfo, err := newApiData(y.Query).getTrackCached()
+		if err == nil {
 			return trackInfo, nil
+		}
+		if errors.Is(err, ErrAPIRateLimited) {
+			slog.Debug("[YouTube] API getTrack skipped", "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
+		} else {
+			slog.Warn("[YouTube] API getTrack failed; falling back to native info", "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
 		}
 	}
 
@@ -337,7 +344,7 @@ func (y *youTubeData) getCookieFile() string {
 func (y *youTubeData) downloadWithApi(videoID string, _ bool) (string, error) {
 	videoUrl := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 	api := newApiData(videoUrl)
-	track, err := api.getTrack()
+	track, err := api.getTrackCached()
 	if err != nil {
 		return "", err
 	}
