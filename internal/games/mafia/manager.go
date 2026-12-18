@@ -117,7 +117,9 @@ func (m *Manager) JoinRoom(chatID, userID int64, name, username string) (*GameRo
 		return nil, 0, err
 	}
 	m.mu.Lock()
-	m.userToChat[userID] = chatID
+	if m.rooms[chatID] == room {
+		m.userToChat[userID] = chatID
+	}
 	m.mu.Unlock()
 	return room, count, nil
 }

@@ -717,3 +717,37 @@ func TestActiveStatsAndUserToChatCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestStartClosesRegistrationImmediately(t *testing.T) {
+	disp := newMockDispatcher()
+	cfg := fastTestConfig()
+	cfg.StartDelay = 200 * time.Millisecond
+	mgr := NewManager(cfg)
+
+	room, err := mgr.CreateRoom(-8001, 1, "Bot", disp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer room.Shutdown()
+
+	for uid := int64(1); uid <= 4; uid++ {
+		if _, _, err := mgr.JoinRoom(-8001, uid, fmt.Sprintf("P%d", uid), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := room.Start(1, false); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := room.Snapshot()
+	if snap.Phase != PhaseMorning || snap.Round != 1 {
+		t.Fatalf("expected PhaseMorning Round 1 immediately after Start, got phase=%s round=%d", snap.Phase, snap.Round)
+	}
+	if _, _, err := mgr.JoinRoom(-8001, 5, "LateUser", ""); !errors.Is(err, ErrNotRegistration) {
+		t.Fatalf("expected ErrNotRegistration during StartDelay, got %v", err)
+	}
+	if err := room.Start(1, false); !errors.Is(err, ErrInvalidPhase) {
+		t.Fatalf("expected ErrInvalidPhase on duplicate Start during StartDelay, got %v", err)
+	}
+}

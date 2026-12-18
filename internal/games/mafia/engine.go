@@ -328,6 +328,8 @@ func (r *GameRoom) Start(actorID int64, isAdmin bool) error {
 	}
 
 	r.stopTimerLocked()
+	r.phase = PhaseMorning
+	r.round = 1
 	r.distributeRolesLocked()
 
 	dms := r.buildRoleDMsLocked()

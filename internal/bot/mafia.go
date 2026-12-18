@@ -102,10 +102,12 @@ func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyb
 		return
 	}
 	if msg != nil && msg.Id != 0 && strings.Contains(htmlText, "Registration Open!") {
-		setMafiaPinnedMsg(chatID, msg.Id)
-		go func(c *gotdbot.Client, cid, mid int64) {
-			_ = c.PinChatMessage(cid, mid, &gotdbot.PinChatMessageOpts{DisableNotification: true})
-		}(d.client, chatID, msg.Id)
+		if _, active := mafia.DefaultManager.GetRoom(chatID); active {
+			setMafiaPinnedMsg(chatID, msg.Id)
+			go func(c *gotdbot.Client, cid, mid int64) {
+				_ = c.PinChatMessage(cid, mid, &gotdbot.PinChatMessageOpts{DisableNotification: true})
+			}(d.client, chatID, msg.Id)
+		}
 	} else if strings.Contains(htmlText, "Mafia Game Started!") {
 		unpinMafiaLobby(d.client, chatID)
 	}
