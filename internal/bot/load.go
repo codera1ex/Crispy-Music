@@ -112,6 +112,8 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("startgame", mafiaStartGameHandler)
 	register("status", mafiaStatusHandler)
 	register("cancel", mafiaCancelHandler)
+	register("leave", mafiaLeaveHandler)
+	register("profile", mafiaProfileHandler)
 
 	web.RegisterNowPlayingNotifier(func(client *gotdbot.Client, reply *gotdbot.Message, chatID int64, song *utils.PlayerCache) error {
 		admin.DefaultMetrics.RecordSongPlayed()

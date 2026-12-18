@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
 
 	"github.com/codera1ex/crispy-music/internal/economy"
 	"github.com/codera1ex/crispy-music/internal/games/mafia"
@@ -440,6 +442,307 @@ func mafiaStatusHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	return err
 }
 
+func mafiaLeaveHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	if m.ChatId >= 0 {
+		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	uid := m.SenderID()
+	if uid <= 0 {
+		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+
+	msg, err := mafia.DefaultManager.LeaveRoom(m.ChatId, uid)
+	if err != nil {
+		_, sendErr := c.SendMessage(m.ChatId, "⚠️ "+html.EscapeString(mafiaCallbackErrorText(err)), &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return sendErr
+	}
+	_, err = c.SendMessage(m.ChatId, "🚪 "+html.EscapeString(msg), &gotdbot.SendMessageOpts{
+		ParseMode: "HTML",
+		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+	})
+	return err
+}
+
+func mafiaProfileHandler(c *gotdbot.Client, m *gotdbot.Message) error {
+	if c == nil || m == nil {
+		return nil
+	}
+	uid := m.SenderID()
+	if uid <= 0 {
+		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+			ParseMode: "HTML",
+			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		})
+		return err
+	}
+	name := firstName(c, m)
+	text, kb := buildMafiaProfileCard(c, uid, name, "mafia_", "")
+	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
+		ReplyMarkup:           kb,
+	})
+	return err
+}
+
+func toSmallCaps(s string) string {
+	var table = map[rune]rune{
+		'a': 'ᴀ', 'b': 'ʙ', 'c': 'ᴄ', 'd': 'ᴅ', 'e': 'ᴇ', 'f': 'ꜰ', 'g': 'ɢ',
+		'h': 'ʜ', 'i': 'ɪ', 'j': 'ᴊ', 'k': 'ᴋ', 'l': 'ʟ', 'm': 'ᴍ', 'n': 'ɴ',
+		'o': 'ᴏ', 'p': 'ᴘ', 'q': 'ǫ', 'r': 'ʀ', 's': 'ꜱ', 't': 'ᴛ', 'u': 'ᴜ',
+		'v': 'ᴠ', 'w': 'ᴡ', 'x': 'x', 'y': 'ʏ', 'z': 'ᴢ',
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		lower := unicode.ToLower(r)
+		if sc, ok := table[lower]; ok {
+			sb.WriteRune(sc)
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+func mafiaRoleWinCondition(role mafia.Role) string {
+	switch mafia.GetTeam(role) {
+	case mafia.TeamMafia:
+		return "Mafia wins when Mafia members equal or outnumber Town."
+	case mafia.TeamNeutral:
+		return "Maniac wins only by being the last survivor."
+	default:
+		return "Town wins when all Mafia and the Maniac are eliminated."
+	}
+}
+
+func buildMafiaRolesBrowserCard(prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	roles := mafia.AllRoles()
+	text := fmt.Sprintf(
+		"🎭 <b>Mafia Roles (%d)</b>\n\n"+
+			"<blockquote>Select any role below to inspect its faction, ability, and win condition.</blockquote>",
+		len(roles),
+	)
+
+	var rows [][]gotdbot.InlineKeyboardButton
+	var currentRow []gotdbot.InlineKeyboardButton
+	for _, r := range roles {
+		currentRow = append(currentRow, gotdbot.InlineKeyboardButton{
+			Text:  toSmallCaps(string(r)),
+			Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(prefix + "role:" + string(r))},
+			Style: gotdbot.ButtonStyleDefault{},
+		})
+		if len(currentRow) == 2 {
+			rows = append(rows, currentRow)
+			currentRow = nil
+		}
+	}
+	if len(currentRow) > 0 {
+		rows = append(rows, currentRow)
+	}
+	if backCallback != "" {
+		rows = append(rows, []gotdbot.InlineKeyboardButton{
+			{
+				Text:  "« ʙᴀᴄᴋ",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+				Style: gotdbot.ButtonStylePrimary{},
+			},
+		})
+	}
+	return text, &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func buildMafiaRoleDetailCard(role mafia.Role, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	info := mafia.GetRoleInfo(role)
+	teamLabel := "Town"
+	switch info.Team {
+	case mafia.TeamMafia:
+		teamLabel = "Mafia"
+	case mafia.TeamNeutral:
+		teamLabel = "Neutral"
+	}
+	text := fmt.Sprintf(
+		"<b>%s</b> · <i>%s</i>\n\n"+
+			"<b>Ability</b>\n<blockquote>%s</blockquote>\n\n"+
+			"<b>Win Condition</b>\n<blockquote>%s</blockquote>",
+		html.EscapeString(string(info.Role)),
+		html.EscapeString(teamLabel),
+		html.EscapeString(info.Description),
+		html.EscapeString(mafiaRoleWinCondition(info.Role)),
+	)
+	kb := &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+	return text, kb
+}
+
+func lookupMafiaCoinBalance(userID int64) (int64, bool) {
+	s, cfg := getEconomyStoreAndCfg()
+	if s == nil || !cfg.CoinsEnabled || userID <= 0 {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	w, err := s.GetWallet(ctx, userID)
+	if err != nil {
+		return 0, false
+	}
+	return w.Balance, true
+}
+
+func buildMafiaProfileCard(c *gotdbot.Client, userID int64, userName, prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	if strings.TrimSpace(userName) == "" {
+		userName, _ = mafiaUserInfo(c, userID)
+	}
+	balance, online := lookupMafiaCoinBalance(userID)
+	balanceLine := fmt.Sprintf("<code>%d</code> coins", balance)
+	if !online {
+		balanceLine = "<code>0</code> coins (economy offline)"
+	}
+
+	text := fmt.Sprintf(
+		"🎭 <b>Mafia Profile — %s</b>\n\n"+
+			"<b>Balance:</b> %s\n\n"+
+			"<b>Buff Inventory</b>\n"+
+			"<blockquote>• Protection: <code>0</code>\n"+
+			"• Fake ID: <code>0</code>\n"+
+			"• Active role: <code>0</code>\n"+
+			"<i>Buff inventory &amp; coin purchases are coming soon.</i></blockquote>",
+		html.EscapeString(userName),
+		balanceLine,
+	)
+
+	storeCB := "mafia:store"
+	rolesCB := "mafia:roles"
+	if prefix == "help_" {
+		storeCB = "help_mafia_store"
+		rolesCB = "help_mafia_roles"
+	}
+
+	rows := [][]gotdbot.InlineKeyboardButton{
+		{
+			{
+				Text:  "ꜱᴛᴏʀᴇ",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(storeCB)},
+				Style: gotdbot.ButtonStyleDefault{},
+			},
+			{
+				Text:  "ʀᴏʟᴇꜱ",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(rolesCB)},
+				Style: gotdbot.ButtonStyleDefault{},
+			},
+		},
+	}
+	if backCallback != "" {
+		rows = append(rows, []gotdbot.InlineKeyboardButton{
+			{
+				Text:  "« ʙᴀᴄᴋ",
+				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+				Style: gotdbot.ButtonStylePrimary{},
+			},
+		})
+	}
+	return text, &gotdbot.ReplyMarkupInlineKeyboard{Rows: rows}
+}
+
+func buildMafiaStoreCard(prefix, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	text := "🪙 <b>Mafia Buff Store</b>\n\n" +
+		"<blockquote>Select an item below to preview its effect.\n" +
+		"<i>Coin purchases are coming soon.</i></blockquote>"
+
+	itemPrefix := "mafia:item:"
+	if prefix == "help_" {
+		itemPrefix = "help_mafia_item:"
+	}
+
+	kb := &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "ꜰᴀᴋᴇ ɪᴅ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(itemPrefix + "fake_id")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+				{
+					Text:  "ᴘʀᴏᴛᴇᴄᴛɪᴏɴ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(itemPrefix + "protection")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "ᴀᴄᴛɪᴠᴇ ʀᴏʟᴇ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(itemPrefix + "active_role")},
+					Style: gotdbot.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+	return text, kb
+}
+
+func buildMafiaStoreItemCard(itemKey, backCallback string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
+	title := "Buff Item"
+	desc := "Coming soon."
+	switch itemKey {
+	case "fake_id":
+		title = "Fake ID"
+		desc = "Disguises your alignment from Detective investigations for one night."
+	case "protection":
+		title = "Protection"
+		desc = "Shields you from a single night attack during the match."
+	case "active_role":
+		title = "Active Role"
+		desc = "Increases your priority for receiving a special role at match start."
+	}
+
+	text := fmt.Sprintf(
+		"🪙 <b>%s</b>\n\n"+
+			"<blockquote>%s\n\n"+
+			"<i>Status: Coming soon — coin purchases are not enabled yet.</i></blockquote>",
+		html.EscapeString(title),
+		html.EscapeString(desc),
+	)
+	kb := &gotdbot.ReplyMarkupInlineKeyboard{
+		Rows: [][]gotdbot.InlineKeyboardButton{
+			{
+				{
+					Text:  "« ʙᴀᴄᴋ",
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(backCallback)},
+					Style: gotdbot.ButtonStylePrimary{},
+				},
+			},
+		},
+	}
+	return text, kb
+}
+
 func mafiaCancelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if c == nil || m == nil {
 		return nil
@@ -489,6 +792,8 @@ func mafiaCallbackErrorText(err error) string {
 		return "Only alive players can perform this action."
 	case errors.Is(err, mafia.ErrCannotVoteSelf):
 		return "You cannot vote on your own judgement."
+	case errors.Is(err, mafia.ErrNotInGame):
+		return "You are not participating in this Mafia game."
 	case errors.Is(err, mafia.ErrUnauthorized):
 		return "Only the starter or a group admin can do that."
 	default:
@@ -651,6 +956,69 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Action recorded!", nil)
 		go func() {
 			_, _ = c.EditMessageText(chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+		}()
+		return nil
+
+	case data == "mafia:profile":
+		_ = cb.Answer(c, "Mafia Profile", nil)
+		name, _ := mafiaUserInfo(c, uid)
+		text, kb := buildMafiaProfileCard(c, uid, name, "mafia_", "")
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}()
+		return nil
+
+	case data == "mafia:store":
+		_ = cb.Answer(c, "Buff Store", nil)
+		text, kb := buildMafiaStoreCard("mafia_", "mafia:profile")
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}()
+		return nil
+
+	case strings.HasPrefix(data, "mafia:item:"):
+		itemKey := strings.TrimPrefix(data, "mafia:item:")
+		_ = cb.Answer(c, "Coming soon — coin purchases are not enabled yet.", nil)
+		text, kb := buildMafiaStoreItemCard(itemKey, "mafia:store")
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}()
+		return nil
+
+	case data == "mafia:roles":
+		_ = cb.Answer(c, "Mafia Roles", nil)
+		text, kb := buildMafiaRolesBrowserCard("mafia:", "mafia:profile")
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
+		}()
+		return nil
+
+	case strings.HasPrefix(data, "mafia:role:"):
+		roleName := mafia.Role(strings.TrimPrefix(data, "mafia:role:"))
+		_ = cb.Answer(c, string(roleName), nil)
+		text, kb := buildMafiaRoleDetailCard(roleName, "mafia:roles")
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:             "HTML",
+				DisableWebPagePreview: true,
+				ReplyMarkup:           kb,
+			})
 		}()
 		return nil
 

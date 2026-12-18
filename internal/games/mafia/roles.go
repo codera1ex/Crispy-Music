@@ -133,6 +133,22 @@ var roleCatalog = map[Role]RoleInfo{
 	},
 }
 
+// AllRoles returns all implemented Mafia roles in display order.
+func AllRoles() []Role {
+	return []Role{
+		RoleTown,
+		RoleMafia,
+		RoleDon,
+		RoleDetective,
+		RoleDoctor,
+		RoleEscort,
+		RoleManiac,
+		RoleVagrant,
+		RoleBodyguard,
+		RoleLawyer,
+	}
+}
+
 // GetRoleInfo returns metadata for a role.
 func GetRoleInfo(r Role) RoleInfo {
 	if info, ok := roleCatalog[r]; ok {

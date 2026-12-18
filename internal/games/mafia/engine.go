@@ -53,6 +53,7 @@ var (
 	ErrPlayerNotAlive    = errors.New("only alive players can perform this action")
 	ErrInvalidTarget     = errors.New("invalid target player")
 	ErrCannotVoteSelf    = errors.New("the accused cannot vote on their own judgement")
+	ErrNotInGame         = errors.New("you are not in this Mafia game")
 )
 
 // InlineButton represents a platform-agnostic inline keyboard button.
@@ -305,6 +306,53 @@ func (r *GameRoom) Join(userID int64, name, username string) (int, error) {
 	count := len(r.players)
 	r.mu.Unlock()
 	return count, nil
+}
+
+// Leave removes a player from registration or forfeits an alive player in an active game.
+func (r *GameRoom) Leave(userID int64) (string, error) {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return "", ErrNoActiveGame
+	}
+	p, exists := r.players[userID]
+	if !exists {
+		r.mu.Unlock()
+		return "", ErrNotInGame
+	}
+
+	if r.phase == PhaseRegistration {
+		name := p.Name
+		delete(r.players, userID)
+		filtered := make([]int64, 0, len(r.playerOrder))
+		for _, id := range r.playerOrder {
+			if id != userID {
+				filtered = append(filtered, id)
+			}
+		}
+		r.playerOrder = filtered
+		count := len(r.players)
+		r.mu.Unlock()
+		r.sendGroup(fmt.Sprintf("🚪 <b>%s</b> left the Mafia lobby. (%d players)", html.EscapeString(name), count), nil)
+		return "You left the Mafia lobby.", nil
+	}
+
+	if !p.Alive {
+		r.mu.Unlock()
+		return "", ErrPlayerNotAlive
+	}
+
+	p.Alive = false
+	name := p.Name
+	ended, winMsg, result, playerIDs := r.checkWinLocked()
+	r.mu.Unlock()
+
+	r.sendGroup(fmt.Sprintf("🚪 <b>%s</b> left the match.", html.EscapeString(name)), nil)
+	if ended {
+		r.sendGroup(winMsg, nil)
+		r.finishCleanup(result, playerIDs)
+	}
+	return "You left the Mafia match.", nil
 }
 
 // Start transitions the room from registration to active play, distributes roles, and schedules Day 1.

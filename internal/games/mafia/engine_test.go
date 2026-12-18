@@ -182,7 +182,7 @@ func TestStartDistributesRolesAlliesAndDMFallback(t *testing.T) {
 		if len(dms) == 0 {
 			t.Fatalf("expected DM for player %d", p.ID)
 		}
-		if p.Team == TeamMafia && !strings.Contains(dms[0].text, "Mafia Allies:") {
+		if p.Team == TeamMafia && !strings.Contains(dms[0].text, "Mafia Allies") {
 			t.Fatalf("expected Mafia ally reveal DM for %s (%d), got: %s", p.Role, p.ID, dms[0].text)
 		}
 	}
@@ -749,5 +749,49 @@ func TestStartClosesRegistrationImmediately(t *testing.T) {
 	}
 	if err := room.Start(1, false); !errors.Is(err, ErrInvalidPhase) {
 		t.Fatalf("expected ErrInvalidPhase on duplicate Start during StartDelay, got %v", err)
+	}
+}
+
+func TestLeaveRegistrationAndActiveMatch(t *testing.T) {
+	disp := newMockDispatcher()
+	mgr := NewManager(fastTestConfig())
+
+	room, err := mgr.CreateRoom(-9001, 1, "Bot", disp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid := int64(1); uid <= 5; uid++ {
+		if _, _, err := mgr.JoinRoom(-9001, uid, fmt.Sprintf("P%d", uid), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Leave during registration removes player and clears userToChat
+	if _, err := mgr.LeaveRoom(-9001, 5); err != nil {
+		t.Fatalf("LeaveRoom in registration failed: %v", err)
+	}
+	if len(room.Snapshot().Players) != 4 {
+		t.Fatalf("expected 4 players after leave, got %d", len(room.Snapshot().Players))
+	}
+	if _, ok := mgr.GetRoomForUser(5); ok {
+		t.Fatal("expected userToChat cleared for player 5")
+	}
+
+	// Start with 4 players; if the lone Mafia leaves, Town wins immediately
+	if err := room.Start(1, false); err != nil {
+		t.Fatal(err)
+	}
+	var mafiaID int64
+	for _, p := range room.Snapshot().Players {
+		if p.Team == TeamMafia {
+			mafiaID = p.ID
+			break
+		}
+	}
+	if _, err := mgr.LeaveRoom(-9001, mafiaID); err != nil {
+		t.Fatalf("LeaveRoom for active Mafia failed: %v", err)
+	}
+	if stats := mgr.ActiveStats(); stats.ActiveRooms != 0 {
+		t.Fatalf("expected room to end when last Mafia left, got ActiveRooms=%d", stats.ActiveRooms)
 	}
 }

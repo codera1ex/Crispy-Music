@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/codera1ex/crispy-music/internal/games/mafia"
+
 	td "github.com/AshokShau/gotdbot"
 )
 
@@ -389,6 +391,44 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
+	if key == "help_mafia_roles" {
+		text, kb := buildMafiaRolesBrowserCard("help_mafia_", "help_mafia")
+		_ = cb.Answer(c, "Mafia Roles", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
+		return nil
+	}
+
+	if strings.HasPrefix(data, "help_mafia_role:") {
+		roleName := mafia.Role(strings.TrimPrefix(data, "help_mafia_role:"))
+		text, kb := buildMafiaRoleDetailCard(roleName, "help_mafia_roles")
+		_ = cb.Answer(c, string(roleName), nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
+		return nil
+	}
+
+	if key == "help_mafia_profile" {
+		_, userName := callbackUserDisplay(c, cb.SenderUserId)
+		text, kb := buildMafiaProfileCard(c, cb.SenderUserId, userName, "help_", "help_mafia")
+		_ = cb.Answer(c, "Mafia Profile", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
+		return nil
+	}
+
+	if key == "help_mafia_store" {
+		text, kb := buildMafiaStoreCard("help_", "help_mafia_profile")
+		_ = cb.Answer(c, "Buff Store", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
+		return nil
+	}
+
+	if strings.HasPrefix(data, "help_mafia_item:") {
+		itemKey := strings.TrimPrefix(data, "help_mafia_item:")
+		text, kb := buildMafiaStoreItemCard(itemKey, "help_mafia_store")
+		_ = cb.Answer(c, "Coming soon — coin purchases are not enabled yet.", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, text, text, kb)
+		return nil
+	}
+
 	if key == "help_mafia_rules" {
 		rulesHTML := buildMafiaRulesCard()
 		_ = cb.Answer(c, "Mafia Rules", nil)
@@ -585,8 +625,10 @@ func buildMafiaHelpCard() (captionHTML, richHTML string) {
 		"<b>Lobby &amp; Match Commands</b>\n" +
 		"<blockquote><code>/mafia</code> — Open a new Mafia lobby in the group\n" +
 		"<code>/join</code> — Join the open Mafia lobby\n" +
+		"<code>/leave</code> — Leave the active lobby or match\n" +
 		"<code>/startgame</code> — Start the match early (4+ players)\n" +
 		"<code>/status</code> — View alive players and current phase\n" +
+		"<code>/profile</code> — View your Mafia coin balance &amp; buffs\n" +
 		"<code>/cancel</code> — Cancel the active lobby or match</blockquote>\n\n" +
 		"<b>How to Play</b>\n" +
 		"<blockquote>• Secret roles (Mafia, Doctor, Detective, Villagers) are sent via bot DM.\n" +
@@ -598,6 +640,18 @@ func buildMafiaHelpCard() (captionHTML, richHTML string) {
 func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
+			{
+				{
+					Text:  "ʀᴏʟᴇꜱ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia_roles")},
+					Style: td.ButtonStyleDefault{},
+				},
+				{
+					Text:  "ᴍᴀꜰɪᴀ ᴘʀᴏꜰɪʟᴇ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia_profile")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
 			{
 				{
 					Text:  "ʀᴜʟᴇꜱ",

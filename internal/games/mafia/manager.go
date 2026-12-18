@@ -124,6 +124,24 @@ func (m *Manager) JoinRoom(chatID, userID int64, name, username string) (*GameRo
 	return room, count, nil
 }
 
+// LeaveRoom removes userID from chatID's room and clears their DM routing entry.
+func (m *Manager) LeaveRoom(chatID, userID int64) (string, error) {
+	room, ok := m.GetRoom(chatID)
+	if !ok {
+		return "", ErrNoActiveGame
+	}
+	msg, err := room.Leave(userID)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	if m.userToChat[userID] == chatID {
+		delete(m.userToChat, userID)
+	}
+	m.mu.Unlock()
+	return msg, nil
+}
+
 // GetRoomForUser returns the active GameRoom a user is currently participating in (for DM night actions).
 func (m *Manager) GetRoomForUser(userID int64) (*GameRoom, bool) {
 	m.mu.RLock()
