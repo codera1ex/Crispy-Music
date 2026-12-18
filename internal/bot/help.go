@@ -100,14 +100,14 @@ func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
 					Style: td.ButtonStyleDefault{},
 				},
 				{
-					Text:  "🎮 Games",
+					Text:  "ɢᴀᴍᴇꜱ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
 					Style: td.ButtonStyleDefault{},
 				},
 			},
 			{
 				{
-					Text:  "« Back",
+					Text:  "« ʙᴀᴄᴋ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_back")},
 					Style: td.ButtonStylePrimary{},
 				},
@@ -389,6 +389,40 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
+	if key == "help_mafia_rules" {
+		rulesHTML := buildMafiaRulesCard()
+		_ = cb.Answer(c, "Mafia Rules", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{
+				{
+					{
+						Text:  "« ʙᴀᴄᴋ",
+						Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia")},
+						Style: td.ButtonStylePrimary{},
+					},
+				},
+			},
+		})
+		return nil
+	}
+
+	if key == "help_wordgrid_rules" {
+		rulesHTML := buildWordGridHelpRulesCard()
+		_ = cb.Answer(c, "Word Grid Rules", nil)
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
+			Rows: [][]td.InlineKeyboardButton{
+				{
+					{
+						Text:  "« ʙᴀᴄᴋ",
+						Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
+						Style: td.ButtonStylePrimary{},
+					},
+				},
+			},
+		})
+		return nil
+	}
+
 	if key == "help_wordgrid" {
 		_, botUsername := botIdentity(c)
 		capHTML, richHTML := buildWordGridHelpCard()
@@ -404,7 +438,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			Rows: [][]td.InlineKeyboardButton{
 				{
 					{
-						Text:  "« Back",
+						Text:  "« ʙᴀᴄᴋ",
 						Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
 						Style: td.ButtonStylePrimary{},
 					},
@@ -449,24 +483,24 @@ func buildWordGridHelpCard() (captionHTML, richHTML string) {
 }
 
 func helpWordGridKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
-	var rulesBtn td.InlineKeyboardButton
+	row1 := []td.InlineKeyboardButton{
+		{
+			Text:  "ʀᴜʟᴇꜱ",
+			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid_rules")},
+			Style: td.ButtonStyleDefault{},
+		},
+	}
 	if botUsername != "" {
-		rulesBtn = td.InlineKeyboardButton{
-			Text:  "ꜰᴜʟʟ ʀᴜʟᴇs & sᴄᴏʀɪɴɢ",
+		row1 = append(row1, td.InlineKeyboardButton{
+			Text:  "ꜰᴜʟʟ ʀᴜʟᴇꜱ",
 			Type:  &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=wordgrid_rules", botUsername)},
 			Style: td.ButtonStyleDefault{},
-		}
-	} else {
-		rulesBtn = td.InlineKeyboardButton{
-			Text:  "ꜰᴜʟʟ ʀᴜʟᴇs & sᴄᴏʀɪɴɢ",
-			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wg_rules")},
-			Style: td.ButtonStyleDefault{},
-		}
+		})
 	}
 
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
-			{rulesBtn},
+			row1,
 			{
 				{
 					Text:  "« ʙᴀᴄᴋ",
@@ -491,12 +525,12 @@ func helpGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 		Rows: [][]td.InlineKeyboardButton{
 			{
 				{
-					Text:  "💬 On Chat Games",
+					Text:  "ᴏɴ ᴄʜᴀᴛ ɢᴀᴍᴇꜱ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
 					Style: td.ButtonStyleDefault{},
 				},
 				{
-					Text:  "🌐 On Web Games",
+					Text:  "ᴏɴ ᴡᴇʙ ɢᴀᴍᴇꜱ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_web")},
 					Style: td.ButtonStyleDefault{},
 				},
@@ -525,12 +559,12 @@ func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 		Rows: [][]td.InlineKeyboardButton{
 			{
 				{
-					Text:  "🧩 Word Grid",
+					Text:  "ᴡᴏʀᴅ ɢʀɪᴅ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
 					Style: td.ButtonStyleDefault{},
 				},
 				{
-					Text:  "🎭 Mafia",
+					Text:  "ᴍᴀꜰɪᴀ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia")},
 					Style: td.ButtonStyleDefault{},
 				},
@@ -566,6 +600,13 @@ func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 		Rows: [][]td.InlineKeyboardButton{
 			{
 				{
+					Text:  "ʀᴜʟᴇꜱ",
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_mafia_rules")},
+					Style: td.ButtonStyleDefault{},
+				},
+			},
+			{
+				{
 					Text:  "« ʙᴀᴄᴋ",
 					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
 					Style: td.ButtonStylePrimary{},
@@ -573,4 +614,20 @@ func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 			},
 		},
 	}
+}
+
+func buildWordGridHelpRulesCard() string {
+	return "<b>Word Grid — Rules &amp; Scoring</b>\n\n" +
+		"<blockquote>• <b>8×8 Grid:</b> Find hidden words placed across all 8 directions (horizontal, vertical, diagonal, forward &amp; reverse).\n" +
+		"• <b>Scoring:</b> Longer words and faster finds earn more points; bonus words grant extra points.\n" +
+		"• <b>Hints:</b> Use <code>/hint</code> (max 2 per round) to reveal a private starter clue.\n" +
+		"• <b>Anti-Farming:</b> Coin payouts require 2+ active players, minimum points, and group cooldowns (<code>easy</code> mode gives no coins).</blockquote>"
+}
+
+func buildMafiaRulesCard() string {
+	return "<b>Mafia — Rules &amp; Phases</b>\n\n" +
+		"<blockquote>• <b>Phases:</b> Night (DM actions) → Morning (results) → Day (discussion) → Vote (nominate) → Defense → Judgement (<code>Guilty</code> / <code>Innocent</code>).\n" +
+		"• <b>Key Roles:</b> Mafia, Doctor (save), Detective (investigate), and Villagers.\n" +
+		"• <b>Win Conditions:</b> Town wins when all Mafia are eliminated; Mafia wins when they reach parity with Town.\n" +
+		"• <b>Rewards:</b> Matches with 4+ players award coins to winning team members when Economy is enabled.</blockquote>"
 }

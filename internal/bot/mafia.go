@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ const (
 	mafiaGroupOnlyMsg   = "🎭 <b>Mafia</b> can only be played in group chats. Add me to a group and send <code>/mafia</code>!"
 	mafiaAnonSenderMsg  = "ℹ️ Anonymous admins or channel senders cannot play Mafia. Please send commands as your personal account."
 	mafiaWinRewardCoins = int64(25)
+	mafiaBannersDir     = "internal/web/static/mafia"
 )
 
 var (
@@ -86,29 +89,54 @@ type tdMafiaDispatcher struct {
 	client *gotdbot.Client
 }
 
+func mafiaBannerPath(name string) string {
+	if name == "" {
+		return ""
+	}
+	p := filepath.Join(mafiaBannersDir, name)
+	if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		return p
+	}
+	return ""
+}
+
 func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyboard *mafia.InlineKeyboard) {
 	if d.client == nil || chatID == 0 {
 		return
 	}
-	formattedText, formattedKB := formatMafiaGroupMessage(htmlText, keyboard)
-	opts := &gotdbot.SendMessageOpts{
-		ParseMode:             "HTML",
-		DisableWebPagePreview: true,
-		ReplyMarkup:           toMafiaTDKeyboard(formattedKB),
+	formattedText, formattedKB, bannerName := formatMafiaGroupMessage(htmlText, keyboard)
+	tdKB := toMafiaTDKeyboard(formattedKB)
+
+	var (
+		msg *gotdbot.Message
+		err error
+	)
+	if bannerPath := mafiaBannerPath(bannerName); bannerPath != "" {
+		msg, err = d.client.SendPhoto(chatID, gotdbot.InputFileLocal{Path: bannerPath}, &gotdbot.SendPhotoOpts{
+			Caption:     formattedText,
+			ParseMode:   "HTML",
+			ReplyMarkup: tdKB,
+		})
 	}
-	msg, err := d.client.SendMessage(chatID, formattedText, opts)
+	if bannerPath := mafiaBannerPath(bannerName); bannerPath == "" || err != nil {
+		msg, err = d.client.SendMessage(chatID, formattedText, &gotdbot.SendMessageOpts{
+			ParseMode:             "HTML",
+			DisableWebPagePreview: true,
+			ReplyMarkup:           tdKB,
+		})
+	}
 	if err != nil {
 		slog.Warn("[Mafia] Failed to send group message", "chat_id", chatID, "error", err)
 		return
 	}
-	if msg != nil && msg.Id != 0 && strings.Contains(htmlText, "Registration Open!") {
+	if msg != nil && msg.Id != 0 && strings.Contains(htmlText, "Registration Open") {
 		if _, active := mafia.DefaultManager.GetRoom(chatID); active {
 			setMafiaPinnedMsg(chatID, msg.Id)
 			go func(c *gotdbot.Client, cid, mid int64) {
 				_ = c.PinChatMessage(cid, mid, &gotdbot.PinChatMessageOpts{DisableNotification: true})
 			}(d.client, chatID, msg.Id)
 		}
-	} else if strings.Contains(htmlText, "Mafia Game Started!") {
+	} else if strings.Contains(htmlText, "Mafia Game Started") {
 		unpinMafiaLobby(d.client, chatID)
 	}
 }
@@ -151,38 +179,37 @@ func unpinMafiaLobby(c *gotdbot.Client, chatID int64) {
 	}
 }
 
-func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (string, *mafia.InlineKeyboard) {
+func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (string, *mafia.InlineKeyboard, string) {
 	switch {
-	case strings.Contains(htmlText, "Registration Open!"):
-		text := "<blockquote>Gather your crew — registration is open.</blockquote>\n" + htmlText
+	case strings.Contains(htmlText, "Registration Open"):
 		kb := &mafia.InlineKeyboard{
 			Rows: [][]mafia.InlineButton{
 				{
-					{Text: "🎭 Join Game", CallbackData: "mafia:join"},
-					{Text: "▶️ Start Game", CallbackData: "mafia:start"},
+					{Text: "ᴊᴏɪɴ ɢᴀᴍᴇ", CallbackData: "mafia:join"},
+					{Text: "ꜱᴛᴀʀᴛ ɢᴀᴍᴇ", CallbackData: "mafia:start"},
 				},
 				{
-					{Text: "📊 Status", CallbackData: "mafia:status"},
-					{Text: "🛑 Cancel", CallbackData: "mafia:cancel"},
+					{Text: "ꜱᴛᴀᴛᴜꜱ", CallbackData: "mafia:status"},
+					{Text: "ᴄᴀɴᴄᴇʟ", CallbackData: "mafia:cancel"},
 				},
 			},
 		}
-		return text, kb
+		return htmlText, kb, "lobby.jpg"
+
+	case strings.Contains(htmlText, "🌙 <b>Night"):
+		return htmlText, keyboard, "night.jpg"
 
 	case strings.Contains(htmlText, "Morning — Round"):
-		return "<blockquote>Dawn breaks over the town.</blockquote>\n" + htmlText, keyboard
+		return htmlText, keyboard, "morning.jpg"
 
-	case strings.Contains(htmlText, "Defense Phase"):
-		return "<blockquote>The accused takes the stand.</blockquote>\n" + htmlText, keyboard
-
-	case strings.Contains(htmlText, "Judgement Vote"):
-		return "<blockquote>Time to deliver the town's verdict.</blockquote>\n" + htmlText, keyboard
+	case strings.Contains(htmlText, "Game Over —"):
+		return htmlText, keyboard, "victory.jpg"
 
 	case strings.Contains(htmlText, "Voting"):
-		return htmlText, compactMafiaVoteKeyboard(keyboard)
+		return htmlText, compactMafiaVoteKeyboard(keyboard), ""
 
 	default:
-		return htmlText, keyboard
+		return htmlText, keyboard, ""
 	}
 }
 
@@ -217,16 +244,15 @@ func compactMafiaVoteKeyboard(kb *mafia.InlineKeyboard) *mafia.InlineKeyboard {
 }
 
 func formatMafiaStatusCard(statusHTML string) (string, *gotdbot.ReplyMarkupInlineKeyboard) {
-	text := "<blockquote>Current match overview.</blockquote>\n" + statusHTML
 	kb := toMafiaTDKeyboard(&mafia.InlineKeyboard{
 		Rows: [][]mafia.InlineButton{
 			{
-				{Text: "🔄 Refresh", CallbackData: "mafia:status"},
-				{Text: "🛑 Cancel", CallbackData: "mafia:cancel"},
+				{Text: "ʀᴇꜰʀᴇꜱʜ", CallbackData: "mafia:status"},
+				{Text: "ᴄᴀɴᴄᴇʟ", CallbackData: "mafia:cancel"},
 			},
 		},
 	})
-	return text, kb
+	return statusHTML, kb
 }
 
 func mafiaButtonStyle(callbackData string) gotdbot.ButtonStyle {
