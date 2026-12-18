@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 var ErrBridgeNotConfigured = errors.New("vc assistant bridge URL is not configured")
@@ -65,6 +67,7 @@ type BridgeDriver struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+	playFlight singleflight.Group
 }
 
 // NewBridgeDriver creates an HTTP VC bridge driver targeting baseURL.
@@ -73,7 +76,7 @@ func NewBridgeDriver(baseURL, token string) *BridgeDriver {
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
 		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout: 30 * time.Second,
 		},
 	}
 }
@@ -133,7 +136,11 @@ func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out 
 }
 
 func (d *BridgeDriver) Play(ctx context.Context, req PlayRequest) error {
-	return d.postJSON(ctx, "/vc/play", req, nil)
+	key := fmt.Sprintf("%d:%s", req.ChatID, strings.TrimSpace(req.TrackID))
+	_, err, _ := d.playFlight.Do(key, func() (any, error) {
+		return nil, d.postJSON(ctx, "/vc/play", req, nil)
+	})
+	return err
 }
 
 func (d *BridgeDriver) Prepare(ctx context.Context, req PrepareRequest) error {

@@ -233,6 +233,15 @@ class BridgeWorker:
         self.active_calls: dict[int, ActiveCallState] = {}
         self._hooked_assistants: set[str] = set()
         self._verified_chats: set[tuple[str, int]] = set()
+        self._chat_locks: dict[int, asyncio.Lock] = {}
+        self._play_timeout_sec = max(5.0, float(os.getenv("VC_PLAY_TIMEOUT_SECONDS", "25") or "25"))
+
+    def _lock_for_chat(self, chat_id: int) -> asyncio.Lock:
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_locks[chat_id] = lock
+        return lock
 
     def attach_handlers(self, entry: AssistantEntry) -> None:
         if entry.id in self._hooked_assistants or entry.calls is None:
@@ -442,70 +451,79 @@ class BridgeWorker:
         invite_link = str(req.get("inviteLink") or req.get("chat_invite_link") or req.get("invite_link") or "").strip()
         t_start = time.monotonic()
         t_play_ms = 0.0
-        try:
-            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
-            await self._ensure_group_joined(entry, chat_id, invite_link)
-
-            if not source.startswith(("http://", "https://")) and os.path.exists(source):
-                source = os.path.abspath(source)
-            pos = float(req.get("positionSec") or 0.0)
-            media = _build_media_stream(source, position_sec=pos)
-            self.active_calls[chat_id] = ActiveCallState(
-                chat_id=chat_id,
-                assistant_id=entry.id,
-                track_id=str(req.get("trackId") or ""),
-                title=str(req.get("title") or ""),
-                source=source,
-                duration=int(req.get("duration") or 0),
-                paused=False,
-                started_at=time.monotonic(),
-            )
-            t_calls = time.monotonic()
+        async with self._lock_for_chat(chat_id):
             try:
-                await _call_maybe_async(entry.calls.play, chat_id, media)
-            except Exception as play_exc:
-                play_classified = classify_telegram_error(play_exc)
-                if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
-                    self._verified_chats.discard((entry.id, chat_id))
-                    logger.info(
-                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; joining via invite link and retrying",
-                        play_classified.code,
-                        chat_id,
-                        entry.id,
-                    )
-                    await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
-                    await _call_maybe_async(entry.calls.play, chat_id, media)
-                else:
-                    raise
-            t_play_ms = (time.monotonic() - t_calls) * 1000.0
-        except BridgeError as be:
-            if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
-                self._verified_chats.discard((entry.id, chat_id))
-            logger.error(
-                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
-                chat_id,
-                entry.id,
-                be.code,
-                be.status_code,
-                be.message,
-            )
-            raise
-        except Exception as exc:
-            classified = classify_telegram_error(exc)
-            if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
-                self._verified_chats.discard((entry.id, chat_id))
-            logger.error(
-                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
-                chat_id,
-                entry.id,
-                classified.code,
-                classified.status_code,
-                classified.message,
-            )
-            raise classified from exc
+                await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
+                await self._ensure_group_joined(entry, chat_id, invite_link)
 
-        if chat_id in self.active_calls:
-            self.active_calls[chat_id].started_at = time.monotonic()
+                if not source.startswith(("http://", "https://")) and os.path.exists(source):
+                    source = os.path.abspath(source)
+                pos = float(req.get("positionSec") or 0.0)
+                media = _build_media_stream(source, position_sec=pos)
+                self.active_calls[chat_id] = ActiveCallState(
+                    chat_id=chat_id,
+                    assistant_id=entry.id,
+                    track_id=str(req.get("trackId") or ""),
+                    title=str(req.get("title") or ""),
+                    source=source,
+                    duration=int(req.get("duration") or 0),
+                    paused=False,
+                    started_at=time.monotonic(),
+                )
+                t_calls = time.monotonic()
+                try:
+                    await asyncio.wait_for(
+                        _call_maybe_async(entry.calls.play, chat_id, media),
+                        timeout=self._play_timeout_sec,
+                    )
+                except Exception as play_exc:
+                    play_classified = classify_telegram_error(play_exc)
+                    if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
+                        self._verified_chats.discard((entry.id, chat_id))
+                        logger.info(
+                            "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; joining via invite link and retrying",
+                            play_classified.code,
+                            chat_id,
+                            entry.id,
+                        )
+                        await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
+                        await asyncio.wait_for(
+                            _call_maybe_async(entry.calls.play, chat_id, media),
+                            timeout=self._play_timeout_sec,
+                        )
+                    else:
+                        raise
+                t_play_ms = (time.monotonic() - t_calls) * 1000.0
+            except BridgeError as be:
+                if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
+                    self._verified_chats.discard((entry.id, chat_id))
+                logger.error(
+                    "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
+                    chat_id,
+                    entry.id,
+                    be.code,
+                    be.status_code,
+                    be.message,
+                )
+                raise
+            except Exception as exc:
+                classified = classify_telegram_error(exc)
+                if classified.code == "TIMEOUT" and not classified.message:
+                    classified.message = f"calls.play timed out after {self._play_timeout_sec:.0f}s"
+                if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
+                    self._verified_chats.discard((entry.id, chat_id))
+                logger.error(
+                    "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
+                    chat_id,
+                    entry.id,
+                    classified.code,
+                    classified.status_code,
+                    classified.message,
+                )
+                raise classified from exc
+
+            if chat_id in self.active_calls:
+                self.active_calls[chat_id].started_at = time.monotonic()
 
         total_ms = (time.monotonic() - t_start) * 1000.0
         logger.info(

@@ -55,11 +55,11 @@ func (e *ClassifiedError) Unwrap() error {
 
 // BridgeError represents an explicit structured error returned by a VC driver or TDLib layer.
 type BridgeError struct {
-	Code            string        `json:"code,omitempty"`
-	Message         string        `json:"error,omitempty"`
-	StatusCode      int           `json:"statusCode,omitempty"`
-	RetryAfterSec   int           `json:"retryAfter,omitempty"`
-	GroupRestricted bool          `json:"groupRestricted,omitempty"`
+	Code            string `json:"code,omitempty"`
+	Message         string `json:"error,omitempty"`
+	StatusCode      int    `json:"statusCode,omitempty"`
+	RetryAfterSec   int    `json:"retryAfter,omitempty"`
+	GroupRestricted bool   `json:"groupRestricted,omitempty"`
 }
 
 func (e *BridgeError) Error() string {
@@ -113,13 +113,29 @@ func ClassifyError(err error) ClassifiedError {
 		upperCode := strings.ToUpper(strings.TrimSpace(bridgeErr.Code))
 		msg := bridgeErr.Message + " " + bridgeErr.Code
 		retry := extractRetryAfter(msg, bridgeErr.RetryAfterSec)
-		if retry > 0 || bridgeErr.StatusCode == 429 || bridgeErr.StatusCode >= 500 {
+		if retry > 0 || bridgeErr.StatusCode == 429 || upperCode == "FLOOD_WAIT" {
 			return ClassifiedError{
 				Kind:       ErrKindTransient,
-				Code:       coalesceCode(upperCode, "TRANSIENT_BRIDGE"),
+				Code:       coalesceCode(upperCode, "FLOOD_WAIT"),
 				Reason:     bridgeErr.Error(),
 				RetryAfter: retry,
 				Err:        err,
+			}
+		}
+		if bridgeErr.StatusCode == 504 || upperCode == "TIMEOUT" {
+			return ClassifiedError{
+				Kind:   ErrKindTransient,
+				Code:   "TIMEOUT",
+				Reason: bridgeErr.Error(),
+				Err:    err,
+			}
+		}
+		if bridgeErr.StatusCode >= 500 {
+			return ClassifiedError{
+				Kind:   ErrKindTransient,
+				Code:   coalesceCode(upperCode, "TRANSIENT_BRIDGE"),
+				Reason: bridgeErr.Error(),
+				Err:    err,
 			}
 		}
 		if isTransientText(msg) {

@@ -449,7 +449,13 @@ func formatVCStartError(err error) string {
 			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<blockquote>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try <code>/play</code> again.</blockquote>"
 		}
 		if ce.Kind == assistant.ErrKindTransient {
-			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Voice Chat connection timed out or hit a rate limit. Please try <code>/play</code> again shortly.</blockquote>"
+			if ce.Code == "FLOOD_WAIT" || ce.RetryAfter > 0 {
+				return "⏳ <b>ᴠᴄ ʀᴀᴛᴇ ʟɪᴍɪᴛ</b>\n\n<blockquote>Telegram rate-limited Voice Chat actions. Please wait a moment and try <code>/play</code> again.</blockquote>"
+			}
+			if ce.Code == "TIMEOUT" || strings.Contains(ce.Code, "TIMEOUT") || errors.Is(err, context.DeadlineExceeded) {
+				return "⏳ <b>ᴠᴄ ᴄᴏɴɴᴇᴄᴛɪᴏɴ ᴛɪᴍᴇᴏᴜᴛ</b>\n\n<blockquote>Voice Chat connection timed out while starting playback. Please try <code>/play</code> again shortly.</blockquote>"
+			}
+			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Temporary Voice Chat connection error. Please try <code>/play</code> again shortly.</blockquote>"
 		}
 		return "⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ sᴛᴀʀᴛ ᴠᴏɪᴄᴇ ᴄʜᴀᴛ</b>\n\n<blockquote>Could not start Voice Chat playback right now. Try again shortly.</blockquote>"
 	}
