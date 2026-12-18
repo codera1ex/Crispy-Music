@@ -1,0 +1,1365 @@
+/*
+ * Crispy Music - Synchronized Telegram Web Music Player
+ * Licensed under GNU GPL v3
+ * See https://github.com/codera1ex/crispy-music
+ */
+
+package mafia
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"math/rand/v2"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Phase represents the current stage of a Mafia game room.
+type Phase string
+
+const (
+	PhaseRegistration Phase = "registration"
+	PhaseNight        Phase = "night"
+	PhaseMorning      Phase = "morning"
+	PhaseDay          Phase = "day"
+	PhaseVote         Phase = "vote"
+	PhaseDefense      Phase = "defense"
+	PhaseJudgement    Phase = "judgement"
+	PhaseEnded        Phase = "ended"
+)
+
+// Verdict represents a judgement vote option.
+type Verdict string
+
+const (
+	VerdictGuilty   Verdict = "guilty"
+	VerdictInnocent Verdict = "innocent"
+)
+
+var (
+	ErrGameAlreadyActive = errors.New("a Mafia game is already active in this chat")
+	ErrNoActiveGame      = errors.New("no active Mafia game in this chat")
+	ErrNotRegistration   = errors.New("registration is closed")
+	ErrAlreadyJoined     = errors.New("you have already joined this game")
+	ErrRoomFull          = errors.New("the game room is full")
+	ErrNotEnoughPlayers  = errors.New("not enough players to start")
+	ErrUnauthorized      = errors.New("only the game starter or a group admin can perform this action")
+	ErrInvalidPhase      = errors.New("action is not valid in the current phase")
+	ErrPlayerNotAlive    = errors.New("only alive players can perform this action")
+	ErrInvalidTarget     = errors.New("invalid target player")
+)
+
+// InlineButton represents a platform-agnostic inline keyboard button.
+type InlineButton struct {
+	Text         string
+	CallbackData string
+}
+
+// InlineKeyboard represents a platform-agnostic inline keyboard markup.
+type InlineKeyboard struct {
+	Rows [][]InlineButton
+}
+
+// Dispatcher handles outbound group messages, DMs, and lifecycle callbacks.
+type Dispatcher interface {
+	SendGroupMessage(chatID int64, htmlText string, keyboard *InlineKeyboard)
+	SendDM(userID int64, htmlText string, keyboard *InlineKeyboard) error
+	OnGameEnded(chatID int64, playerIDs []int64)
+}
+
+// Config controls room limits and phase durations.
+type Config struct {
+	MinPlayers           int
+	MaxPlayers           int
+	RegistrationDuration time.Duration
+	StartDelay           time.Duration
+	MorningDuration      time.Duration
+	NightDuration        time.Duration
+	DayDuration          time.Duration
+	VoteDuration         time.Duration
+	DefenseDuration      time.Duration
+	JudgementDuration    time.Duration
+	ShowRolesOnDeath     bool
+}
+
+// DefaultConfig returns production Mafia timings and limits.
+func DefaultConfig() Config {
+	return Config{
+		MinPlayers:           4,
+		MaxPlayers:           12,
+		RegistrationDuration: 60 * time.Second,
+		StartDelay:           5 * time.Second,
+		MorningDuration:      4 * time.Second,
+		NightDuration:        60 * time.Second,
+		DayDuration:          120 * time.Second,
+		VoteDuration:         30 * time.Second,
+		DefenseDuration:      30 * time.Second,
+		JudgementDuration:    30 * time.Second,
+		ShowRolesOnDeath:     true,
+	}
+}
+
+// Player represents a participant in a Mafia game.
+type Player struct {
+	ID          int64
+	Name        string
+	Username    string
+	Alive       bool
+	Role        Role
+	Team        Team
+	TargetID    int64
+	BlockedBy   int64
+	HealedBy    int64
+	ProtectedBy int64
+}
+
+// NightAction records a player's submitted night action.
+type NightAction struct {
+	Action   ActionType
+	TargetID int64
+}
+
+// RoomSnapshot is a read-only view of a GameRoom's state.
+type RoomSnapshot struct {
+	ChatID       int64
+	StarterID    int64
+	Phase        Phase
+	Round        int
+	Players      []Player
+	AliveCount   int
+	TimeLeft     time.Duration
+	NominatedID  int64
+	WinnerTeam   Team
+	WinnerName   string
+	MinPlayers   int
+	MaxPlayers   int
+}
+
+type outboundGroupMsg struct {
+	text     string
+	keyboard *InlineKeyboard
+}
+
+type outboundDM struct {
+	userID   int64
+	userName string
+	text     string
+	keyboard *InlineKeyboard
+}
+
+// GameRoom encapsulates the isolated state machine for a single chat_id.
+type GameRoom struct {
+	mu          sync.RWMutex
+	chatID      int64
+	starterID   int64
+	botUsername string
+	cfg         Config
+	dispatcher  Dispatcher
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	phase        Phase
+	round        int
+	players      map[int64]*Player
+	playerOrder  []int64
+	nightActions map[int64]NightAction
+	votes        map[int64]int64   // voterID -> targetID (0 = skip)
+	defenseVotes map[int64]Verdict // voterID -> guilty/innocent
+	nominatedID  int64
+
+	winnerTeam Team
+	winnerName string
+
+	timer        *time.Timer
+	timerGen     uint64
+	phaseEndTime time.Time
+	endedOnce    sync.Once
+}
+
+// NewGameRoom creates a new Mafia room in registration phase.
+func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispatcher Dispatcher) *GameRoom {
+	if cfg.MinPlayers <= 0 {
+		cfg.MinPlayers = 4
+	}
+	if cfg.MaxPlayers <= 0 {
+		cfg.MaxPlayers = 12
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &GameRoom{
+		chatID:       chatID,
+		starterID:    starterID,
+		botUsername:  botUsername,
+		cfg:          cfg,
+		dispatcher:   dispatcher,
+		ctx:          ctx,
+		cancel:       cancel,
+		phase:        PhaseRegistration,
+		players:      make(map[int64]*Player),
+		nightActions: make(map[int64]NightAction),
+		votes:        make(map[int64]int64),
+		defenseVotes: make(map[int64]Verdict),
+	}
+}
+
+// BeginRegistration announces registration in the group and starts the registration timer.
+func (r *GameRoom) BeginRegistration() {
+	r.mu.Lock()
+	if r.phase != PhaseRegistration {
+		r.mu.Unlock()
+		return
+	}
+	r.scheduleTimerLocked(r.cfg.RegistrationDuration, func() {
+		r.onRegistrationTimeout()
+	})
+	msg := r.buildRegistrationTextLocked()
+	kb := r.buildRegistrationKeyboardLocked()
+	r.mu.Unlock()
+
+	r.sendGroup(msg, kb)
+}
+
+func (r *GameRoom) onRegistrationTimeout() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase != PhaseRegistration {
+		r.mu.Unlock()
+		return
+	}
+	if len(r.players) >= r.cfg.MinPlayers {
+		r.mu.Unlock()
+		_ = r.Start(r.starterID, true)
+		return
+	}
+	r.phase = PhaseEnded
+	r.stopTimerLocked()
+	playerIDs := r.allPlayerIDsLocked()
+	r.mu.Unlock()
+
+	r.sendGroup("⏱ <b>Registration closed</b> — not enough players joined to start the game.", nil)
+	r.finishCleanup(playerIDs)
+}
+
+// Join adds a player during the registration phase.
+func (r *GameRoom) Join(userID int64, name, username string) (int, error) {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return 0, ErrNoActiveGame
+	}
+	if r.phase != PhaseRegistration {
+		r.mu.Unlock()
+		return 0, ErrNotRegistration
+	}
+	if _, exists := r.players[userID]; exists {
+		r.mu.Unlock()
+		return 0, ErrAlreadyJoined
+	}
+	if len(r.players) >= r.cfg.MaxPlayers {
+		r.mu.Unlock()
+		return 0, ErrRoomFull
+	}
+
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = fmt.Sprintf("Player %d", userID)
+	}
+	r.players[userID] = &Player{
+		ID:       userID,
+		Name:     displayName,
+		Username: username,
+		Alive:    true,
+	}
+	r.playerOrder = append(r.playerOrder, userID)
+	count := len(r.players)
+	r.mu.Unlock()
+	return count, nil
+}
+
+// Start transitions the room from registration to active play, distributes roles, and schedules Day 1.
+func (r *GameRoom) Start(actorID int64, isAdmin bool) error {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return ErrNoActiveGame
+	}
+	if r.phase != PhaseRegistration {
+		r.mu.Unlock()
+		return ErrInvalidPhase
+	}
+	if actorID != r.starterID && !isAdmin {
+		r.mu.Unlock()
+		return ErrUnauthorized
+	}
+	if len(r.players) < r.cfg.MinPlayers {
+		r.mu.Unlock()
+		return ErrNotEnoughPlayers
+	}
+
+	r.stopTimerLocked()
+	r.distributeRolesLocked()
+
+	dms := r.buildRoleDMsLocked()
+	startMsg := fmt.Sprintf(
+		"🎭 <b>Mafia Game Started!</b>\n\n"+
+			"👥 <b>Players:</b> %d\n"+
+			"📩 Roles have been sent via private message.\n"+
+			"☀️ Day 1 begins in %d seconds...",
+		len(r.players),
+		max(1, int(r.cfg.StartDelay.Seconds())),
+	)
+
+	r.scheduleTimerLocked(r.cfg.StartDelay, func() {
+		r.startDay()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(startMsg, nil)
+	r.deliverDMsWithFallback(dms)
+	return nil
+}
+
+// Cancel terminates the game immediately and cleans up all timers and context.
+func (r *GameRoom) Cancel(actorID int64, isAdmin bool) error {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return ErrNoActiveGame
+	}
+	if actorID != r.starterID && !isAdmin {
+		r.mu.Unlock()
+		return ErrUnauthorized
+	}
+	r.phase = PhaseEnded
+	r.stopTimerLocked()
+	playerIDs := r.allPlayerIDsLocked()
+	r.mu.Unlock()
+
+	r.sendGroup("🛑 <b>Mafia game cancelled.</b>", nil)
+	r.finishCleanup(playerIDs)
+	return nil
+}
+
+// Shutdown cancels the room without requiring authorization (used on bot shutdown).
+func (r *GameRoom) Shutdown() {
+	r.mu.Lock()
+	if r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return
+	}
+	r.phase = PhaseEnded
+	r.stopTimerLocked()
+	playerIDs := r.allPlayerIDsLocked()
+	r.mu.Unlock()
+
+	r.finishCleanup(playerIDs)
+}
+
+// Snapshot returns a thread-safe copy of the room state.
+func (r *GameRoom) Snapshot() RoomSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	players := make([]Player, 0, len(r.playerOrder))
+	alive := 0
+	for _, id := range r.playerOrder {
+		if p, ok := r.players[id]; ok {
+			players = append(players, *p)
+			if p.Alive {
+				alive++
+			}
+		}
+	}
+	var timeLeft time.Duration
+	if !r.phaseEndTime.IsZero() {
+		if rem := time.Until(r.phaseEndTime); rem > 0 {
+			timeLeft = rem
+		}
+	}
+	return RoomSnapshot{
+		ChatID:      r.chatID,
+		StarterID:   r.starterID,
+		Phase:       r.phase,
+		Round:       r.round,
+		Players:     players,
+		AliveCount:  alive,
+		TimeLeft:    timeLeft,
+		NominatedID: r.nominatedID,
+		WinnerTeam:  r.winnerTeam,
+		WinnerName:  r.winnerName,
+		MinPlayers:  r.cfg.MinPlayers,
+		MaxPlayers:  r.cfg.MaxPlayers,
+	}
+}
+
+// StatusHTML returns an English HTML status card for /status.
+func (r *GameRoom) StatusHTML() string {
+	snap := r.Snapshot()
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🎭 <b>Mafia Status</b> — Round %d\n", snap.Round))
+	sb.WriteString(fmt.Sprintf("📍 <b>Phase:</b> <code>%s</code>\n", html.EscapeString(string(snap.Phase))))
+	if snap.TimeLeft > 0 && snap.Phase != PhaseEnded {
+		sb.WriteString(fmt.Sprintf("⏱ <b>Time left:</b> %ds\n", int(snap.TimeLeft.Seconds())))
+	}
+	sb.WriteString(fmt.Sprintf("\n👥 <b>Players (%d alive / %d total):</b>\n", snap.AliveCount, len(snap.Players)))
+	for _, p := range snap.Players {
+		icon := "🟢"
+		if !p.Alive {
+			icon = "💀"
+		}
+		sb.WriteString(fmt.Sprintf("%s %s\n", icon, html.EscapeString(p.Name)))
+	}
+	return sb.String()
+}
+
+// ================= ROLE DISTRIBUTION =================
+
+func (r *GameRoom) distributeRolesLocked() {
+	pool := GetRolesPool(len(r.playerOrder))
+	rand.Shuffle(len(pool), func(i, j int) {
+		pool[i], pool[j] = pool[j], pool[i]
+	})
+	for idx, uid := range r.playerOrder {
+		p := r.players[uid]
+		role := pool[idx]
+		p.Role = role
+		p.Team = GetTeam(role)
+	}
+}
+
+func (r *GameRoom) buildRoleDMsLocked() []outboundDM {
+	type mafiaMember struct {
+		id   int64
+		name string
+		role Role
+	}
+	var mafiaTeam []mafiaMember
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		if p.Team == TeamMafia {
+			mafiaTeam = append(mafiaTeam, mafiaMember{id: p.ID, name: p.Name, role: p.Role})
+		}
+	}
+
+	dms := make([]outboundDM, 0, len(r.playerOrder))
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		info := GetRoleInfo(p.Role)
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("%s <b>Your Role: %s</b>\n", info.Emoji, html.EscapeString(string(p.Role))))
+		sb.WriteString(fmt.Sprintf("🏳️ <b>Team:</b> %s\n\n", html.EscapeString(teamDisplayName(p.Team))))
+		sb.WriteString(html.EscapeString(info.Description))
+
+		if p.Team == TeamMafia && len(mafiaTeam) > 1 {
+			sb.WriteString("\n\n🤝 <b>Mafia Allies:</b>\n")
+			for _, ally := range mafiaTeam {
+				if ally.id == p.ID {
+					continue
+				}
+				allyInfo := GetRoleInfo(ally.role)
+				sb.WriteString(fmt.Sprintf("• %s (%s %s)\n", html.EscapeString(ally.name), allyInfo.Emoji, html.EscapeString(string(ally.role))))
+			}
+		}
+
+		dms = append(dms, outboundDM{
+			userID:   p.ID,
+			userName: p.Name,
+			text:     sb.String(),
+		})
+	}
+	return dms
+}
+
+// ================= PHASE TRANSITIONS =================
+
+func (r *GameRoom) startDay() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return
+	}
+	if r.round == 0 {
+		r.round = 1
+	}
+	r.phase = PhaseDay
+	clear(r.votes)
+	clear(r.defenseVotes)
+	r.nominatedID = 0
+
+	msg := fmt.Sprintf(
+		"☀️ <b>Day %d</b>\n\n"+
+			"Discuss who you suspect! Voting begins in %d seconds.",
+		r.round,
+		max(1, int(r.cfg.DayDuration.Seconds())),
+	)
+	r.scheduleTimerLocked(r.cfg.DayDuration, func() {
+		r.startVote()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(msg, nil)
+}
+
+func (r *GameRoom) startVote() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return
+	}
+	r.phase = PhaseVote
+	clear(r.votes)
+
+	kb := r.buildVoteKeyboardLocked()
+	msg := fmt.Sprintf(
+		"🗳 <b>Day %d Voting</b>\n\n"+
+			"Choose a suspect to put on trial, or skip the vote. (%ds)",
+		r.round,
+		max(1, int(r.cfg.VoteDuration.Seconds())),
+	)
+	r.scheduleTimerLocked(r.cfg.VoteDuration, func() {
+		r.EndVote()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(msg, kb)
+}
+
+// EndVote tallies daytime votes and transitions to defense, night, or ended.
+func (r *GameRoom) EndVote() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase != PhaseVote {
+		r.mu.Unlock()
+		return
+	}
+	r.stopTimerLocked()
+
+	counts := make(map[int64]int)
+	for _, targetID := range r.votes {
+		if targetID != 0 {
+			counts[targetID]++
+		}
+	}
+
+	if len(counts) == 0 {
+		r.mu.Unlock()
+		r.sendGroup("💤 Nobody was nominated for trial. Night falls...", nil)
+		r.StartNight()
+		return
+	}
+
+	maxVotes := 0
+	var topCandidates []int64
+	for targetID, cnt := range counts {
+		if cnt > maxVotes {
+			maxVotes = cnt
+			topCandidates = []int64{targetID}
+		} else if cnt == maxVotes {
+			topCandidates = append(topCandidates, targetID)
+		}
+	}
+
+	if len(topCandidates) > 1 {
+		r.mu.Unlock()
+		r.sendGroup(fmt.Sprintf("⚖️ <b>Tie vote</b> between %d candidates (%d votes each). Nobody is executed.", len(topCandidates), maxVotes), nil)
+		r.StartNight()
+		return
+	}
+
+	nominatedID := topCandidates[0]
+	r.nominatedID = nominatedID
+	nominated := r.players[nominatedID]
+
+	// Lawyer sacrifice check
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		if p.Role == RoleLawyer && p.Alive && p.TargetID == nominatedID {
+			p.Alive = false
+			msg := fmt.Sprintf("⚖️ <b>%s (Lawyer)</b> sacrificed themselves to save <b>%s</b> from execution!", html.EscapeString(p.Name), html.EscapeString(nominated.Name))
+			ended, winMsg, playerIDs := r.checkWinLocked()
+			r.mu.Unlock()
+
+			r.sendGroup(msg, nil)
+			if ended {
+				r.sendGroup(winMsg, nil)
+				r.finishCleanup(playerIDs)
+				return
+			}
+			r.StartNight()
+			return
+		}
+	}
+
+	r.phase = PhaseDefense
+	defMsg := fmt.Sprintf(
+		"🎙 <b>Defense Phase</b>\n\n"+
+			"<b>%s</b> was nominated with %d vote(s). They have %d seconds to defend themselves!",
+		html.EscapeString(nominated.Name),
+		maxVotes,
+		max(1, int(r.cfg.DefenseDuration.Seconds())),
+	)
+	r.scheduleTimerLocked(r.cfg.DefenseDuration, func() {
+		r.StartJudgement()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(defMsg, nil)
+}
+
+// StartJudgement opens guilty/innocent voting for the nominated player.
+func (r *GameRoom) StartJudgement() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase != PhaseDefense {
+		r.mu.Unlock()
+		return
+	}
+	r.phase = PhaseJudgement
+	clear(r.defenseVotes)
+
+	nominated := r.players[r.nominatedID]
+	nomName := "Unknown"
+	if nominated != nil {
+		nomName = nominated.Name
+	}
+
+	msg := fmt.Sprintf(
+		"⚖️ <b>Judgement Vote</b>\n\n"+
+			"Should <b>%s</b> be executed? Cast your verdict! (%ds)",
+		html.EscapeString(nomName),
+		max(1, int(r.cfg.JudgementDuration.Seconds())),
+	)
+	kb := &InlineKeyboard{
+		Rows: [][]InlineButton{
+			{
+				{Text: "🔥 Guilty", CallbackData: "mafia:def:guilty"},
+				{Text: "🕊 Innocent", CallbackData: "mafia:def:innocent"},
+			},
+		},
+	}
+	r.scheduleTimerLocked(r.cfg.JudgementDuration, func() {
+		r.EndJudgement()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(msg, kb)
+}
+
+// EndJudgement resolves the guilty/innocent vote and transitions to ended or night.
+func (r *GameRoom) EndJudgement() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase != PhaseJudgement {
+		r.mu.Unlock()
+		return
+	}
+	r.stopTimerLocked()
+
+	guilty := 0
+	innocent := 0
+	for _, v := range r.defenseVotes {
+		if v == VerdictGuilty {
+			guilty++
+		} else if v == VerdictInnocent {
+			innocent++
+		}
+	}
+
+	nominated := r.players[r.nominatedID]
+	var resultMsg string
+	if nominated != nil && guilty > innocent {
+		nominated.Alive = false
+		roleReveal := ""
+		if r.cfg.ShowRolesOnDeath {
+			info := GetRoleInfo(nominated.Role)
+			roleReveal = fmt.Sprintf(" (%s %s)", info.Emoji, html.EscapeString(string(nominated.Role)))
+		}
+		resultMsg = fmt.Sprintf(
+			"🔥 <b>Executed:</b> <b>%s</b>%s\nGuilty: %d | Innocent: %d",
+			html.EscapeString(nominated.Name), roleReveal, guilty, innocent,
+		)
+	} else if nominated != nil {
+		resultMsg = fmt.Sprintf(
+			"🕊 <b>Spared:</b> <b>%s</b>\nGuilty: %d | Innocent: %d",
+			html.EscapeString(nominated.Name), guilty, innocent,
+		)
+	}
+
+	ended, winMsg, playerIDs := r.checkWinLocked()
+	r.mu.Unlock()
+
+	if resultMsg != "" {
+		r.sendGroup(resultMsg, nil)
+	}
+	if ended {
+		r.sendGroup(winMsg, nil)
+		r.finishCleanup(playerIDs)
+		return
+	}
+	r.StartNight()
+}
+
+// StartNight transitions into the night phase and sends DM action prompts.
+func (r *GameRoom) StartNight() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return
+	}
+	r.phase = PhaseNight
+	clear(r.nightActions)
+	for _, p := range r.players {
+		p.TargetID = 0
+		p.BlockedBy = 0
+		p.HealedBy = 0
+		p.ProtectedBy = 0
+	}
+
+	dms := r.buildNightActionDMsLocked()
+	groupMsg := fmt.Sprintf(
+		"🌙 <b>Night %d</b>\n\n"+
+			"The town falls asleep. Active roles, check your DMs to make your move! (%ds)",
+		r.round,
+		max(1, int(r.cfg.NightDuration.Seconds())),
+	)
+	r.scheduleTimerLocked(r.cfg.NightDuration, func() {
+		r.EndNight()
+	})
+	r.mu.Unlock()
+
+	r.sendGroup(groupMsg, nil)
+	r.deliverDMsWithFallback(dms)
+}
+
+func (r *GameRoom) buildNightActionDMsLocked() []outboundDM {
+	var alive []*Player
+	for _, uid := range r.playerOrder {
+		if p := r.players[uid]; p != nil && p.Alive {
+			alive = append(alive, p)
+		}
+	}
+
+	dms := make([]outboundDM, 0, len(alive))
+	for _, p := range alive {
+		info := GetRoleInfo(p.Role)
+		code := ActionCodeForRole(p.Role)
+		if code == "" {
+			dms = append(dms, outboundDM{
+				userID:   p.ID,
+				userName: p.Name,
+				text:     fmt.Sprintf("😴 <b>Night %d</b>\n\nYou are <b>%s</b>. Sleep tight!", r.round, html.EscapeString(string(p.Role))),
+			})
+			continue
+		}
+
+		var rows [][]InlineButton
+		for _, target := range alive {
+			// Doctor may heal self; others target other alive players
+			if target.ID == p.ID && p.Role != RoleDoctor {
+				continue
+			}
+			rows = append(rows, []InlineButton{
+				{
+					Text:         target.Name,
+					CallbackData: fmt.Sprintf("mafia:act:%s:%d", code, target.ID),
+				},
+			})
+		}
+		rows = append(rows, []InlineButton{
+			{
+				Text:         "⏭ Skip Action",
+				CallbackData: fmt.Sprintf("mafia:act:%s:0", code),
+			},
+		})
+
+		dms = append(dms, outboundDM{
+			userID:   p.ID,
+			userName: p.Name,
+			text: fmt.Sprintf(
+				"%s <b>Night %d — %s</b>\n\nChoose a player to <b>%s</b>:",
+				info.Emoji, r.round, html.EscapeString(string(p.Role)), html.EscapeString(info.ActionVerb),
+			),
+			keyboard: &InlineKeyboard{Rows: rows},
+		})
+	}
+	return dms
+}
+
+// EndNight resolves all night actions in exact priority order:
+// 1. Escort (blocker; dies if visiting Maniac)
+// 2. Mafia & Don kill vote tally
+// 3. Doctor heal
+// 4. Bodyguard sacrifice (dies instead of Mafia victim)
+// 5. Maniac kill
+// 6. Death resolution + Doctor save check
+// 7. Detective check, Don check, Witness visitors
+func (r *GameRoom) EndNight() {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase != PhaseNight {
+		r.mu.Unlock()
+		return
+	}
+	r.stopTimerLocked()
+
+	blocked := make(map[int64]bool)
+	healed := make(map[int64]bool)
+	killed := make(map[int64]bool)
+	deathReasons := make(map[int64]string)
+	var dms []outboundDM
+
+	// 1. Escort (blocker)
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil || !actor.Alive || actor.Role != RoleEscort {
+			continue
+		}
+		act, ok := r.nightActions[uid]
+		if !ok || act.TargetID == 0 {
+			continue
+		}
+		target := r.players[act.TargetID]
+		if target != nil && target.Alive {
+			blocked[target.ID] = true
+			target.BlockedBy = actor.ID
+			if target.Role == RoleManiac {
+				actor.Alive = false
+				killed[actor.ID] = true
+				deathReasons[actor.ID] = "Visited the Maniac"
+			}
+		}
+	}
+
+	// 2. Mafia target tally (Mafia + Don, unblocked)
+	mafiaVotes := make(map[int64]int)
+	var donTarget int64
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil || !actor.Alive || actor.Team != TeamMafia || blocked[uid] {
+			continue
+		}
+		act, ok := r.nightActions[uid]
+		if !ok || act.TargetID == 0 {
+			continue
+		}
+		mafiaVotes[act.TargetID]++
+		if actor.Role == RoleDon {
+			donTarget = act.TargetID
+		}
+	}
+
+	var mafiaVictim int64
+	if len(mafiaVotes) > 0 {
+		maxV := 0
+		var tied []int64
+		for tid, cnt := range mafiaVotes {
+			if cnt > maxV {
+				maxV = cnt
+				tied = []int64{tid}
+			} else if cnt == maxV {
+				tied = append(tied, tid)
+			}
+		}
+		sort.Slice(tied, func(i, j int) bool { return tied[i] < tied[j] })
+		mafiaVictim = tied[0]
+		if donTarget != 0 {
+			for _, tid := range tied {
+				if tid == donTarget {
+					mafiaVictim = donTarget
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Doctor heal
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil || !actor.Alive || actor.Role != RoleDoctor || blocked[uid] {
+			continue
+		}
+		act, ok := r.nightActions[uid]
+		if !ok || act.TargetID == 0 {
+			continue
+		}
+		healed[act.TargetID] = true
+		if target := r.players[act.TargetID]; target != nil {
+			target.HealedBy = actor.ID
+		}
+	}
+
+	// 4. Bodyguard sacrifice
+	bodyguardSaved := false
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil || !actor.Alive || actor.Role != RoleBodyguard || blocked[uid] {
+			continue
+		}
+		act, ok := r.nightActions[uid]
+		if !ok || act.TargetID == 0 {
+			continue
+		}
+		if target := r.players[act.TargetID]; target != nil {
+			target.ProtectedBy = actor.ID
+		}
+		if act.TargetID == mafiaVictim && mafiaVictim != 0 {
+			actor.Alive = false
+			killed[actor.ID] = true
+			deathReasons[actor.ID] = "Died protecting their ward"
+			bodyguardSaved = true
+		}
+	}
+
+	// 5. Maniac kill
+	var maniacVictim int64
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil || !actor.Alive || actor.Role != RoleManiac || blocked[uid] {
+			continue
+		}
+		act, ok := r.nightActions[uid]
+		if !ok || act.TargetID == 0 || killed[act.TargetID] {
+			continue
+		}
+		maniacVictim = act.TargetID
+	}
+
+	// 6. Resolve deaths
+	doctorSaved := false
+	if mafiaVictim != 0 && !killed[mafiaVictim] && !bodyguardSaved {
+		if healed[mafiaVictim] {
+			doctorSaved = true
+		} else if victim := r.players[mafiaVictim]; victim != nil {
+			victim.Alive = false
+			killed[mafiaVictim] = true
+			deathReasons[mafiaVictim] = "Killed by the Mafia"
+		}
+	}
+	if maniacVictim != 0 && !killed[maniacVictim] {
+		if healed[maniacVictim] {
+			doctorSaved = true
+		} else if victim := r.players[maniacVictim]; victim != nil {
+			victim.Alive = false
+			killed[maniacVictim] = true
+			deathReasons[maniacVictim] = "Killed by the Maniac"
+		}
+	}
+
+	// 7. Detective & Don checks + Witness visitors
+	for _, uid := range r.playerOrder {
+		actor := r.players[uid]
+		if actor == nil {
+			continue
+		}
+		if actor.Role == RoleDetective && !blocked[uid] {
+			if act, ok := r.nightActions[uid]; ok && act.TargetID != 0 {
+				if target := r.players[act.TargetID]; target != nil {
+					res := "🟢 Innocent"
+					if target.Team == TeamMafia {
+						res = "🔴 MAFIA!"
+					}
+					dms = append(dms, outboundDM{
+						userID:   actor.ID,
+						userName: actor.Name,
+						text:     fmt.Sprintf("🕵️‍♂️ Investigation result for <b>%s</b>: %s", html.EscapeString(target.Name), res),
+					})
+				}
+			}
+		}
+		if actor.Role == RoleDon && !blocked[uid] {
+			if act, ok := r.nightActions[uid]; ok && act.TargetID != 0 {
+				if target := r.players[act.TargetID]; target != nil {
+					res := "❌ Not the Detective."
+					if target.Role == RoleDetective {
+						res = "✅ Detective!"
+					}
+					dms = append(dms, outboundDM{
+						userID:   actor.ID,
+						userName: actor.Name,
+						text:     fmt.Sprintf("👑 <b>%s</b> — %s", html.EscapeString(target.Name), res),
+					})
+				}
+			}
+		}
+		if actor.Role == RoleVagrant && actor.Alive {
+			var visitors []string
+			for _, vid := range r.playerOrder {
+				if vid == uid {
+					continue
+				}
+				if act, ok := r.nightActions[vid]; ok && act.TargetID == uid {
+					if v := r.players[vid]; v != nil {
+						visitors = append(visitors, html.EscapeString(v.Name))
+					}
+				}
+			}
+			if len(visitors) > 0 {
+				dms = append(dms, outboundDM{
+					userID:   actor.ID,
+					userName: actor.Name,
+					text:     fmt.Sprintf("🧙‍♂️ <b>Night Visitors:</b>\n%s", strings.Join(visitors, "\n")),
+				})
+			}
+		}
+	}
+
+	// Build morning report
+	var morningSB strings.Builder
+	morningSB.WriteString(fmt.Sprintf("🌅 <b>Morning — Round %d</b>\n\n", r.round))
+	if len(killed) == 0 {
+		morningSB.WriteString("✨ Everyone survived the night!")
+	} else {
+		morningSB.WriteString("💀 <b>Night Casualties:</b>\n")
+		for _, uid := range r.playerOrder {
+			if !killed[uid] {
+				continue
+			}
+			p := r.players[uid]
+			roleText := ""
+			if r.cfg.ShowRolesOnDeath {
+				info := GetRoleInfo(p.Role)
+				roleText = fmt.Sprintf(" (%s %s)", info.Emoji, html.EscapeString(string(p.Role)))
+			}
+			morningSB.WriteString(fmt.Sprintf("• <b>%s</b>%s — %s\n", html.EscapeString(p.Name), roleText, html.EscapeString(deathReasons[uid])))
+		}
+	}
+	if doctorSaved {
+		morningSB.WriteString("\n🏥 <i>The Doctor saved someone's life last night!</i>")
+	}
+
+	ended, winMsg, playerIDs := r.checkWinLocked()
+	if !ended {
+		r.phase = PhaseMorning
+		r.round++
+		r.scheduleTimerLocked(r.cfg.MorningDuration, func() {
+			r.startDay()
+		})
+	}
+	r.mu.Unlock()
+
+	r.deliverDMsWithFallback(dms)
+	r.sendGroup(morningSB.String(), nil)
+	if ended {
+		r.sendGroup(winMsg, nil)
+		r.finishCleanup(playerIDs)
+	}
+}
+
+// ================= PLAYER ACTIONS =================
+
+// SubmitNightAction records a player's night action.
+func (r *GameRoom) SubmitNightAction(userID int64, role Role, targetID int64) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		return "", ErrNoActiveGame
+	}
+	if r.phase != PhaseNight {
+		return "", ErrInvalidPhase
+	}
+	actor, ok := r.players[userID]
+	if !ok || !actor.Alive {
+		return "", ErrPlayerNotAlive
+	}
+	if actor.Role != role {
+		return "", ErrUnauthorized
+	}
+
+	info := GetRoleInfo(role)
+	if info.Action == "" {
+		return "", ErrInvalidPhase
+	}
+
+	if targetID == 0 {
+		r.nightActions[userID] = NightAction{Action: info.Action, TargetID: 0}
+		return "🚫 Night action skipped.", nil
+	}
+
+	target, ok := r.players[targetID]
+	if !ok || !target.Alive {
+		return "", ErrInvalidTarget
+	}
+	if targetID == userID && role != RoleDoctor {
+		return "", ErrInvalidTarget
+	}
+
+	r.nightActions[userID] = NightAction{Action: info.Action, TargetID: targetID}
+	return fmt.Sprintf("✅ You chose to %s <b>%s</b>.", info.ActionVerb, html.EscapeString(target.Name)), nil
+}
+
+// SubmitVote records a daytime vote (targetID == 0 means skip).
+func (r *GameRoom) SubmitVote(voterID, targetID int64) (string, error) {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return "", ErrNoActiveGame
+	}
+	if r.phase != PhaseVote {
+		r.mu.Unlock()
+		return "", ErrInvalidPhase
+	}
+	voter, ok := r.players[voterID]
+	if !ok || !voter.Alive {
+		r.mu.Unlock()
+		return "", ErrPlayerNotAlive
+	}
+
+	if targetID == 0 {
+		r.votes[voterID] = 0
+		msg := fmt.Sprintf("⏭ <b>%s</b> skipped voting.", html.EscapeString(voter.Name))
+		r.mu.Unlock()
+		r.sendGroup(msg, nil)
+		return "Vote skipped.", nil
+	}
+
+	target, ok := r.players[targetID]
+	if !ok || !target.Alive {
+		r.mu.Unlock()
+		return "", ErrInvalidTarget
+	}
+
+	r.votes[voterID] = targetID
+	msg := fmt.Sprintf("🗳 <b>%s</b> voted for <b>%s</b>.", html.EscapeString(voter.Name), html.EscapeString(target.Name))
+	r.mu.Unlock()
+
+	r.sendGroup(msg, nil)
+	return fmt.Sprintf("Voted for %s.", target.Name), nil
+}
+
+// SubmitDefenceVote records a guilty/innocent verdict during Judgement.
+func (r *GameRoom) SubmitDefenceVote(voterID int64, verdict Verdict) (string, error) {
+	r.mu.Lock()
+	if r.ctx.Err() != nil || r.phase == PhaseEnded {
+		r.mu.Unlock()
+		return "", ErrNoActiveGame
+	}
+	if r.phase != PhaseJudgement {
+		r.mu.Unlock()
+		return "", ErrInvalidPhase
+	}
+	voter, ok := r.players[voterID]
+	if !ok || !voter.Alive {
+		r.mu.Unlock()
+		return "", ErrPlayerNotAlive
+	}
+
+	r.defenseVotes[voterID] = verdict
+	label := "INNOCENT"
+	emoji := "🕊"
+	if verdict == VerdictGuilty {
+		label = "GUILTY"
+		emoji = "🔥"
+	}
+	msg := fmt.Sprintf("%s <b>%s</b> voted <b>%s</b>.", emoji, html.EscapeString(voter.Name), label)
+	r.mu.Unlock()
+
+	r.sendGroup(msg, nil)
+	return fmt.Sprintf("Verdict recorded: %s", label), nil
+}
+
+// ================= WIN CONDITIONS & HELPERS =================
+
+func (r *GameRoom) checkWinLocked() (bool, string, []int64) {
+	var alive []*Player
+	var mafiaAlive, civilianAlive, maniacAlive int
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		if p == nil || !p.Alive {
+			continue
+		}
+		alive = append(alive, p)
+		switch p.Team {
+		case TeamMafia:
+			mafiaAlive++
+		case TeamNeutral:
+			maniacAlive++
+		default:
+			civilianAlive++
+		}
+	}
+
+	var winnerTeam Team
+	var winnerName string
+	var winners []*Player
+
+	switch {
+	case maniacAlive == 1 && len(alive) == 1:
+		winnerTeam = TeamNeutral
+		winnerName = "Maniac"
+		for _, p := range alive {
+			if p.Team == TeamNeutral {
+				winners = append(winners, p)
+			}
+		}
+	case mafiaAlive >= civilianAlive && mafiaAlive > 0:
+		winnerTeam = TeamMafia
+		winnerName = "Mafia"
+		for _, p := range alive {
+			if p.Team == TeamMafia {
+				winners = append(winners, p)
+			}
+		}
+	case mafiaAlive == 0 && maniacAlive == 0:
+		winnerTeam = TeamCivilian
+		winnerName = "Town"
+		for _, p := range alive {
+			if p.Team == TeamCivilian {
+				winners = append(winners, p)
+			}
+		}
+	default:
+		return false, "", nil
+	}
+
+	r.phase = PhaseEnded
+	r.winnerTeam = winnerTeam
+	r.winnerName = winnerName
+	r.stopTimerLocked()
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("🏆 <b>Game Over — %s Wins!</b>\n\n", html.EscapeString(winnerName)))
+	if len(winners) > 0 {
+		sb.WriteString("<b>Survivors / Winners:</b>\n")
+		for _, w := range winners {
+			info := GetRoleInfo(w.Role)
+			sb.WriteString(fmt.Sprintf("• <b>%s</b> (%s %s)\n", html.EscapeString(w.Name), info.Emoji, html.EscapeString(string(w.Role))))
+		}
+	}
+
+	sb.WriteString("\n<b>All Roles:</b>\n")
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		info := GetRoleInfo(p.Role)
+		status := "🟢"
+		if !p.Alive {
+			status = "💀"
+		}
+		sb.WriteString(fmt.Sprintf("%s <b>%s</b> — %s %s\n", status, html.EscapeString(p.Name), info.Emoji, html.EscapeString(string(p.Role))))
+	}
+
+	return true, sb.String(), r.allPlayerIDsLocked()
+}
+
+func (r *GameRoom) scheduleTimerLocked(d time.Duration, fn func()) {
+	r.stopTimerLocked()
+	if d <= 0 {
+		d = time.Millisecond
+	}
+	r.timerGen++
+	gen := r.timerGen
+	r.phaseEndTime = time.Now().Add(d)
+	r.timer = time.AfterFunc(d, func() {
+		r.mu.RLock()
+		valid := r.ctx.Err() == nil && r.timerGen == gen && r.phase != PhaseEnded
+		r.mu.RUnlock()
+		if valid {
+			fn()
+		}
+	})
+}
+
+func (r *GameRoom) stopTimerLocked() {
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	r.phaseEndTime = time.Time{}
+}
+
+func (r *GameRoom) allPlayerIDsLocked() []int64 {
+	ids := make([]int64, 0, len(r.playerOrder))
+	ids = append(ids, r.playerOrder...)
+	return ids
+}
+
+func (r *GameRoom) buildRegistrationTextLocked() string {
+	return fmt.Sprintf(
+		"🎭 <b>Mafia Game — Registration Open!</b>\n\n"+
+			"Tap <b>Join Game</b> or send <code>/join</code> to participate.\n"+
+			"👥 Players: <b>%d / %d</b> (minimum %d)\n"+
+			"⏱ Auto-starts in %d seconds.",
+		len(r.players), r.cfg.MaxPlayers, r.cfg.MinPlayers, max(1, int(r.cfg.RegistrationDuration.Seconds())),
+	)
+}
+
+func (r *GameRoom) buildRegistrationKeyboardLocked() *InlineKeyboard {
+	return &InlineKeyboard{
+		Rows: [][]InlineButton{
+			{
+				{Text: "🎭 Join Game", CallbackData: "mafia:join"},
+				{Text: "▶️ Start Game", CallbackData: "mafia:start"},
+			},
+		},
+	}
+}
+
+func (r *GameRoom) buildVoteKeyboardLocked() *InlineKeyboard {
+	var rows [][]InlineButton
+	var currentRow []InlineButton
+	for _, uid := range r.playerOrder {
+		p := r.players[uid]
+		if p == nil || !p.Alive {
+			continue
+		}
+		currentRow = append(currentRow, InlineButton{
+			Text:         p.Name,
+			CallbackData: fmt.Sprintf("mafia:vote:%d", p.ID),
+		})
+		if len(currentRow) == 2 {
+			rows = append(rows, currentRow)
+			currentRow = nil
+		}
+	}
+	if len(currentRow) > 0 {
+		rows = append(rows, currentRow)
+	}
+	rows = append(rows, []InlineButton{
+		{Text: "⏭ Skip Vote", CallbackData: "mafia:skip"},
+	})
+	return &InlineKeyboard{Rows: rows}
+}
+
+func (r *GameRoom) sendGroup(text string, kb *InlineKeyboard) {
+	if r.dispatcher != nil {
+		r.dispatcher.SendGroupMessage(r.chatID, text, kb)
+	}
+}
+
+func (r *GameRoom) deliverDMsWithFallback(dms []outboundDM) {
+	if r.dispatcher == nil || len(dms) == 0 {
+		return
+	}
+	var failed []string
+	for _, dm := range dms {
+		if err := r.dispatcher.SendDM(dm.userID, dm.text, dm.keyboard); err != nil {
+			failed = append(failed, fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, dm.userID, html.EscapeString(dm.userName)))
+		}
+	}
+	if len(failed) > 0 {
+		hint := "Please open a private chat with me and send <code>/start</code> so I can deliver your role and night actions."
+		if r.botUsername != "" {
+			hint = fmt.Sprintf("Please tap @%s and press <b>Start</b> so I can deliver your role and night actions.", html.EscapeString(r.botUsername))
+		}
+		r.sendGroup(fmt.Sprintf("⚠️ <b>Could not DM:</b> %s\n%s", strings.Join(failed, ", "), hint), nil)
+	}
+}
+
+func (r *GameRoom) finishCleanup(playerIDs []int64) {
+	r.endedOnce.Do(func() {
+		r.cancel()
+		if r.dispatcher != nil {
+			r.dispatcher.OnGameEnded(r.chatID, playerIDs)
+		}
+	})
+}
+
+func teamDisplayName(t Team) string {
+	switch t {
+	case TeamMafia:
+		return "Mafia"
+	case TeamNeutral:
+		return "Neutral"
+	default:
+		return "Town"
+	}
+}
