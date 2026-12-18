@@ -199,18 +199,32 @@ func (y *youTubeData) downloadTrack(info *utils.TrackInfo, video bool) (string, 
 	}
 
 	if !video {
+		ttStart := time.Now()
 		if filePath, ok := tryTypeTubeDownload(info.Id); ok {
+			slog.Info("[Download] Tier succeeded", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 			return filePath, nil
 		}
+		slog.Debug("[Download] Tier skipped/failed", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 	}
 
 	if !video && y.ApiUrl != "" && y.APIKey != "" {
-		if filePath, err := y.downloadWithApi(info.Id, video); err == nil {
+		apiStart := time.Now()
+		filePath, err := y.downloadWithApi(info.Id, video)
+		if err == nil && filePath != "" {
+			slog.Info("[Download] Tier succeeded", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds())
 			return filePath, nil
 		}
+		slog.Warn("[Download] API download failed", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
 	}
 
-	return y.downloadWithYtDlp(info.Id, video)
+	ytStart := time.Now()
+	filePath, err := y.downloadWithYtDlp(info.Id, video)
+	if err != nil {
+		slog.Warn("[Download] yt-dlp download failed", "tier", "ytdlp", "video_id", info.Id, "elapsed_ms", time.Since(ytStart).Milliseconds(), "error", err)
+		return "", err
+	}
+	slog.Info("[Download] Tier succeeded", "tier", "ytdlp", "video_id", info.Id, "elapsed_ms", time.Since(ytStart).Milliseconds())
+	return filePath, nil
 }
 
 // buildYtdlpParams constructs the command-line parameters for yt-dlp to download media.
@@ -222,13 +236,13 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 		"yt-dlp",
 		"--no-warnings",
 		"--quiet",
+		"--no-playlist",
 		"--geo-bypass",
 		"--retries", "2",
 		"--continue",
 		"--no-part",
 		"--concurrent-fragments", "3",
 		"--socket-timeout", "10",
-		"--throttled-rate", "100K",
 		"--retry-sleep", "1",
 		"--no-write-thumbnail",
 		"--no-write-info-json",
@@ -243,7 +257,7 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 		formatSelector := "bestvideo[height<=720]+bestaudio/best[height<=720]"
 		params = append(params, "-f", formatSelector, "--merge-output-format", "mp4")
 	} else {
-		params = append(params, "-f", "bestaudio[ext=m4a]/bestaudio")
+		params = append(params, "-f", "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio")
 	}
 
 	cookieFile = y.getCookieFile()

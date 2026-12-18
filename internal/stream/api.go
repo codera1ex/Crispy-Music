@@ -7,19 +7,76 @@
 package stream
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
+
+const (
+	api429DefaultCooldown = 2 * time.Minute
+	api429MaxCooldown     = 15 * time.Minute
+)
+
+var (
+	ErrAPIRateLimited = errors.New("api: rate limited (HTTP 429)")
+	api429Now         = time.Now
+	api429Mu          sync.Mutex
+	api429Until       time.Time
+	api429Logged      bool
+)
+
+func isAPIRateLimited() (bool, time.Duration) {
+	api429Mu.Lock()
+	defer api429Mu.Unlock()
+	if api429Until.IsZero() {
+		return false, 0
+	}
+	rem := api429Until.Sub(api429Now())
+	if rem <= 0 {
+		api429Until = time.Time{}
+		api429Logged = false
+		return false, 0
+	}
+	return true, rem
+}
+
+func recordAPIRateLimit(retryAfterHeader string) time.Duration {
+	d := api429DefaultCooldown
+	if sec, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && sec > 0 {
+		d = time.Duration(sec) * time.Second
+		if d > api429MaxCooldown {
+			d = api429MaxCooldown
+		}
+	}
+	api429Mu.Lock()
+	api429Until = api429Now().Add(d)
+	shouldLog := !api429Logged
+	api429Logged = true
+	api429Mu.Unlock()
+	if shouldLog {
+		slog.Warn("[API] Rate limited (HTTP 429); entering cooldown", "cooldown", d)
+	}
+	return d
+}
+
+func resetAPIRateLimitForTest() {
+	api429Mu.Lock()
+	api429Until = time.Time{}
+	api429Logged = false
+	api429Mu.Unlock()
+}
 
 // apiData provides a unified interface for fetching track and playlist information from various music platforms via an API gateway.
 type apiData struct {
@@ -134,6 +191,10 @@ func (a *apiData) search() (*utils.PlatformTracks, error) {
 
 // getTrack retrieves detailed information for a single track from the API.
 func (a *apiData) getTrack() (*utils.TrackInfo, error) {
+	if limited, rem := isAPIRateLimited(); limited {
+		return nil, fmt.Errorf("%w: cooldown active (%s remaining)", ErrAPIRateLimited, rem.Round(time.Second))
+	}
+
 	fullURL := fmt.Sprintf("%s/api/track?%s", a.ApiUrl, url.Values{"url": {a.Query}}.Encode())
 	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
 	if err != nil {
@@ -145,6 +206,10 @@ func (a *apiData) getTrack() (*utils.TrackInfo, error) {
 		_ = Body.Close()
 	}(resp.Body)
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		cooldown := recordAPIRateLimit(resp.Header.Get("Retry-After"))
+		return nil, fmt.Errorf("%w: retry after %s", ErrAPIRateLimited, cooldown)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status code while fetching the track: %s", resp.Status)
 	}

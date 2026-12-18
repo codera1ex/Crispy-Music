@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,12 @@ const (
 	typeTubeMetaTimeout     = 10 * time.Second
 	typeTubeDownloadTimeout = 18 * time.Second
 	typeTubeMaxBodyBytes    = 4 << 20
+	typeTubeErrorSnippetMax = 4096
+	typeTube403Threshold    = 2
+	typeTube403Cooldown     = 5 * time.Minute
 )
+
+var bareYouTubeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 var (
 	ErrTypeTubeDisabled        = errors.New("typetube: disabled (TYPETUBE_API_KEY not set)")
@@ -104,11 +110,20 @@ func normalizeResolveTarget(videoIDOrURL string) string {
 	if trimmed == "" {
 		return ""
 	}
+	if len(trimmed) >= 3 && strings.EqualFold(trimmed[:3], "yt:") {
+		trimmed = strings.TrimSpace(trimmed[3:])
+	}
+	if trimmed == "" {
+		return ""
+	}
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
 		return trimmed
 	}
 	if vid := extractVideoID(trimmed); vid != "" {
 		return "https://www.youtube.com/watch?v=" + vid
+	}
+	if bareYouTubeIDRe.MatchString(trimmed) {
+		return "https://www.youtube.com/watch?v=" + trimmed
 	}
 	return trimmed
 }
@@ -121,9 +136,63 @@ type typeTubeProvider interface {
 }
 
 var (
-	typeTubeMu     sync.RWMutex
-	typeTubeClient typeTubeProvider = newHTTPTypeTubeClient()
+	typeTubeMu        sync.RWMutex
+	typeTubeClient    typeTubeProvider = newHTTPTypeTubeClient()
+	typeTubeNow                        = time.Now
+	typeTube403Mu     sync.Mutex
+	typeTube403Streak int
+	typeTube403Until  time.Time
+	typeTube403Logged bool
 )
+
+func isTypeTubeDownloadInCooldown() (bool, time.Duration) {
+	typeTube403Mu.Lock()
+	defer typeTube403Mu.Unlock()
+	if typeTube403Until.IsZero() {
+		return false, 0
+	}
+	rem := typeTube403Until.Sub(typeTubeNow())
+	if rem <= 0 {
+		typeTube403Until = time.Time{}
+		typeTube403Streak = 0
+		typeTube403Logged = false
+		return false, 0
+	}
+	return true, rem
+}
+
+func recordTypeTubeStreamResult(err error) {
+	typeTube403Mu.Lock()
+	defer typeTube403Mu.Unlock()
+	if err == nil {
+		typeTube403Streak = 0
+		typeTube403Until = time.Time{}
+		typeTube403Logged = false
+		return
+	}
+	if !errors.Is(err, ErrTypeTubeRegionalBlocked) {
+		return
+	}
+	typeTube403Streak++
+	if typeTube403Streak >= typeTube403Threshold {
+		typeTube403Until = typeTubeNow().Add(typeTube403Cooldown)
+		if !typeTube403Logged {
+			typeTube403Logged = true
+			slog.Warn("[TypeTube] Entering audio download cooldown after consecutive HTTP 403s",
+				"streak", typeTube403Streak,
+				"cooldown", typeTube403Cooldown,
+			)
+		}
+	}
+}
+
+func resetTypeTubeCooldownForTest() {
+	typeTube403Mu.Lock()
+	typeTube403Streak = 0
+	typeTube403Until = time.Time{}
+	typeTube403Logged = false
+	typeTube403Mu.Unlock()
+}
 
 func typeTubeEnabled() bool {
 	return strings.TrimSpace(config.TypeTubeAPIKey) != ""
@@ -201,6 +270,29 @@ func (c *httpTypeTubeClient) doJSON(ctx context.Context, path string, query url.
 		return ErrTypeTubeRegionalBlocked
 	}
 	if resp.StatusCode != http.StatusOK {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, typeTubeErrorSnippetMax))
+		var errPayload struct {
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if len(snippet) > 0 && json.Unmarshal(snippet, &errPayload) == nil {
+			code, msg := errPayload.Code, errPayload.Message
+			if errPayload.Error != nil {
+				if errPayload.Error.Code != "" {
+					code = errPayload.Error.Code
+				}
+				if errPayload.Error.Message != "" {
+					msg = errPayload.Error.Message
+				}
+			}
+			if code != "" || msg != "" {
+				return fmt.Errorf("%w: status %d (%s: %s)", ErrTypeTubeUnavailable, resp.StatusCode, code, msg)
+			}
+		}
 		return fmt.Errorf("%w: status %d", ErrTypeTubeUnavailable, resp.StatusCode)
 	}
 
@@ -416,9 +508,13 @@ func tryTypeTubeDownload(videoID string) (string, bool) {
 	if !typeTubeEnabled() || strings.TrimSpace(videoID) == "" {
 		return "", false
 	}
+	if inCooldown, _ := isTypeTubeDownloadInCooldown(); inCooldown {
+		return "", false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeDownloadTimeout)
 	defer cancel()
 	path, err := currentTypeTube().DownloadAudio(ctx, videoID, config.DownloadsDir)
+	recordTypeTubeStreamResult(err)
 	if err != nil || path == "" {
 		slog.Warn("[TypeTube] Audio download failed; falling back to existing downloader", "video_id", videoID, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return "", false
