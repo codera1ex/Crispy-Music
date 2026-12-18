@@ -239,7 +239,13 @@ func TestFakeIDBuffMasksDetectiveCheckAndConsumes(t *testing.T) {
 	if inv.FakeID != 0 {
 		t.Fatalf("expected FakeID buff consumed on Detective check, got %d", inv.FakeID)
 	}
-	if len(disp.dms) == 0 || !strings.Contains(disp.dms[len(disp.dms)-1].text, "Innocent") {
+	foundInnocent := false
+	for _, dm := range disp.dms {
+		if dm.userID == 2 && strings.Contains(dm.text, "Investigation result") && strings.Contains(dm.text, "Innocent") {
+			foundInnocent = true
+		}
+	}
+	if !foundInnocent {
 		t.Fatalf("expected Detective to receive Innocent result when FakeID is active, got %+v", disp.dms)
 	}
 

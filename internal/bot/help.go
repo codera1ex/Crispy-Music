@@ -686,7 +686,8 @@ func buildWordGridHelpRulesCard() string {
 func buildMafiaRulesCard() string {
 	return "<b>Mafia — Rules &amp; Phases</b>\n\n" +
 		"<blockquote>• <b>Phases:</b> Night (DM actions) → Morning (results) → Day (discussion) → Vote (nominate) → Defense → Judgement (<code>Guilty</code> / <code>Innocent</code>).\n" +
-		"• <b>Key Roles:</b> Mafia, Doctor (save), Detective (investigate), and Villagers.\n" +
-		"• <b>Win Conditions:</b> Town wins when all Mafia are eliminated; Mafia wins when they reach parity with Town.\n" +
+		"• <b>16 Classic Roles:</b> Town (<code>Town</code>, <code>Detective</code>, <code>Sergeant</code>, <code>Doctor</code>, <code>Escort</code>, <code>Bodyguard</code>, <code>Lawyer</code>, <code>Mayor</code>, <code>Journalist</code>, <code>Lucky</code>, <code>Kamikaze</code>, <code>Witness</code>), Mafia (<code>Mafia</code>, <code>Don</code>), and Neutral (<code>Maniac</code>, <code>Suicide</code>).\n" +
+		"• <b>Special Mechanics:</b> <code>Mayor</code> has a 2x Day &amp; Judgement vote; <code>Journalist</code> compares 2 players each night; <code>Kamikaze</code> gets a revenge window to drag 1 player down if lynched; <code>Suicide</code> wins solo if lynched.\n" +
+		"• <b>Win Conditions:</b> Town wins when all Mafia &amp; Maniac are eliminated; Mafia wins at parity with Town; Maniac wins as last survivor; Suicide wins immediately on Day execution.\n" +
 		"• <b>Rewards:</b> Matches with 4+ players award coins to winning team members when Economy is enabled.</blockquote>"
 }

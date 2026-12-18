@@ -539,6 +539,9 @@ func toSmallCaps(s string) string {
 }
 
 func mafiaRoleWinCondition(role mafia.Role) string {
+	if role == mafia.RoleSuicide {
+		return "Suicide wins immediately upon being executed by Day Judgement vote!"
+	}
 	switch mafia.GetTeam(role) {
 	case mafia.TeamMafia:
 		return "Mafia wins when Mafia members equal or outnumber Town."
@@ -1107,6 +1110,67 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			return nil
 		}
 		_ = cb.Answer(c, "Action recorded!", nil)
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+		}()
+		return nil
+
+	case strings.HasPrefix(data, "mafia:jpick:"):
+		parts := strings.Split(strings.TrimPrefix(data, "mafia:jpick:"), ":")
+		if len(parts) != 2 {
+			_ = cb.Answer(c, "Invalid selection.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		step := parts[0]
+		targetID, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			_ = cb.Answer(c, "Invalid target.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		room, ok := mafia.DefaultManager.GetRoomForUser(uid)
+		if !ok {
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		text, kb, done, err := room.SelectJournalistPick(uid, step, targetID)
+		if err != nil {
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		if done {
+			_ = cb.Answer(c, "Comparison locked in!", nil)
+		} else if step == "reset" {
+			_ = cb.Answer(c, "Selection reset.", nil)
+		} else {
+			_ = cb.Answer(c, "First target selected! Now pick the second.", nil)
+		}
+		tdKB := toMafiaTDKeyboard(kb)
+		go func() {
+			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: tdKB,
+			})
+		}()
+		return nil
+
+	case strings.HasPrefix(data, "mafia:kamikaze:"):
+		targetStr := strings.TrimPrefix(data, "mafia:kamikaze:")
+		targetID, err := strconv.ParseInt(targetStr, 10, 64)
+		if err != nil {
+			_ = cb.Answer(c, "Invalid target.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		room, ok := mafia.DefaultManager.GetRoomForUser(uid)
+		if !ok {
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		confirmMsg, err := room.SubmitKamikazeRevenge(uid, targetID)
+		if err != nil {
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		_ = cb.Answer(c, "Revenge choice locked!", nil)
 		go func() {
 			_, _ = c.EditMessageText(chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 		}()

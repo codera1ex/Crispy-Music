@@ -19,16 +19,22 @@ const (
 type Role string
 
 const (
-	RoleTown      Role = "Town"
-	RoleMafia     Role = "Mafia"
-	RoleDon       Role = "Don"
-	RoleDetective Role = "Detective"
-	RoleDoctor    Role = "Doctor"
-	RoleEscort    Role = "Escort"
-	RoleManiac    Role = "Maniac"
-	RoleVagrant   Role = "Witness"
-	RoleBodyguard Role = "Bodyguard"
-	RoleLawyer    Role = "Lawyer"
+	RoleTown       Role = "Town"
+	RoleMafia      Role = "Mafia"
+	RoleDon        Role = "Don"
+	RoleDetective  Role = "Detective"
+	RoleDoctor     Role = "Doctor"
+	RoleEscort     Role = "Escort"
+	RoleManiac     Role = "Maniac"
+	RoleVagrant    Role = "Witness"
+	RoleBodyguard  Role = "Bodyguard"
+	RoleLawyer     Role = "Lawyer"
+	RoleSergeant   Role = "Sergeant"
+	RoleMayor      Role = "Mayor"
+	RoleJournalist Role = "Journalist"
+	RoleLucky      Role = "Lucky"
+	RoleKamikaze   Role = "Kamikaze"
+	RoleSuicide    Role = "Suicide"
 )
 
 // ActionType represents a night action identifier used in callbacks and resolution.
@@ -42,6 +48,8 @@ const (
 	ActionManiacKill       ActionType = "maniac_kill"
 	ActionBodyguardProtect ActionType = "bodyguard_protect"
 	ActionLawyerDefend     ActionType = "lawyer_defend"
+	ActionJournalistCheck  ActionType = "journalist_compare"
+	ActionKamikazeRevenge  ActionType = "kamikaze_revenge"
 )
 
 // RoleInfo holds display metadata for a role.
@@ -131,6 +139,46 @@ var roleCatalog = map[Role]RoleInfo{
 		Action:      ActionLawyerDefend,
 		ActionVerb:  "defend",
 	},
+	RoleSergeant: {
+		Role:        RoleSergeant,
+		Emoji:       "🎖️",
+		Team:        TeamCivilian,
+		Description: "Deputy. You receive the Detective's investigation results and automatically step up as acting Detective if the Detective dies or leaves.",
+	},
+	RoleMayor: {
+		Role:        RoleMayor,
+		Emoji:       "🏛️",
+		Team:        TeamCivilian,
+		Description: "City Leader. Your vote counts double (2x) during Day nominations and Judgement voting.",
+	},
+	RoleJournalist: {
+		Role:        RoleJournalist,
+		Emoji:       "📰",
+		Team:        TeamCivilian,
+		Description: "Reporter. Each night you compare two alive players to learn whether they belong to the same team or different teams.",
+		Action:      ActionJournalistCheck,
+		ActionVerb:  "compare",
+	},
+	RoleLucky: {
+		Role:        RoleLucky,
+		Emoji:       "🍀",
+		Team:        TeamCivilian,
+		Description: "Fortunate. Once per match, you have a 50% chance to survive a lethal night attack.",
+	},
+	RoleKamikaze: {
+		Role:        RoleKamikaze,
+		Emoji:       "💣",
+		Team:        TeamCivilian,
+		Description: "Explosive Avenger. If executed by Day Judgement vote, you may drag one alive player down with you.",
+		Action:      ActionKamikazeRevenge,
+		ActionVerb:  "drag down",
+	},
+	RoleSuicide: {
+		Role:        RoleSuicide,
+		Emoji:       "🤡",
+		Team:        TeamNeutral,
+		Description: "Chaos Jester. You have no night action and achieve an immediate solo victory if the Town executes you by Day Judgement.",
+	},
 }
 
 // AllRoles returns all implemented Mafia roles in display order.
@@ -140,12 +188,18 @@ func AllRoles() []Role {
 		RoleMafia,
 		RoleDon,
 		RoleDetective,
+		RoleSergeant,
 		RoleDoctor,
 		RoleEscort,
-		RoleManiac,
-		RoleVagrant,
 		RoleBodyguard,
 		RoleLawyer,
+		RoleMayor,
+		RoleJournalist,
+		RoleLucky,
+		RoleKamikaze,
+		RoleVagrant,
+		RoleManiac,
+		RoleSuicide,
 	}
 }
 
@@ -179,20 +233,28 @@ func GetRolesPool(count int) []Role {
 	templates := map[int][]Role{
 		4:  {RoleMafia, RoleDetective, RoleDoctor, RoleTown},
 		5:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleTown},
-		6:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleTown},
-		7:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleTown},
-		8:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleTown},
-		9:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleTown},
-		10: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleTown},
-		11: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleBodyguard, RoleTown},
-		12: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleBodyguard, RoleLawyer, RoleTown},
+		6:  {RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleSergeant},
+		7:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleLawyer},
+		8:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleMayor},
+		9:  {RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleJournalist},
+		10: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleLucky},
+		11: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleVagrant, RoleBodyguard, RoleSergeant},
+		12: {RoleMafia, RoleMafia, RoleMafia, RoleDon, RoleDetective, RoleDoctor, RoleEscort, RoleManiac, RoleBodyguard, RoleLawyer, RoleKamikaze, RoleSuicide},
 	}
 
 	if count >= 12 {
 		pool := make([]Role, count)
 		copy(pool, templates[12])
+		extraSpecials := []Role{RoleSergeant, RoleMayor, RoleJournalist, RoleLucky, RoleVagrant}
 		for i := 12; i < count; i++ {
-			pool[i] = RoleTown
+			offset := i - 12
+			if offset%4 == 3 {
+				pool[i] = RoleMafia
+			} else if offset < len(extraSpecials) {
+				pool[i] = extraSpecials[offset]
+			} else {
+				pool[i] = RoleTown
+			}
 		}
 		return pool
 	}
@@ -222,6 +284,10 @@ func RoleFromActionCode(code string) (Role, bool) {
 		return RoleBodyguard, true
 	case "lawyer":
 		return RoleLawyer, true
+	case "journalist":
+		return RoleJournalist, true
+	case "kamikaze":
+		return RoleKamikaze, true
 	default:
 		return "", false
 	}
@@ -246,6 +312,10 @@ func ActionCodeForRole(r Role) string {
 		return "bodyguard"
 	case RoleLawyer:
 		return "lawyer"
+	case RoleJournalist:
+		return "journalist"
+	case RoleKamikaze:
+		return "kamikaze"
 	default:
 		return ""
 	}
