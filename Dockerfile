@@ -10,7 +10,6 @@ COPY . .
 RUN go generate
 
 RUN mkdir -p /app/internal/web/static/banners
-RUN mkdir -p /app/internal/web/static/mafia
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o crispy-music main.go
 
@@ -39,7 +38,6 @@ ENV PATH="${DENO_INSTALL}/bin:${PATH}"
 
 COPY --from=builder /app/crispy-music .
 COPY --from=builder /app/internal/web/static/banners ./internal/web/static/banners
-COPY --from=builder /app/internal/web/static/mafia ./internal/web/static/mafia
 COPY --from=builder /app/internal/web/static/mafia ./internal/web/static/mafia
 COPY --from=builder /app/libtdjson.so.* ./
 
