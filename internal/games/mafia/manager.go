@@ -12,10 +12,17 @@ import (
 
 // Manager coordinates per-chat Mafia GameRooms and user-to-chat DM routing.
 type Manager struct {
-	mu         sync.RWMutex
-	rooms      map[int64]*GameRoom
-	userToChat map[int64]int64
-	cfg        Config
+	mu          sync.RWMutex
+	rooms       map[int64]*GameRoom
+	userToChat  map[int64]int64
+	cfg         Config
+	onGameEnded func(GameResult)
+}
+
+// Stats holds a thread-safe snapshot of active Mafia rooms and players.
+type Stats struct {
+	ActiveRooms   int
+	ActivePlayers int
 }
 
 // NewManager creates a Mafia room manager with the given configuration.
@@ -55,6 +62,13 @@ func (d *managerDispatcher) OnGameEnded(chatID int64, playerIDs []int64) {
 	}
 }
 
+// SetOnGameEnded registers a callback invoked once whenever any managed room ends.
+func (m *Manager) SetOnGameEnded(fn func(GameResult)) {
+	m.mu.Lock()
+	m.onGameEnded = fn
+	m.mu.Unlock()
+}
+
 // CreateRoom opens a new Mafia game in registration phase for chatID.
 func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispatcher Dispatcher) (*GameRoom, error) {
 	m.mu.Lock()
@@ -68,6 +82,9 @@ func (m *Manager) CreateRoom(chatID, starterID int64, botUsername string, dispat
 
 	wrapped := &managerDispatcher{mgr: m, inner: dispatcher}
 	room := NewGameRoom(chatID, starterID, botUsername, m.cfg, wrapped)
+	if m.onGameEnded != nil {
+		room.SetOnGameEnded(m.onGameEnded)
+	}
 	m.rooms[chatID] = room
 	m.mu.Unlock()
 
@@ -125,6 +142,29 @@ func (m *Manager) removeRoom(chatID int64, playerIDs []int64) {
 			delete(m.userToChat, uid)
 		}
 	}
+}
+
+// ActiveStats returns a read-only snapshot of active Mafia rooms and total players.
+func (m *Manager) ActiveStats() Stats {
+	m.mu.RLock()
+	rooms := make([]*GameRoom, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		rooms = append(rooms, r)
+	}
+	m.mu.RUnlock()
+
+	var stats Stats
+	for _, r := range rooms {
+		if r == nil {
+			continue
+		}
+		snap := r.Snapshot()
+		if snap.Phase != PhaseEnded {
+			stats.ActiveRooms++
+			stats.ActivePlayers += len(snap.Players)
+		}
+	}
+	return stats
 }
 
 // ShutdownAll cancels all active rooms cleanly.

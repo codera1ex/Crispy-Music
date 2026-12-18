@@ -412,7 +412,7 @@ func TestWinConditionsMafiaAndManiac(t *testing.T) {
 	})
 	defer roomMafia.Shutdown()
 	roomMafia.players[3].Alive = false // 2 Mafia vs 1 Town
-	ended, _, _ := roomMafia.checkWinLocked()
+	ended, _, _, _ := roomMafia.checkWinLocked()
 	if !ended || roomMafia.winnerTeam != TeamMafia {
 		t.Fatalf("expected Mafia win when mafia >= town, got ended=%v team=%s", ended, roomMafia.winnerTeam)
 	}
@@ -428,7 +428,7 @@ func TestWinConditionsMafiaAndManiac(t *testing.T) {
 	roomManiac.players[1].Alive = false
 	roomManiac.players[3].Alive = false
 	roomManiac.players[4].Alive = false
-	ended, _, _ = roomManiac.checkWinLocked()
+	ended, _, _, _ = roomManiac.checkWinLocked()
 	if !ended || roomManiac.winnerTeam != TeamNeutral {
 		t.Fatalf("expected Maniac solo win, got ended=%v team=%s", ended, roomManiac.winnerTeam)
 	}
@@ -574,5 +574,146 @@ func TestSmallGroupTimerScaling(t *testing.T) {
 
 	if voteDur != 20*time.Second || defDur != 20*time.Second {
 		t.Fatalf("expected 20s scaled vote/defense for 4-player room, got vote=%v def=%v", voteDur, defDur)
+	}
+}
+
+func TestOnGameEndedHookWinVsCancelAndSmallLobby(t *testing.T) {
+	disp := newMockDispatcher()
+	mgr := NewManager(fastTestConfig())
+
+	var mu sync.Mutex
+	var results []GameResult
+	mgr.SetOnGameEnded(func(res GameResult) {
+		mu.Lock()
+		results = append(results, res)
+		mu.Unlock()
+	})
+
+	// 1. Normal win (4 players) -> Cancelled=false, deterministic GameID, WinnerIDs populated
+	room1, err := mgr.CreateRoom(-6001, 1, "Bot", disp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid := int64(1); uid <= 4; uid++ {
+		if _, _, err := mgr.JoinRoom(-6001, uid, fmt.Sprintf("U%d", uid), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := room1.Start(1, false); err != nil {
+		t.Fatal(err)
+	}
+	// Force deterministic roles for quick judgement win
+	room1.mu.Lock()
+	var mafiaID int64
+	var townIDs []int64
+	for _, uid := range room1.playerOrder {
+		if room1.players[uid].Team == TeamMafia {
+			mafiaID = uid
+		} else {
+			townIDs = append(townIDs, uid)
+		}
+	}
+	room1.mu.Unlock()
+
+	room1.startVote()
+	for _, tid := range townIDs {
+		_, _ = room1.SubmitVote(tid, mafiaID)
+	}
+	room1.EndVote()
+	room1.StartJudgement()
+	for _, tid := range townIDs {
+		_, _ = room1.SubmitDefenceVote(tid, VerdictGuilty)
+	}
+	room1.EndJudgement()
+
+	// 2. Cancelled game -> Cancelled=true, WinnerIDs empty
+	room2, err := mgr.CreateRoom(-6002, 10, "Bot", disp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid := int64(10); uid <= 13; uid++ {
+		_, _, _ = mgr.JoinRoom(-6002, uid, fmt.Sprintf("U%d", uid), "")
+	}
+	if err := room2.Cancel(10, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Small lobby (<4 players) -> PlayerCount < 4
+	smallCfg := fastTestConfig()
+	smallCfg.MinPlayers = 3
+	smallMgr := NewManager(smallCfg)
+	smallMgr.SetOnGameEnded(func(res GameResult) {
+		mu.Lock()
+		results = append(results, res)
+		mu.Unlock()
+	})
+	room3, err := smallMgr.CreateRoom(-6003, 20, "Bot", disp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid := int64(20); uid <= 22; uid++ {
+		_, _, _ = smallMgr.JoinRoom(-6003, uid, fmt.Sprintf("U%d", uid), "")
+	}
+	_ = room3.Start(20, false)
+	room3.Shutdown()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(results) != 3 {
+		t.Fatalf("expected 3 GameResult callbacks, got %d", len(results))
+	}
+	if results[0].Cancelled || results[0].GameID == "" || results[0].PlayerCount != 4 || len(results[0].WinnerIDs) == 0 {
+		t.Fatalf("unexpected win GameResult: %+v", results[0])
+	}
+	if !results[1].Cancelled || len(results[1].WinnerIDs) != 0 {
+		t.Fatalf("unexpected cancel GameResult: %+v", results[1])
+	}
+	if results[2].PlayerCount >= 4 {
+		t.Fatalf("expected PlayerCount < 4 for small lobby, got %d", results[2].PlayerCount)
+	}
+}
+
+func TestActiveStatsAndUserToChatCleanup(t *testing.T) {
+	disp := newMockDispatcher()
+	mgr := NewManager(fastTestConfig())
+
+	var wg sync.WaitGroup
+	for c := int64(1); c <= 3; c++ {
+		chatID := -7000 - c
+		wg.Add(1)
+		go func(cid, idx int64) {
+			defer wg.Done()
+			if _, err := mgr.CreateRoom(cid, idx*100, "Bot", disp); err != nil {
+				t.Errorf("CreateRoom(%d) failed: %v", cid, err)
+				return
+			}
+			for u := int64(0); u < 4; u++ {
+				uid := idx*100 + u
+				if _, _, err := mgr.JoinRoom(cid, uid, fmt.Sprintf("P%d", uid), ""); err != nil {
+					t.Errorf("JoinRoom(%d, %d) failed: %v", cid, uid, err)
+				}
+			}
+		}(chatID, c)
+	}
+	wg.Wait()
+
+	stats := mgr.ActiveStats()
+	if stats.ActiveRooms != 3 || stats.ActivePlayers != 12 {
+		t.Fatalf("expected ActiveRooms=3 ActivePlayers=12, got %+v", stats)
+	}
+
+	mgr.ShutdownAll()
+
+	after := mgr.ActiveStats()
+	if after.ActiveRooms != 0 || after.ActivePlayers != 0 {
+		t.Fatalf("expected zero active stats after ShutdownAll, got %+v", after)
+	}
+	for c := int64(1); c <= 3; c++ {
+		for u := int64(0); u < 4; u++ {
+			uid := c*100 + u
+			if _, ok := mgr.GetRoomForUser(uid); ok {
+				t.Fatalf("expected userToChat entry for %d to be cleared", uid)
+			}
+		}
 	}
 }

@@ -7,6 +7,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -15,20 +16,71 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/codera1ex/crispy-music/internal/economy"
 	"github.com/codera1ex/crispy-music/internal/games/mafia"
 
 	"github.com/AshokShau/gotdbot"
 )
 
 const (
-	mafiaGroupOnlyMsg  = "🎭 <b>Mafia</b> can only be played in group chats. Add me to a group and send <code>/mafia</code>!"
-	mafiaAnonSenderMsg = "ℹ️ Anonymous admins or channel senders cannot play Mafia. Please send commands as your personal account."
+	mafiaGroupOnlyMsg   = "🎭 <b>Mafia</b> can only be played in group chats. Add me to a group and send <code>/mafia</code>!"
+	mafiaAnonSenderMsg  = "ℹ️ Anonymous admins or channel senders cannot play Mafia. Please send commands as your personal account."
+	mafiaWinRewardCoins = int64(25)
 )
 
 var (
 	mafiaPinMu      sync.Mutex
 	mafiaPinnedMsgs = make(map[int64]int64)
+	mafiaHookOnce   sync.Once
 )
+
+func ensureMafiaRewardHook() {
+	mafiaHookOnce.Do(func() {
+		mafia.DefaultManager.SetOnGameEnded(func(result mafia.GameResult) {
+			awardMafiaWinners(result)
+		})
+	})
+}
+
+func awardMafiaWinners(result mafia.GameResult) {
+	if result.Cancelled || result.PlayerCount < 4 || len(result.WinnerIDs) == 0 || result.GameID == "" {
+		return
+	}
+	s, cfg := getEconomyStoreAndCfg()
+	if s == nil || !cfg.CoinsEnabled {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+		defer cancel()
+
+		for _, uid := range result.WinnerIDs {
+			if uid <= 0 {
+				continue
+			}
+			req := economy.CreditRequest{
+				RewardID:       fmt.Sprintf("mafia:%d:%s:%d", result.ChatID, result.GameID, uid),
+				UserID:         uid,
+				ChatID:         result.ChatID,
+				GameID:         result.GameID,
+				RequestedCoins: mafiaWinRewardCoins,
+				Reason:         "mafia_win_reward",
+				Meta: map[string]any{
+					"winner_team":  string(result.WinnerTeam),
+					"player_count": result.PlayerCount,
+				},
+			}
+			if _, err := s.CreditRoundReward(ctx, req); err != nil {
+				slog.Warn("[Mafia][Economy] Credit failed; enqueuing retry",
+					"reward_id", req.RewardID,
+					"user_id", uid,
+					"error", err,
+				)
+				enqueueEconomyRetry(req)
+			}
+		}
+	}()
+}
 
 type tdMafiaDispatcher struct {
 	client *gotdbot.Client
@@ -244,6 +296,7 @@ func mafiaHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return err
 	}
 
+	ensureMafiaRewardHook()
 	_, botUsername := botIdentity(c)
 	dispatcher := &tdMafiaDispatcher{client: c}
 	_, err := mafia.DefaultManager.CreateRoom(m.ChatId, uid, botUsername, dispatcher)

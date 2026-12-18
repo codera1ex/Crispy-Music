@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,6 +72,17 @@ type Dispatcher interface {
 	SendGroupMessage(chatID int64, htmlText string, keyboard *InlineKeyboard)
 	SendDM(userID int64, htmlText string, keyboard *InlineKeyboard) error
 	OnGameEnded(chatID int64, playerIDs []int64)
+}
+
+// GameResult describes the outcome of a finished or cancelled Mafia game.
+type GameResult struct {
+	GameID      string
+	ChatID      int64
+	Cancelled   bool
+	PlayerCount int
+	WinnerTeam  Team
+	WinnerName  string
+	WinnerIDs   []int64
 }
 
 // Config controls room limits and phase durations.
@@ -156,11 +168,13 @@ type outboundDM struct {
 // GameRoom encapsulates the isolated state machine for a single chat_id.
 type GameRoom struct {
 	mu          sync.RWMutex
+	gameID      string
 	chatID      int64
 	starterID   int64
 	botUsername string
 	cfg         Config
 	dispatcher  Dispatcher
+	onGameEnded func(GameResult)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -183,6 +197,8 @@ type GameRoom struct {
 	endedOnce    sync.Once
 }
 
+var gameIDCounter atomic.Uint64
+
 // NewGameRoom creates a new Mafia room in registration phase.
 func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispatcher Dispatcher) *GameRoom {
 	if cfg.MinPlayers <= 0 {
@@ -191,8 +207,10 @@ func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispat
 	if cfg.MaxPlayers <= 0 {
 		cfg.MaxPlayers = 12
 	}
+	seq := gameIDCounter.Add(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	return &GameRoom{
+		gameID:       fmt.Sprintf("%d-%d-%d", chatID, time.Now().Unix(), seq),
 		chatID:       chatID,
 		starterID:    starterID,
 		botUsername:  botUsername,
@@ -206,6 +224,13 @@ func NewGameRoom(chatID, starterID int64, botUsername string, cfg Config, dispat
 		votes:        make(map[int64]int64),
 		defenseVotes: make(map[int64]Verdict),
 	}
+}
+
+// SetOnGameEnded registers a callback invoked once when the room finishes or is cancelled.
+func (r *GameRoom) SetOnGameEnded(fn func(GameResult)) {
+	r.mu.Lock()
+	r.onGameEnded = fn
+	r.mu.Unlock()
 }
 
 // BeginRegistration announces registration in the group and starts the registration timer.
@@ -239,10 +264,11 @@ func (r *GameRoom) onRegistrationTimeout() {
 	r.phase = PhaseEnded
 	r.stopTimerLocked()
 	playerIDs := r.allPlayerIDsLocked()
+	result := r.buildResultLocked(true, nil)
 	r.mu.Unlock()
 
 	r.sendGroup("⏱ <b>Registration closed</b> — not enough players joined to start the game.", nil)
-	r.finishCleanup(playerIDs)
+	r.finishCleanup(result, playerIDs)
 }
 
 // Join adds a player during the registration phase.
@@ -338,10 +364,11 @@ func (r *GameRoom) Cancel(actorID int64, isAdmin bool) error {
 	r.phase = PhaseEnded
 	r.stopTimerLocked()
 	playerIDs := r.allPlayerIDsLocked()
+	result := r.buildResultLocked(true, nil)
 	r.mu.Unlock()
 
 	r.sendGroup("🛑 <b>Mafia game cancelled.</b>", nil)
-	r.finishCleanup(playerIDs)
+	r.finishCleanup(result, playerIDs)
 	return nil
 }
 
@@ -355,9 +382,10 @@ func (r *GameRoom) Shutdown() {
 	r.phase = PhaseEnded
 	r.stopTimerLocked()
 	playerIDs := r.allPlayerIDsLocked()
+	result := r.buildResultLocked(true, nil)
 	r.mu.Unlock()
 
-	r.finishCleanup(playerIDs)
+	r.finishCleanup(result, playerIDs)
 }
 
 // Snapshot returns a thread-safe copy of the room state.
@@ -581,13 +609,13 @@ func (r *GameRoom) EndVote() {
 		if p.Role == RoleLawyer && p.Alive && p.TargetID == nominatedID {
 			p.Alive = false
 			msg := fmt.Sprintf("⚖️ <b>%s (Lawyer)</b> sacrificed themselves to save <b>%s</b> from execution!", html.EscapeString(p.Name), html.EscapeString(nominated.Name))
-			ended, winMsg, playerIDs := r.checkWinLocked()
+			ended, winMsg, result, playerIDs := r.checkWinLocked()
 			r.mu.Unlock()
 
 			r.sendGroup(msg, nil)
 			if ended {
 				r.sendGroup(winMsg, nil)
-				r.finishCleanup(playerIDs)
+				r.finishCleanup(result, playerIDs)
 				return
 			}
 			r.StartNight()
@@ -689,7 +717,7 @@ func (r *GameRoom) EndJudgement() {
 		)
 	}
 
-	ended, winMsg, playerIDs := r.checkWinLocked()
+	ended, winMsg, result, playerIDs := r.checkWinLocked()
 	r.mu.Unlock()
 
 	if resultMsg != "" {
@@ -697,7 +725,7 @@ func (r *GameRoom) EndJudgement() {
 	}
 	if ended {
 		r.sendGroup(winMsg, nil)
-		r.finishCleanup(playerIDs)
+		r.finishCleanup(result, playerIDs)
 		return
 	}
 	r.StartNight()
@@ -1035,7 +1063,7 @@ func (r *GameRoom) EndNight() {
 		morningSB.WriteString("\n🏥 <i>The Doctor saved someone's life last night!</i>")
 	}
 
-	ended, winMsg, playerIDs := r.checkWinLocked()
+	ended, winMsg, result, playerIDs := r.checkWinLocked()
 	if !ended {
 		r.phase = PhaseMorning
 		r.round++
@@ -1049,7 +1077,7 @@ func (r *GameRoom) EndNight() {
 	r.sendGroup(morningSB.String(), nil)
 	if ended {
 		r.sendGroup(winMsg, nil)
-		r.finishCleanup(playerIDs)
+		r.finishCleanup(result, playerIDs)
 	}
 }
 
@@ -1176,7 +1204,7 @@ func (r *GameRoom) SubmitDefenceVote(voterID int64, verdict Verdict) (string, er
 
 // ================= WIN CONDITIONS & HELPERS =================
 
-func (r *GameRoom) checkWinLocked() (bool, string, []int64) {
+func (r *GameRoom) checkWinLocked() (bool, string, GameResult, []int64) {
 	var alive []*Player
 	var mafiaAlive, civilianAlive, maniacAlive int
 	for _, uid := range r.playerOrder {
@@ -1225,7 +1253,7 @@ func (r *GameRoom) checkWinLocked() (bool, string, []int64) {
 			}
 		}
 	default:
-		return false, "", nil
+		return false, "", GameResult{}, nil
 	}
 
 	r.phase = PhaseEnded
@@ -1254,7 +1282,24 @@ func (r *GameRoom) checkWinLocked() (bool, string, []int64) {
 		sb.WriteString(fmt.Sprintf("%s <b>%s</b> — %s %s\n", status, html.EscapeString(p.Name), info.Emoji, html.EscapeString(string(p.Role))))
 	}
 
-	return true, sb.String(), r.allPlayerIDsLocked()
+	winnerIDs := make([]int64, 0, len(winners))
+	for _, w := range winners {
+		winnerIDs = append(winnerIDs, w.ID)
+	}
+	result := r.buildResultLocked(false, winnerIDs)
+	return true, sb.String(), result, r.allPlayerIDsLocked()
+}
+
+func (r *GameRoom) buildResultLocked(cancelled bool, winnerIDs []int64) GameResult {
+	return GameResult{
+		GameID:      r.gameID,
+		ChatID:      r.chatID,
+		Cancelled:   cancelled,
+		PlayerCount: len(r.playerOrder),
+		WinnerTeam:  r.winnerTeam,
+		WinnerName:  r.winnerName,
+		WinnerIDs:   winnerIDs,
+	}
 }
 
 func (r *GameRoom) aliveCountLocked() int {
@@ -1399,11 +1444,17 @@ func (r *GameRoom) deliverDMsWithFallback(dms []outboundDM) {
 	}
 }
 
-func (r *GameRoom) finishCleanup(playerIDs []int64) {
+func (r *GameRoom) finishCleanup(result GameResult, playerIDs []int64) {
 	r.endedOnce.Do(func() {
 		r.cancel()
+		r.mu.RLock()
+		onEnded := r.onGameEnded
+		r.mu.RUnlock()
 		if r.dispatcher != nil {
 			r.dispatcher.OnGameEnded(r.chatID, playerIDs)
+		}
+		if onEnded != nil {
+			onEnded(result)
 		}
 	})
 }
