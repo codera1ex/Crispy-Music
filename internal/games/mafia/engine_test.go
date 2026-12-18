@@ -187,18 +187,27 @@ func TestStartDistributesRolesAlliesAndDMFallback(t *testing.T) {
 		}
 	}
 
-	// Verify fallback notice in group chat for user 103
+	// Verify fallback notice and deep-link button in group chat for user 103
 	foundFallback := false
+	foundDeepLink := false
 	disp.mu.Lock()
 	for _, gm := range disp.groupMsgs {
 		if strings.Contains(gm.text, "Could not DM") && strings.Contains(gm.text, "User103") {
 			foundFallback = true
+			if gm.keyboard != nil && len(gm.keyboard.Rows) > 0 && len(gm.keyboard.Rows[0]) > 0 {
+				if gm.keyboard.Rows[0][0].URL == "https://t.me/CrispyMusicBot?start=mafia" {
+					foundDeepLink = true
+				}
+			}
 			break
 		}
 	}
 	disp.mu.Unlock()
 	if !foundFallback {
 		t.Fatal("expected group DM fallback notice for User103")
+	}
+	if !foundDeepLink {
+		t.Fatal("expected DM deep-link URL button on fallback notice")
 	}
 }
 
@@ -533,5 +542,37 @@ func TestSubmitDefenceVoteRejectsSelfAndDead(t *testing.T) {
 	}
 	if _, err := room.SubmitDefenceVote(999, VerdictGuilty); !errors.Is(err, ErrPlayerNotAlive) {
 		t.Fatalf("expected ErrPlayerNotAlive for non-participant, got %v", err)
+	}
+}
+
+func TestSmallGroupTimerScaling(t *testing.T) {
+	base := 30 * time.Second
+	if got := scaleSmallGroupDuration(base, 4); got != 20*time.Second {
+		t.Fatalf("expected 20s for 4 alive players, got %v", got)
+	}
+	if got := scaleSmallGroupDuration(base, 6); got != 20*time.Second {
+		t.Fatalf("expected 20s for 6 alive players, got %v", got)
+	}
+	if got := scaleSmallGroupDuration(base, 7); got != 30*time.Second {
+		t.Fatalf("expected 30s for 7 alive players, got %v", got)
+	}
+
+	room, _ := setupDeterministicRoom(t, map[int64]Role{
+		1: RoleMafia,
+		2: RoleDetective,
+		3: RoleDoctor,
+		4: RoleTown,
+	})
+	defer room.Shutdown()
+	room.cfg.VoteDuration = 30 * time.Second
+	room.cfg.DefenseDuration = 30 * time.Second
+
+	room.mu.RLock()
+	voteDur := room.effectiveVoteDurationLocked()
+	defDur := room.effectiveDefenseDurationLocked()
+	room.mu.RUnlock()
+
+	if voteDur != 20*time.Second || defDur != 20*time.Second {
+		t.Fatalf("expected 20s scaled vote/defense for 4-player room, got vote=%v def=%v", voteDur, defDur)
 	}
 }

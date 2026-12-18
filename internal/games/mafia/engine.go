@@ -58,6 +58,7 @@ var (
 type InlineButton struct {
 	Text         string
 	CallbackData string
+	URL          string
 }
 
 // InlineKeyboard represents a platform-agnostic inline keyboard markup.
@@ -513,14 +514,15 @@ func (r *GameRoom) startVote() {
 	r.phase = PhaseVote
 	clear(r.votes)
 
+	voteDur := r.effectiveVoteDurationLocked()
 	kb := r.buildVoteKeyboardLocked()
 	msg := fmt.Sprintf(
 		"🗳 <b>Day %d Voting</b>\n\n"+
 			"Choose a suspect to put on trial, or skip the vote. (%ds)",
 		r.round,
-		max(1, int(r.cfg.VoteDuration.Seconds())),
+		max(1, int(voteDur.Seconds())),
 	)
-	r.scheduleTimerLocked(r.cfg.VoteDuration, func() {
+	r.scheduleTimerLocked(voteDur, func() {
 		r.EndVote()
 	})
 	r.mu.Unlock()
@@ -594,14 +596,15 @@ func (r *GameRoom) EndVote() {
 	}
 
 	r.phase = PhaseDefense
+	defDur := r.effectiveDefenseDurationLocked()
 	defMsg := fmt.Sprintf(
 		"🎙 <b>Defense Phase</b>\n\n"+
 			"<b>%s</b> was nominated with %d vote(s). They have %d seconds to defend themselves!",
 		html.EscapeString(nominated.Name),
 		maxVotes,
-		max(1, int(r.cfg.DefenseDuration.Seconds())),
+		max(1, int(defDur.Seconds())),
 	)
-	r.scheduleTimerLocked(r.cfg.DefenseDuration, func() {
+	r.scheduleTimerLocked(defDur, func() {
 		r.StartJudgement()
 	})
 	r.mu.Unlock()
@@ -1254,6 +1257,35 @@ func (r *GameRoom) checkWinLocked() (bool, string, []int64) {
 	return true, sb.String(), r.allPlayerIDsLocked()
 }
 
+func (r *GameRoom) aliveCountLocked() int {
+	count := 0
+	for _, uid := range r.playerOrder {
+		if p := r.players[uid]; p != nil && p.Alive {
+			count++
+		}
+	}
+	return count
+}
+
+func (r *GameRoom) effectiveVoteDurationLocked() time.Duration {
+	return scaleSmallGroupDuration(r.cfg.VoteDuration, r.aliveCountLocked())
+}
+
+func (r *GameRoom) effectiveDefenseDurationLocked() time.Duration {
+	return scaleSmallGroupDuration(r.cfg.DefenseDuration, r.aliveCountLocked())
+}
+
+func scaleSmallGroupDuration(base time.Duration, aliveCount int) time.Duration {
+	if aliveCount > 0 && aliveCount <= 6 {
+		scaled := base * 2 / 3
+		if scaled <= 0 {
+			return base
+		}
+		return scaled
+	}
+	return base
+}
+
 func (r *GameRoom) scheduleTimerLocked(d time.Duration, fn func()) {
 	r.stopTimerLocked()
 	if d <= 0 {
@@ -1351,10 +1383,19 @@ func (r *GameRoom) deliverDMsWithFallback(dms []outboundDM) {
 	}
 	if len(failed) > 0 {
 		hint := "Please open a private chat with me and send <code>/start</code> so I can deliver your role and night actions."
+		var kb *InlineKeyboard
 		if r.botUsername != "" {
-			hint = fmt.Sprintf("Please tap @%s and press <b>Start</b> so I can deliver your role and night actions.", html.EscapeString(r.botUsername))
+			cleanUser := strings.TrimPrefix(r.botUsername, "@")
+			hint = fmt.Sprintf("Please tap @%s and press <b>Start</b> so I can deliver your role and night actions.", html.EscapeString(cleanUser))
+			kb = &InlineKeyboard{
+				Rows: [][]InlineButton{
+					{
+						{Text: "📩 Open Bot DM", URL: fmt.Sprintf("https://t.me/%s?start=mafia", cleanUser)},
+					},
+				},
+			}
 		}
-		r.sendGroup(fmt.Sprintf("⚠️ <b>Could not DM:</b> %s\n%s", strings.Join(failed, ", "), hint), nil)
+		r.sendGroup(fmt.Sprintf("⚠️ <b>Could not DM:</b> %s\n%s", strings.Join(failed, ", "), hint), kb)
 	}
 }
 

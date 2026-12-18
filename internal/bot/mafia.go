@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/codera1ex/crispy-music/internal/games/mafia"
 
@@ -22,6 +23,11 @@ import (
 const (
 	mafiaGroupOnlyMsg  = "🎭 <b>Mafia</b> can only be played in group chats. Add me to a group and send <code>/mafia</code>!"
 	mafiaAnonSenderMsg = "ℹ️ Anonymous admins or channel senders cannot play Mafia. Please send commands as your personal account."
+)
+
+var (
+	mafiaPinMu      sync.Mutex
+	mafiaPinnedMsgs = make(map[int64]int64)
 )
 
 type tdMafiaDispatcher struct {
@@ -38,8 +44,18 @@ func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyb
 		DisableWebPagePreview: true,
 		ReplyMarkup:           toMafiaTDKeyboard(formattedKB),
 	}
-	if _, err := d.client.SendMessage(chatID, formattedText, opts); err != nil {
+	msg, err := d.client.SendMessage(chatID, formattedText, opts)
+	if err != nil {
 		slog.Warn("[Mafia] Failed to send group message", "chat_id", chatID, "error", err)
+		return
+	}
+	if msg != nil && msg.Id != 0 && strings.Contains(htmlText, "Registration Open!") {
+		setMafiaPinnedMsg(chatID, msg.Id)
+		go func(c *gotdbot.Client, cid, mid int64) {
+			_ = c.PinChatMessage(cid, mid, &gotdbot.PinChatMessageOpts{DisableNotification: true})
+		}(d.client, chatID, msg.Id)
+	} else if strings.Contains(htmlText, "Mafia Game Started!") {
+		unpinMafiaLobby(d.client, chatID)
 	}
 }
 
@@ -56,7 +72,30 @@ func (d *tdMafiaDispatcher) SendDM(userID int64, htmlText string, keyboard *mafi
 	return err
 }
 
-func (d *tdMafiaDispatcher) OnGameEnded(_ int64, _ []int64) {}
+func (d *tdMafiaDispatcher) OnGameEnded(chatID int64, _ []int64) {
+	unpinMafiaLobby(d.client, chatID)
+}
+
+func setMafiaPinnedMsg(chatID, msgID int64) {
+	mafiaPinMu.Lock()
+	mafiaPinnedMsgs[chatID] = msgID
+	mafiaPinMu.Unlock()
+}
+
+func unpinMafiaLobby(c *gotdbot.Client, chatID int64) {
+	mafiaPinMu.Lock()
+	msgID, ok := mafiaPinnedMsgs[chatID]
+	if ok {
+		delete(mafiaPinnedMsgs, chatID)
+	}
+	mafiaPinMu.Unlock()
+
+	if c != nil && ok && msgID != 0 {
+		go func() {
+			_ = c.UnpinChatMessage(chatID, msgID)
+		}()
+	}
+}
 
 func formatMafiaGroupMessage(htmlText string, keyboard *mafia.InlineKeyboard) (string, *mafia.InlineKeyboard) {
 	switch {
@@ -155,9 +194,15 @@ func toMafiaTDKeyboard(kb *mafia.InlineKeyboard) *gotdbot.ReplyMarkupInlineKeybo
 	for _, row := range kb.Rows {
 		tdRow := make([]gotdbot.InlineKeyboardButton, 0, len(row))
 		for _, btn := range row {
+			var btnType gotdbot.InlineKeyboardButtonType
+			if btn.URL != "" {
+				btnType = &gotdbot.InlineKeyboardButtonTypeUrl{Url: btn.URL}
+			} else {
+				btnType = &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(btn.CallbackData)}
+			}
 			tdRow = append(tdRow, gotdbot.InlineKeyboardButton{
 				Text:  btn.Text,
-				Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte(btn.CallbackData)},
+				Type:  btnType,
 				Style: mafiaButtonStyle(btn.CallbackData),
 			})
 		}
@@ -345,6 +390,31 @@ func mafiaCancelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	return nil
 }
 
+func mafiaCallbackErrorText(err error) string {
+	switch {
+	case errors.Is(err, mafia.ErrNoActiveGame):
+		return "This Mafia game has already ended."
+	case errors.Is(err, mafia.ErrNotRegistration):
+		return "Registration is already closed."
+	case errors.Is(err, mafia.ErrInvalidPhase):
+		return "This button is from an earlier phase and has expired."
+	case errors.Is(err, mafia.ErrAlreadyJoined):
+		return "You have already joined this game."
+	case errors.Is(err, mafia.ErrRoomFull):
+		return "This Mafia lobby is already full."
+	case errors.Is(err, mafia.ErrNotEnoughPlayers):
+		return "At least 4 players are needed to start."
+	case errors.Is(err, mafia.ErrPlayerNotAlive):
+		return "Only alive players can perform this action."
+	case errors.Is(err, mafia.ErrCannotVoteSelf):
+		return "You cannot vote on your own judgement."
+	case errors.Is(err, mafia.ErrUnauthorized):
+		return "Only the starter or a group admin can do that."
+	default:
+		return err.Error()
+	}
+}
+
 func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery) error {
 	if c == nil || cb == nil {
 		return nil
@@ -358,7 +428,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		name, username := mafiaUserInfo(c, uid)
 		_, count, err := mafia.DefaultManager.JoinRoom(chatID, uid, name, username)
 		if err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, fmt.Sprintf("Joined! (%d players)", count), nil)
@@ -370,11 +440,11 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 	case data == "mafia:start":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		if err := room.Start(uid, isGroupAdminUserID(c, chatID, uid)); err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, "Starting Mafia game!", nil)
@@ -383,7 +453,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 	case data == "mafia:status":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, "Status updated.", nil)
@@ -409,11 +479,11 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 	case data == "mafia:cancel":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		if err := room.Cancel(uid, isGroupAdminUserID(c, chatID, uid)); err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, "Game cancelled.", nil)
@@ -422,12 +492,12 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 	case data == "mafia:skip":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		msg, err := room.SubmitVote(uid, 0)
 		if err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
@@ -442,12 +512,12 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		msg, err := room.SubmitVote(uid, targetID)
 		if err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
@@ -456,7 +526,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 	case data == "mafia:def:guilty" || data == "mafia:def:innocent":
 		room, ok := mafia.DefaultManager.GetRoom(chatID)
 		if !ok {
-			_ = cb.Answer(c, "No active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		verdict := mafia.VerdictInnocent
@@ -465,7 +535,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		msg, err := room.SubmitDefenceVote(uid, verdict)
 		if err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
@@ -489,12 +559,12 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		room, ok := mafia.DefaultManager.GetRoomForUser(uid)
 		if !ok {
-			_ = cb.Answer(c, "You are not in an active Mafia game.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, "This Mafia game has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		confirmMsg, err := room.SubmitNightAction(uid, role, targetID)
 		if err != nil {
-			_ = cb.Answer(c, err.Error(), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			_ = cb.Answer(c, mafiaCallbackErrorText(err), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
 		_ = cb.Answer(c, "Action recorded!", nil)
