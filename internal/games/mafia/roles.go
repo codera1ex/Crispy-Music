@@ -41,6 +41,7 @@ const (
 	ActionEscortBlock      ActionType = "escort_block"
 	ActionManiacKill       ActionType = "maniac_kill"
 	ActionBodyguardProtect ActionType = "bodyguard_protect"
+	ActionLawyerDefend     ActionType = "lawyer_defend"
 )
 
 // RoleInfo holds display metadata for a role.
@@ -127,6 +128,8 @@ var roleCatalog = map[Role]RoleInfo{
 		Emoji:       "⚖️",
 		Team:        TeamCivilian,
 		Description: "Advocate. If the Town votes to execute your protected ward, you step in and die in their place.",
+		Action:      ActionLawyerDefend,
+		ActionVerb:  "defend",
 	},
 }
 
@@ -201,6 +204,8 @@ func RoleFromActionCode(code string) (Role, bool) {
 		return RoleManiac, true
 	case "bodyguard":
 		return RoleBodyguard, true
+	case "lawyer":
+		return RoleLawyer, true
 	default:
 		return "", false
 	}
@@ -223,6 +228,8 @@ func ActionCodeForRole(r Role) string {
 		return "maniac"
 	case RoleBodyguard:
 		return "bodyguard"
+	case RoleLawyer:
+		return "lawyer"
 	default:
 		return ""
 	}

@@ -51,6 +51,7 @@ var (
 	ErrInvalidPhase      = errors.New("action is not valid in the current phase")
 	ErrPlayerNotAlive    = errors.New("only alive players can perform this action")
 	ErrInvalidTarget     = errors.New("invalid target player")
+	ErrCannotVoteSelf    = errors.New("the accused cannot vote on their own judgement")
 )
 
 // InlineButton represents a platform-agnostic inline keyboard button.
@@ -950,6 +951,11 @@ func (r *GameRoom) EndNight() {
 		if actor == nil {
 			continue
 		}
+		if actor.Role == RoleLawyer && actor.Alive && !blocked[uid] {
+			if act, ok := r.nightActions[uid]; ok && act.TargetID != 0 {
+				actor.TargetID = act.TargetID
+			}
+		}
 		if actor.Role == RoleDetective && !blocked[uid] {
 			if act, ok := r.nightActions[uid]; ok && act.TargetID != 0 {
 				if target := r.players[act.TargetID]; target != nil {
@@ -1103,6 +1109,10 @@ func (r *GameRoom) SubmitVote(voterID, targetID int64) (string, error) {
 		r.mu.Unlock()
 		return "", ErrPlayerNotAlive
 	}
+	if voterID == r.nominatedID {
+		r.mu.Unlock()
+		return "", ErrCannotVoteSelf
+	}
 
 	if targetID == 0 {
 		r.votes[voterID] = 0
@@ -1141,6 +1151,10 @@ func (r *GameRoom) SubmitDefenceVote(voterID int64, verdict Verdict) (string, er
 	if !ok || !voter.Alive {
 		r.mu.Unlock()
 		return "", ErrPlayerNotAlive
+	}
+	if voterID == r.nominatedID {
+		r.mu.Unlock()
+		return "", ErrCannotVoteSelf
 	}
 
 	r.defenseVotes[voterID] = verdict

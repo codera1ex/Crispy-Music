@@ -463,3 +463,75 @@ func TestConcurrentChatIsolationAndCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestLawyerNightActionAndSacrifice(t *testing.T) {
+	if code := ActionCodeForRole(RoleLawyer); code != "lawyer" {
+		t.Fatalf("expected lawyer action code, got %q", code)
+	}
+	if role, ok := RoleFromActionCode("lawyer"); !ok || role != RoleLawyer {
+		t.Fatalf("expected RoleLawyer from action code, got %v %v", role, ok)
+	}
+
+	room, disp := setupDeterministicRoom(t, map[int64]Role{
+		1: RoleMafia,
+		2: RoleLawyer,
+		3: RoleTown,
+		4: RoleDoctor,
+	})
+	defer room.Shutdown()
+
+	room.StartNight()
+	if _, err := room.SubmitNightAction(2, RoleLawyer, 3); err != nil {
+		t.Fatalf("Lawyer SubmitNightAction failed: %v", err)
+	}
+	room.EndNight()
+
+	room.startVote()
+	_, _ = room.SubmitVote(1, 3)
+	_, _ = room.SubmitVote(4, 3)
+	room.EndVote()
+
+	snap := room.Snapshot()
+	if snap.Phase != PhaseNight {
+		t.Fatalf("expected PhaseNight after Lawyer sacrifice, got %s", snap.Phase)
+	}
+	for _, p := range snap.Players {
+		if p.ID == 2 && p.Alive {
+			t.Fatal("expected Lawyer (2) to die sacrificing for ward (3)")
+		}
+		if p.ID == 3 && !p.Alive {
+			t.Fatal("expected ward (3) to survive Lawyer sacrifice")
+		}
+	}
+	if !strings.Contains(disp.lastGroupMsgFor(-2001), "Night 2") {
+		t.Fatalf("expected Night 2 announcement after Lawyer sacrifice")
+	}
+}
+
+func TestSubmitDefenceVoteRejectsSelfAndDead(t *testing.T) {
+	room, _ := setupDeterministicRoom(t, map[int64]Role{
+		1: RoleMafia,
+		2: RoleDetective,
+		3: RoleDoctor,
+		4: RoleTown,
+	})
+	defer room.Shutdown()
+
+	room.players[4].Alive = false
+
+	room.startVote()
+	_, _ = room.SubmitVote(2, 1)
+	_, _ = room.SubmitVote(3, 1)
+	room.EndVote()
+	room.StartJudgement()
+
+	if _, err := room.SubmitDefenceVote(1, VerdictInnocent); !errors.Is(err, ErrCannotVoteSelf) {
+		t.Fatalf("expected ErrCannotVoteSelf for nominated player, got %v", err)
+	}
+	if _, err := room.SubmitDefenceVote(4, VerdictGuilty); !errors.Is(err, ErrPlayerNotAlive) {
+		t.Fatalf("expected ErrPlayerNotAlive for dead player, got %v", err)
+	}
+	if _, err := room.SubmitDefenceVote(999, VerdictGuilty); !errors.Is(err, ErrPlayerNotAlive) {
+		t.Fatalf("expected ErrPlayerNotAlive for non-participant, got %v", err)
+	}
+}
