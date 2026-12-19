@@ -170,6 +170,7 @@ func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack)
 			case 4:
 				sc += 30
 			}
+			sc += indianMusicPreferenceBoost(cand.Title, cand.Channel)
 		}
 		scored = append(scored, scoredTrack{track: cand, score: sc})
 	}
@@ -181,6 +182,37 @@ func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack)
 		out[i] = s.track
 	}
 	return out
+}
+
+
+var preferredIndianLabelsAndArtists = []string{
+	// Major Indian labels
+	"t-series", "tseries", "sony music india", "sony music south", "zee music",
+	"tips official", "tips music", "yrf", "yash raj films", "saregama",
+	"speed records", "desi music factory", "white hill music", "jass records",
+	"coke studio", "aditya music", "lahari music", "think music", "eros now",
+	"times music", "universal music india", "warner music india", "dmf play",
+	// Top Indian & Desi artists
+	"arijit singh", "atif aslam", "shreya ghoshal", "sonu nigam", "pritam",
+	"a.r. rahman", "ar rahman", "diljit dosanjh", "karan aujla", "ap dhillon",
+	"sidhu moose wala", "jubin nautiyal", "darshan raval", "vishal mishra",
+	"anuv jain", "mohit chauhan", "rahat fateh ali khan", "neha kakkar",
+	"badshah", "yo yo honey singh", "honey singh", "shubh", "armaan malik",
+	"b praak", "sachet", "parampara", "mithoon", "anirudh", "sid sriram",
+	"kishore kumar", "lata mangeshkar", "udit narayan", "alka yagnik",
+	"sunidhi chauhan", "shaan", "kumar sanu", "mohammed rafi", "vishal-shekhar",
+	"amit trivedi", "shankar ehsaan loy", "sachin-jigar", "tanishk bagchi",
+	"raftaar", "kr$na", "krsna", "divine", "mc stan", "seedhe maut", "talha anjum",
+}
+
+func indianMusicPreferenceBoost(title, channel string) int {
+	combined := strings.ToLower(title + " " + channel)
+	for _, kw := range preferredIndianLabelsAndArtists {
+		if strings.Contains(combined, kw) {
+			return 140
+		}
+	}
+	return 0
 }
 
 func validateTypeTubeSearchResult(query string, track utils.GetUrlTrack) (string, bool) {
