@@ -567,10 +567,13 @@ func TestTitleFallbackDurationRejectAndConservativeAliasing(t *testing.T) {
 	config.CacheChannelID = -1005686199439
 	defer func() { config.CacheChannelID = prevChan }()
 
+	restoreTransfer := SetChannelTransferForTest(&fakeChannelTransfer{dlPath: "fake.ogg"})
+	defer restoreTransfer()
+
 	_ = store.Instance.UpsertCachedTrack(context.Background(), &store.CachedTrack{
 		TrackKey:    "id:orig1",
 		Title:       "Zara Sa",
-		Artist:      "KK",
+		Artist:      "",
 		DurationSec: 300,
 		ChannelID:   config.CacheChannelID,
 		MessageID:   99,
