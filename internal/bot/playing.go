@@ -296,10 +296,10 @@ func buildNowPlayingCaption(chatID int64, song *utils.PlayerCache) string {
 	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
 
 	return fmt.Sprintf(
-		"🎧 <b>𝓢𝓽𝓪𝓻𝓽𝓮𝓭 𝓢𝓽𝓻𝓮𝓪𝓶𝓲𝓷𝓰</b>\n\n"+
-			"✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
-			"✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s",
+		"❄ <b>𝑆𝑡𝑎𝑟𝑡𝑒𝑑 𝑆𝑡𝑟𝑒𝑎𝑚𝑖𝑛𝑔</b>\n\n"+
+			"✦ <b>𝑇𝑖𝑡𝑙𝑒 :-</b> %s\n"+
+			"✦ <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 :-</b> %s\n"+
+			"✦ <b>𝑅𝑒𝑞𝑢𝑒𝑠𝑡𝑒𝑑 𝑏𝑦 :-</b> %s",
 		title,
 		durTag,
 		requester,
