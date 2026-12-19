@@ -307,9 +307,6 @@ func (m *RoomPlayerManager) Pause(c *td.Client, chatID int64) (float64, error) {
 			assistant.DefaultPool().RecordError(aid, chatID, err)
 			return pos, err
 		}
-		activeRoom.mu.Lock()
-		activeRoom.vcMuted = true
-		activeRoom.mu.Unlock()
 	}
 
 	HubInstance.BroadcastRoomState(c, chatID)
@@ -418,18 +415,20 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	EmptyVCGrace.Cancel(chatID)
 	clearWebAppActiveNoticeCooldown(chatID)
 
-	if prevEngine == session.EngineVCAssistant {
-		pool := assistant.DefaultPool()
-		if prevAssistant == "" {
-			prevAssistant = pool.ActiveAssistantForChat(chatID)
-		}
+	pool := assistant.DefaultPool()
+	if prevAssistant == "" && chatID < 0 {
+		prevAssistant = pool.ActiveAssistantForChat(chatID)
+	}
+	if prevEngine == session.EngineVCAssistant || prevAssistant != "" {
 		if drv := pool.Driver(); drv != nil && prevAssistant != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			_ = drv.Stop(ctx, prevAssistant, chatID)
 			_ = drv.Leave(ctx, prevAssistant, chatID)
 			cancel()
 		}
-		pool.MarkInactive(prevAssistant, chatID)
+		if prevAssistant != "" {
+			pool.MarkInactive(prevAssistant, chatID)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
