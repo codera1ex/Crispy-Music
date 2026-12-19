@@ -537,7 +537,7 @@ func ScoreSearchCandidate(query, title, artist string) (int, bool) {
 
 	score := 0
 	if strings.Join(qTokens, " ") == strings.Join(tTokens, " ") {
-		score += 1000
+		score += 120
 	}
 	titleMatched := 0
 	for _, qt := range qTokens {
@@ -555,6 +555,9 @@ func ScoreSearchCandidate(query, title, artist string) (int, bool) {
 		score += 200
 	}
 	if extra := len(tTokens) - titleMatched; extra > 0 {
+		if extra > 4 {
+			extra = 4
+		}
 		score -= extra * 5
 	}
 	return score, true

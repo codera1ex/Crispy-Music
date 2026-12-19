@@ -160,15 +160,15 @@ func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack)
 		if sc > 0 {
 			switch idx {
 			case 0:
-				sc += 150
+				sc += 300
 			case 1:
-				sc += 100
+				sc += 200
 			case 2:
-				sc += 60
+				sc += 120
 			case 3:
-				sc += 30
+				sc += 60
 			case 4:
-				sc += 15
+				sc += 30
 			}
 		}
 		scored = append(scored, scoredTrack{track: cand, score: sc})
