@@ -431,11 +431,45 @@ func (u *ChannelUploader) run() {
 	}
 }
 
+func canAliasTitleFallback(job uploadJob, existing *store.CachedTrack) bool {
+	if existing == nil {
+		return false
+	}
+	if !store.VersionModifiersCompatible(job.cached.Name, existing.Title) {
+		return false
+	}
+	if job.cached.Duration > 0 && existing.DurationSec > 0 {
+		diff := int(job.cached.Duration) - int(existing.DurationSec)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 15 {
+			return false
+		}
+	}
+	if !store.TitleMatchesForFallback(job.cached.Name, existing.Title) {
+		return false
+	}
+	if !store.ArtistCompatibleForTitleFallback(existing.Artist, job.cached.Channel) {
+		return false
+	}
+	return true
+}
+
 func (u *ChannelUploader) processJob(job uploadJob) {
 	if store.Instance != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existing, matchedBy, _ := store.Instance.FindCachedTrackMatch(ctx, job.cached.TrackID, job.cached.Name, job.cached.Channel)
 		cancel()
+		if matchedBy == "title_fallback" && existing != nil && job.cached.Duration > 0 && existing.DurationSec > 0 {
+			diff := int(job.cached.Duration) - int(existing.DurationSec)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 20 {
+				existing = nil
+			}
+		}
 		if existing != nil && existing.ChannelID != 0 && (existing.MessageID > 0 || existing.FileID != "") {
 			slog.Info("[CacheUpload]", "action", "skipped_duplicate", "matched_by", matchedBy, "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", existing.ChannelID, "message_id", existing.MessageID)
 			if existing.Artist == "" && job.cached.Channel != "" || (existing.DurationSec == 0 && job.cached.Duration > 0) {
@@ -447,7 +481,8 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 				})
 				cancelEnrich()
 			}
-			if existing.TrackKey != job.trackKey {
+			shouldAlias := existing.TrackKey != job.trackKey && (matchedBy != "title_fallback" || canAliasTitleFallback(job, existing))
+			if shouldAlias {
 				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = store.Instance.UpsertCachedTrack(aliasCtx, &store.CachedTrack{
 					TrackKey:    job.trackKey,
@@ -608,7 +643,17 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 		slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", "miss", "channel_id", config.CacheChannelID, "message_id", 0)
 		return "", false
 	}
-	slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", matchedBy, "channel_id", rec.ChannelID, "message_id", rec.MessageID)
+	slog.Info("[CacheLookup]", "track_key", reqKey, "meta_key", metaKey, "matched_by", matchedBy, "channel_id", rec.ChannelID, "message_id", rec.MessageID, "cached_title", rec.Title, "cached_artist", rec.Artist)
+	if matchedBy == "title_fallback" && cached.Duration > 0 && rec.DurationSec > 0 {
+		diff := int(cached.Duration) - int(rec.DurationSec)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 20 {
+			slog.Warn("[CacheLookup]", "track_key", reqKey, "matched_by", "title_fallback_rejected_duration", "req_duration", cached.Duration, "cached_duration", rec.DurationSec, "diff_sec", diff)
+			return "", false
+		}
+	}
 
 	dlCtx, cancel := context.WithTimeout(ctx, channelDownloadTimeout)
 	defer cancel()

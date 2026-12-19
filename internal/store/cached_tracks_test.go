@@ -195,3 +195,68 @@ func TestQueryTrackMappingRejectsMismatchedOrShortQueries(t *testing.T) {
 		t.Fatalf("expected matching query_index entry to hit, got %+v err=%v", got, err)
 	}
 }
+
+func TestVersionModifiersAndTitleFirstMatching(t *testing.T) {
+	ctx := context.Background()
+	prev := Instance
+	defer func() { Instance = prev }()
+	if _, err := InitFileCacheIndex(filepath.Join(t.TempDir(), "cache_index.json")); err != nil {
+		t.Fatalf("InitFileCacheIndex: %v", err)
+	}
+
+	// 1) Original query rejects Remix/Slowed/Cover.
+	for _, badTitle := range []string{"Tum Hi Ho (Remix)", "Tum Hi Ho Slowed + Reverb", "Tum Hi Ho Cover"} {
+		if QueryMatchesTitle("tum hi ho", badTitle, "Arijit Singh") {
+			t.Fatalf("expected original query to reject %q", badTitle)
+		}
+	}
+
+	// 2) Explicit remix query matches Remix and rejects Original.
+	if !QueryMatchesTitle("tum hi ho remix", "Tum Hi Ho (Remix)", "DJ") {
+		t.Fatal("expected remix query to match Remix title")
+	}
+	if QueryMatchesTitle("tum hi ho remix", "Tum Hi Ho", "Arijit Singh") {
+		t.Fatal("expected remix query to reject Original title")
+	}
+
+	// 3) Artist-only match must NOT validate unrelated title.
+	if QueryMatchesTitle("arijit singh tum hi ho", "Kesariya - Arijit Singh", "Arijit Singh") {
+		t.Fatal("expected artist-only overlap to be rejected")
+	}
+
+	// 4) Legitimate Hindi/English queries & punctuation variations pass cleanly.
+	if !QueryMatchesTitle("KK | Zara Sa", "Zara Sa", "KK") {
+		t.Fatal("expected 'KK | Zara Sa' to match title='Zara Sa', artist='KK'")
+	}
+	if !QueryMatchesTitle("Kesariya - Brahmastra", "Kesariya - Brahmastra", "Arijit Singh") {
+		t.Fatal("expected 'Kesariya - Brahmastra' to match cleanly")
+	}
+	if !QueryMatchesTitle("Tum Hi Ho Arijit Singh", "Tum Hi Ho", "Arijit Singh") {
+		t.Fatal("expected 'Tum Hi Ho Arijit Singh' to match title='Tum Hi Ho', artist='Arijit Singh'")
+	}
+
+	// 5) SaveQueryTrackMapping refuses to persist mismatched or <3 char queries.
+	_ = Instance.SaveQueryTrackMapping(ctx, "zara zara", "badVid", "Omkar Singh", "Unknown", 200, "", "YouTube")
+	_ = Instance.SaveQueryTrackMapping(ctx, "ok", "shortVid", "Ok Track", "Artist", 120, "", "YouTube")
+	idx := Instance.ensureCacheIndex()
+	idx.mu.RLock()
+	_, savedBad := idx.byKey[NormalizeSearchQueryKey("zara zara")]
+	_, savedShort := idx.byKey[NormalizeSearchQueryKey("ok")]
+	idx.mu.RUnlock()
+	if savedBad || savedShort {
+		t.Fatalf("expected SaveQueryTrackMapping to refuse mismatched/short entries (savedBad=%v savedShort=%v)", savedBad, savedShort)
+	}
+
+	// 6) title_fallback rejects Remix when Original requested & rejects non-overlapping artist.
+	_ = Instance.UpsertCachedTrack(ctx, &CachedTrack{
+		TrackKey:  "id:remix-1",
+		Title:     "Zara Sa (Remix)",
+		Artist:    "KK",
+		ChannelID: -1001,
+		MessageID: 10,
+		FileID:    "f10",
+	})
+	if rec, reason, _ := Instance.FindCachedTrackMatch(ctx, "other-id", "Zara Sa", "KK"); rec != nil {
+		t.Fatalf("expected title_fallback to reject Remix for original title, got rec=%+v reason=%q", rec, reason)
+	}
+}

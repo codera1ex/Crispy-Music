@@ -435,3 +435,28 @@ func TestBuildYtdlpParamsOptimized(t *testing.T) {
 		t.Fatalf("expected webm-first audio format selector in yt-dlp params: %v", params)
 	}
 }
+
+func TestTypeTubeRelevanceGuardAndSearchCandidateRanking(t *testing.T) {
+	// TypeTube returning an unrelated or remix track must be rejected with exact reason.
+	if reason, ok := validateTypeTubeSearchResult("tum hi ho", utils.GetUrlTrack{Id: "1", Title: "Tum Hi Ho (Remix)", Channel: "DJ"}); ok || reason != "incompatible_version_modifier" {
+		t.Fatalf("expected incompatible_version_modifier rejection, got ok=%v reason=%q", ok, reason)
+	}
+	if reason, ok := validateTypeTubeSearchResult("tum hi ho", utils.GetUrlTrack{Id: "2", Title: "Omkar Singh Mashup", Channel: "Someone"}); ok || reason == "" {
+		t.Fatalf("expected unrelated TypeTube track rejected, got ok=%v reason=%q", ok, reason)
+	}
+
+	// Hard-reject incompatible version modifiers & rank exact/title-first candidate #1.
+	cands := []utils.GetUrlTrack{
+		{Id: "remix", Title: "Tum Hi Ho (Remix)", Channel: "Arijit Singh"},
+		{Id: "slowed", Title: "Tum Hi Ho Slowed + Reverb", Channel: "LoFi"},
+		{Id: "artistOnly", Title: "Kesariya", Channel: "Arijit Singh"},
+		{Id: "exact", Title: "Tum Hi Ho", Channel: "Arijit Singh"},
+	}
+	ranked := filterAndRankSearchCandidates("tum hi ho", cands)
+	if len(ranked) != 2 {
+		t.Fatalf("expected remix & slowed hard-rejected leaving 2 candidates, got %d (%+v)", len(ranked), ranked)
+	}
+	if ranked[0].Id != "exact" {
+		t.Fatalf("expected exact title match ranked #1, got %+v", ranked[0])
+	}
+}

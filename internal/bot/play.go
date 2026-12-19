@@ -296,6 +296,7 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 	}
 
 	song := searchResult.Results[0]
+	slog.Info("[Play] Selected search track", "chat_id", chatId, "query", rawQuery, "track_id", song.Id, "title", song.Title, "artist", song.Channel)
 	if store.Instance != nil && rawQuery != "" && song.Id != "" {
 		_ = store.Instance.SaveQueryTrackMapping(context.Background(), rawQuery, song.Id, song.Title, song.Channel, song.Duration, song.Thumbnail, string(song.Platform))
 	}

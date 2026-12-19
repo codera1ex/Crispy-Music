@@ -8,7 +8,9 @@ package stream
 
 import (
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
+	"sort"
 	"time"
 
 	"context"
@@ -142,13 +144,57 @@ func (y *youTubeData) getInfo() (*utils.PlatformTracks, error) {
 	return nil, errors.New("no video or playlist results were found")
 }
 
+func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack) []utils.GetUrlTrack {
+	type scoredTrack struct {
+		track utils.GetUrlTrack
+		score int
+	}
+	scored := make([]scoredTrack, 0, len(candidates))
+	for _, cand := range candidates {
+		sc, ok := store.ScoreSearchCandidate(query, cand.Title, cand.Channel)
+		if !ok {
+			continue
+		}
+		scored = append(scored, scoredTrack{track: cand, score: sc})
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		return scored[i].score > scored[j].score
+	})
+	out := make([]utils.GetUrlTrack, len(scored))
+	for i, s := range scored {
+		out[i] = s.track
+	}
+	return out
+}
+
+func validateTypeTubeSearchResult(query string, track utils.GetUrlTrack) (string, bool) {
+	if !store.VersionModifiersCompatible(query, track.Title) {
+		return "incompatible_version_modifier", false
+	}
+	if !store.QueryMatchesTitle(query, track.Title, track.Channel) {
+		return "title_mismatch", false
+	}
+	return "", true
+}
+
 func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 	if y.isValid() {
 		return y.getInfo()
 	}
 
-	if tracks, ok := tryTypeTubeSearch(y.Query, 10); ok {
-		return &utils.PlatformTracks{Results: tracks}, nil
+	if tracks, ok := tryTypeTubeSearch(y.Query, 10); ok && len(tracks) > 0 {
+		if reason, valid := validateTypeTubeSearchResult(y.Query, tracks[0]); valid {
+			return &utils.PlatformTracks{Results: tracks}, nil
+		} else {
+			slog.Warn("[TypeTube] Search result rejected by relevance guard",
+				"query", y.Query,
+				"track_id", tracks[0].Id,
+				"title", tracks[0].Title,
+				"artist", tracks[0].Channel,
+				"reason", reason,
+				"fallback_provider", "youtube_music",
+			)
+		}
 	}
 
 	tracks, err := searchYouTubeMusic(context.Background(), y.Query, 10)
@@ -156,7 +202,8 @@ func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 		return nil, err
 	}
 
-	return &utils.PlatformTracks{Results: tracks}, nil
+	ranked := filterAndRankSearchCandidates(y.Query, tracks)
+	return &utils.PlatformTracks{Results: ranked}, nil
 }
 
 func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {

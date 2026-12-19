@@ -556,3 +556,49 @@ func waitUploaderIdle(t *testing.T, u *ChannelUploader) {
 		t.Fatal("channel uploader did not go idle")
 	}
 }
+
+func TestTitleFallbackDurationRejectAndConservativeAliasing(t *testing.T) {
+	prevDB := store.Instance
+	defer func() { store.Instance = prevDB }()
+	if _, err := store.InitFileCacheIndex(filepath.Join(t.TempDir(), "cache_index.json")); err != nil {
+		t.Fatalf("InitFileCacheIndex: %v", err)
+	}
+	prevChan := config.CacheChannelID
+	config.CacheChannelID = -1005686199439
+	defer func() { config.CacheChannelID = prevChan }()
+
+	_ = store.Instance.UpsertCachedTrack(context.Background(), &store.CachedTrack{
+		TrackKey:    "id:orig1",
+		Title:       "Zara Sa",
+		Artist:      "KK",
+		DurationSec: 300,
+		ChannelID:   config.CacheChannelID,
+		MessageID:   99,
+		FileID:      "f99",
+	})
+
+	// Duration diff > 20s must reject title_fallback in TryDownloadFromCacheChannel.
+	if path, ok := TryDownloadFromCacheChannel(context.Background(), &utils.PlayerCache{
+		TrackID:  "other-id",
+		Name:     "Zara Sa",
+		Channel:  "KK",
+		Duration: 250,
+	}, &td.Client{}); ok || path != "" {
+		t.Fatalf("expected >20s duration mismatch to reject title_fallback, got ok=%v path=%q", ok, path)
+	}
+
+	// Conservative cross-ID aliasing checks.
+	existing := &store.CachedTrack{Title: "Zara Sa", Artist: "KK", DurationSec: 300}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "KK", Duration: 280}}, existing) {
+		t.Fatal("expected >15s duration diff to skip cross-ID aliasing")
+	}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa (Remix)", Channel: "KK", Duration: 300}}, existing) {
+		t.Fatal("expected incompatible version modifier to skip cross-ID aliasing")
+	}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "Other Singer", Duration: 300}}, existing) {
+		t.Fatal("expected incompatible artist to skip cross-ID aliasing")
+	}
+	if !canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "KK", Duration: 305}}, existing) {
+		t.Fatal("expected compatible <=15s title+artist+version to allow cross-ID aliasing")
+	}
+}

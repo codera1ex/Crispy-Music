@@ -334,13 +334,90 @@ func pickPreferredTrack(list []*CachedTrack) *CachedTrack {
 	return fallback
 }
 
-func artistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
-	ra := strings.ToLower(strings.TrimSpace(recArtist))
-	qa := strings.ToLower(strings.TrimSpace(queryArtist))
-	if ra == "" || qa == "" {
+func tokenizeAlnum(s string) []string {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return nil
+	}
+	lower = strings.ReplaceAll(lower, "lo-fi", "lofi")
+	var tokens []string
+	var cur strings.Builder
+	for _, r := range lower {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cur.WriteRune(r)
+		} else if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+var versionModifierTokens = map[string]struct{}{
+	"remix":        {},
+	"slowed":       {},
+	"reverb":       {},
+	"sped":         {},
+	"lofi":         {},
+	"8d":           {},
+	"karaoke":      {},
+	"instrumental": {},
+	"cover":        {},
+	"live":         {},
+	"unplugged":    {},
+	"mashup":       {},
+	"dj":           {},
+}
+
+func extractVersionModifiers(s string) map[string]struct{} {
+	mods := make(map[string]struct{})
+	for _, tok := range tokenizeAlnum(s) {
+		if _, ok := versionModifierTokens[tok]; ok {
+			mods[tok] = struct{}{}
+		}
+	}
+	return mods
+}
+
+// VersionModifiersCompatible returns true iff requested and candidate carry the exact same version modifiers.
+func VersionModifiersCompatible(requested, candidate string) bool {
+	reqMods := extractVersionModifiers(requested)
+	candMods := extractVersionModifiers(candidate)
+	if len(reqMods) != len(candMods) {
+		return false
+	}
+	for k := range reqMods {
+		if _, ok := candMods[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ArtistCompatibleForTitleFallback checks normalized alphanumeric token overlap when both artists are non-empty.
+func ArtistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
+	ra := tokenizeAlnum(recArtist)
+	qa := tokenizeAlnum(queryArtist)
+	if len(ra) == 0 || len(qa) == 0 {
 		return true
 	}
-	return ra == qa || strings.Contains(ra, qa) || strings.Contains(qa, ra)
+	rSet := make(map[string]bool, len(ra))
+	for _, tok := range ra {
+		rSet[tok] = true
+	}
+	for _, tok := range qa {
+		if rSet[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+func artistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
+	return ArtistCompatibleForTitleFallback(recArtist, queryArtist)
 }
 
 // EnsureCachedTracksIndexes is retained as a no-op now that cached tracks live in the VPS file index.
@@ -367,46 +444,153 @@ func NormalizeSearchQueryKey(query string) string {
 	return "query:" + strings.Join(fields, " ")
 }
 
-// QueryMatchesTitle checks whether a cached track's title/artist reasonably shares the primary query tokens.
+func tokenMatchesList(qt string, tokens []string, set map[string]bool) bool {
+	if set[qt] {
+		return true
+	}
+	if len(qt) < 4 {
+		return false
+	}
+	for _, tok := range tokens {
+		if len(tok) >= 4 && (strings.Contains(tok, qt) || strings.Contains(qt, tok)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ScoreSearchCandidate hard-rejects incompatible version modifiers and scores a search candidate title-first.
+func ScoreSearchCandidate(query, title, artist string) (int, bool) {
+	if !VersionModifiersCompatible(query, title) {
+		return 0, false
+	}
+	qTokens := tokenizeAlnum(query)
+	tTokens := tokenizeAlnum(title)
+	aTokens := tokenizeAlnum(artist)
+	if len(qTokens) == 0 || len(tTokens) == 0 {
+		return 0, false
+	}
+
+	tSet := make(map[string]bool, len(tTokens))
+	for _, tok := range tTokens {
+		tSet[tok] = true
+	}
+	aSet := make(map[string]bool, len(aTokens))
+	for _, tok := range aTokens {
+		aSet[tok] = true
+	}
+
+	score := 0
+	if strings.Join(qTokens, " ") == strings.Join(tTokens, " ") {
+		score += 1000
+	}
+	titleMatched := 0
+	for _, qt := range qTokens {
+		if tokenMatchesList(qt, tTokens, tSet) {
+			titleMatched++
+			score += 100
+			if len(qt) >= 4 {
+				score += 20
+			}
+		} else if tokenMatchesList(qt, aTokens, aSet) {
+			score += 25
+		}
+	}
+	if titleMatched == len(qTokens) {
+		score += 200
+	}
+	if extra := len(tTokens) - titleMatched; extra > 0 {
+		score -= extra * 5
+	}
+	return score, true
+}
+
+// TitleMatchesForFallback checks strong normalized title compatibility and version-modifier parity.
+func TitleMatchesForFallback(requestedTitle, candidateTitle string) bool {
+	if !VersionModifiersCompatible(requestedTitle, candidateTitle) {
+		return false
+	}
+	rTokens := tokenizeAlnum(requestedTitle)
+	cTokens := tokenizeAlnum(candidateTitle)
+	if len(rTokens) == 0 || len(cTokens) == 0 {
+		return false
+	}
+	cSet := make(map[string]bool, len(cTokens))
+	for _, tok := range cTokens {
+		cSet[tok] = true
+	}
+	matched := 0
+	for _, rt := range rTokens {
+		if tokenMatchesList(rt, cTokens, cSet) {
+			matched++
+		}
+	}
+	if len(rTokens) <= 2 {
+		return matched == len(rTokens)
+	}
+	return matched*4 >= len(rTokens)*3 && matched >= 2
+}
+
+// QueryMatchesTitle checks whether a cached track's title/artist matches the query with title-first priority.
 func QueryMatchesTitle(query, title, artist string) bool {
 	trimmed := strings.TrimSpace(query)
 	if len(trimmed) < 3 {
 		return false
 	}
-	qNorm := strings.TrimPrefix(NormalizeSearchQueryKey(trimmed), "query:")
-	if qNorm == "" {
+	if !VersionModifiersCompatible(trimmed, title) {
 		return false
 	}
-	qTokens := strings.Fields(qNorm)
-	if len(qTokens) == 0 {
+	qTokens := tokenizeAlnum(trimmed)
+	tTokens := tokenizeAlnum(title)
+	aTokens := tokenizeAlnum(artist)
+	if len(qTokens) == 0 || len(tTokens) == 0 {
 		return false
-	}
-	haystack := strings.TrimPrefix(NormalizeSearchQueryKey(title+" "+artist), "query:")
-	if haystack == "" {
-		return false
-	}
-	hSet := make(map[string]bool)
-	for _, tok := range strings.Fields(haystack) {
-		hSet[tok] = true
 	}
 
-	matched := 0
-	hasLongMatch := false
+	tSet := make(map[string]bool, len(tTokens))
+	for _, tok := range tTokens {
+		tSet[tok] = true
+	}
+	aSet := make(map[string]bool, len(aTokens))
+	for _, tok := range aTokens {
+		aSet[tok] = true
+	}
+
+	titleMatched := 0
+	overallMatched := 0
+	hasLongTitleMatch := false
+	hasLongQueryTok := false
 	for _, qt := range qTokens {
-		if hSet[qt] || strings.Contains(haystack, qt) {
-			matched++
+		if len(qt) >= 3 {
+			hasLongQueryTok = true
+		}
+		inTitle := tokenMatchesList(qt, tTokens, tSet)
+		inArtist := tokenMatchesList(qt, aTokens, aSet)
+		if inTitle {
+			titleMatched++
 			if len(qt) >= 3 {
-				hasLongMatch = true
+				hasLongTitleMatch = true
 			}
 		}
+		if inTitle || inArtist {
+			overallMatched++
+		}
 	}
-	if !hasLongMatch {
+
+	if titleMatched == 0 {
+		return false
+	}
+	if hasLongQueryTok && !hasLongTitleMatch {
 		return false
 	}
 	if len(qTokens) <= 2 {
-		return matched == len(qTokens)
+		return titleMatched == len(qTokens)
 	}
-	return matched*2 >= len(qTokens) && matched >= 2
+	// 3+ word queries: >=75% overall coverage AND meaningful title overlap (not artist-only).
+	if overallMatched*4 < len(qTokens)*3 || overallMatched < 2 {
+		return false
+	}
+	return titleMatched >= 2 || (titleMatched >= 1 && titleMatched*2 >= len(tTokens))
 }
 
 // GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.
@@ -434,6 +618,12 @@ func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*Cach
 
 // SaveQueryTrackMapping persists a normalized search query -> videoID/metadata mapping on disk.
 func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, title, artist string, durationSec int32, thumbnail, platform string) error {
+	if len(strings.TrimSpace(query)) < 3 {
+		return nil
+	}
+	if !QueryMatchesTitle(query, title, artist) {
+		return nil
+	}
 	key := NormalizeSearchQueryKey(query)
 	vid := strings.TrimSpace(videoID)
 	if db == nil || key == "" || vid == "" {
@@ -547,10 +737,10 @@ func (db *Database) FindCachedTrackMatch(ctx context.Context, trackID, title, ar
 			if err != nil {
 				return nil, "miss", err
 			}
-			if isActiveCachedTrack(rec) && artistCompatibleForTitleFallback(rec.Artist, artist) {
+			if isActiveCachedTrack(rec) && VersionModifiersCompatible(title, rec.Title) && artistCompatibleForTitleFallback(rec.Artist, artist) {
 				return rec, "title_fallback", nil
 			}
-			if rec != nil && fallback == nil && artistCompatibleForTitleFallback(rec.Artist, artist) {
+			if rec != nil && fallback == nil && VersionModifiersCompatible(title, rec.Title) && artistCompatibleForTitleFallback(rec.Artist, artist) {
 				fallback = rec
 				fallbackReason = "title_fallback"
 			}
@@ -562,7 +752,7 @@ func (db *Database) FindCachedTrackMatch(ctx context.Context, trackID, title, ar
 			var titleMatches []*CachedTrack
 			for _, v := range titleVariantsForIndex(title) {
 				for _, cand := range idx.byTitleClean[v] {
-					if cand != nil && artistCompatibleForTitleFallback(cand.Artist, artist) {
+					if cand != nil && VersionModifiersCompatible(title, cand.Title) && artistCompatibleForTitleFallback(cand.Artist, artist) {
 						titleMatches = append(titleMatches, cand)
 					}
 				}
