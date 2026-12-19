@@ -257,6 +257,19 @@ func extractSearchQueryFromCommand(text string) string {
 func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
 	rawQuery := extractSearchQueryFromCommand(m.Text())
 
+	if stream.IsMoodPlaylistQuery(rawQuery) {
+		tMood := time.Now()
+		moodTracks, moodErr := stream.SearchMoodPlaylist(context.Background(), rawQuery, 9, int(config.SongDurationLimit))
+		slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", time.Since(tMood).Milliseconds(), "source", "mood_playlist", "tracks", len(moodTracks))
+		if moodErr == nil && len(moodTracks) >= 2 {
+			err := handleMultipleTracks(c, m, updater, moodTracks, chatId, force)
+			if err == nil {
+				web.SetAutoplay(c, chatId, true)
+			}
+			return err
+		}
+	}
+
 	if store.Instance != nil && rawQuery != "" {
 		if rec, qErr := store.Instance.GetQueryTrackMapping(context.Background(), rawQuery); qErr == nil && rec != nil && rec.FileID != "" {
 			platform := rec.Platform

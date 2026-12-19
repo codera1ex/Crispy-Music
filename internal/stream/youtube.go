@@ -465,5 +465,8 @@ func (y *youTubeData) getRecommendations(ctx context.Context, rawURL string) (*u
 		return nil, errors.New("no valid YouTube video ID found for recommendations")
 	}
 
+	if res, err := GetYouTubeMixPlaylist(ctx, "RDAMVM"+videoID); err == nil && res != nil && len(res.Results) >= 3 {
+		return res, nil
+	}
 	return GetYouTubeMixPlaylist(ctx, "RD"+videoID)
 }
