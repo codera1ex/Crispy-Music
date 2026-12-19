@@ -7,15 +7,15 @@
 package web
 
 import (
+	"context"
+	"fmt"
 	"github.com/codera1ex/crispy-music/internal/assistant"
-	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
-	"context"
-	"fmt"
 	"html"
 	"log/slog"
 	"math/rand"
@@ -127,15 +127,21 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	transitionID := activeRoom.transitionID
 	activeRoom.cancelTrackEndTimerLocked()
 
-	if activeRoom.handoverPending && HubInstance.CountActiveMusicListeners(chatID) == 0 {
+	hasUpcoming := room.ChatCache.GetUpcomingTrack(chatID) != nil
+	if activeRoom.handoverPending && activeRoom.vcMuted && fromTrackID != "" && !hasUpcoming && HubInstance.CountActiveMusicListeners(chatID) == 0 {
 		activeRoom.isTransitioning = false
 		activeRoom.mu.Unlock()
+		slog.Info("[Playback] Stopping room from playNextForTrack", "chat_id", chatID, "reason", "handover_pending", "from_track_id", fromTrackID)
 		Manager.Stop(bot, chatID)
 		return nil
+	}
+	if fromTrackID == "" && !activeRoom.vcMuted && !activeRoom.vcBanned {
+		activeRoom.handoverPending = false
 	}
 	if activeRoom.activeEngine == session.EngineWebApp && activeRoom.hadMiniAppListeners && HubInstance.CountActiveMusicListeners(chatID) == 0 {
 		activeRoom.isTransitioning = false
 		activeRoom.mu.Unlock()
+		slog.Info("[Playback] Stopping room from playNextForTrack", "chat_id", chatID, "reason", "webapp_no_listeners", "from_track_id", fromTrackID)
 		Manager.Stop(bot, chatID)
 		return nil
 	}

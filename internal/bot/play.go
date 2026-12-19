@@ -242,11 +242,20 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	return startResolvedPlayback(c, m, updater, chatId, &saveCache, force)
 }
 
-func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
-	rawQuery := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(m.Text(), "/play"), "/fplay"))
-	if idx := strings.IndexByte(rawQuery, ' '); idx >= 0 && strings.HasPrefix(rawQuery, "@") {
-		rawQuery = strings.TrimSpace(rawQuery[idx+1:])
+func extractSearchQueryFromCommand(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return trimmed
 	}
+	idx := strings.IndexAny(trimmed, " \t\r\n")
+	if idx < 0 {
+		return ""
+	}
+	return strings.TrimSpace(trimmed[idx+1:])
+}
+
+func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper *stream.DlWrapper, chatId int64, force bool) error {
+	rawQuery := extractSearchQueryFromCommand(m.Text())
 
 	if store.Instance != nil && rawQuery != "" {
 		if rec, qErr := store.Instance.GetQueryTrackMapping(context.Background(), rawQuery); qErr == nil && rec != nil && rec.FileID != "" {

@@ -167,3 +167,31 @@ func TestImportedVariantsPrefixAndTitleFallbackMerge(t *testing.T) {
 		t.Fatalf("expected merged metadata with preserved message_id=203, got %+v", merged)
 	}
 }
+
+func TestQueryTrackMappingRejectsMismatchedOrShortQueries(t *testing.T) {
+	ctx := context.Background()
+	prev := Instance
+	defer func() { Instance = prev }()
+
+	if _, err := InitFileCacheIndex(filepath.Join(t.TempDir(), "cache_index.json")); err != nil {
+		t.Fatalf("InitFileCacheIndex: %v", err)
+	}
+
+	// Poisoned entry: query "zara zara" -> unrelated title "Omkar Singh"
+	_ = Instance.SaveQueryTrackMapping(ctx, "zara zara", "badVid1", "Omkar Singh", "Unknown", 200, "", "YouTube")
+	if got, err := Instance.GetQueryTrackMapping(ctx, "zara zara"); err != nil || got != nil {
+		t.Fatalf("expected mismatched query_index entry rejected, got %+v err=%v", got, err)
+	}
+
+	// Short query (< 3 chars) must bypass query_index even if saved.
+	_ = Instance.SaveQueryTrackMapping(ctx, "hi", "short1", "Hi Song", "Artist", 120, "", "YouTube")
+	if got, err := Instance.GetQueryTrackMapping(ctx, "hi"); err != nil || got != nil {
+		t.Fatalf("expected short query (<3 chars) to bypass query_index, got %+v err=%v", got, err)
+	}
+
+	// Valid matching entry hits cleanly.
+	_ = Instance.SaveQueryTrackMapping(ctx, "kesariya brahmastra", "kes1", "Kesariya - Brahmastra", "Arijit Singh", 268, "", "YouTube")
+	if got, err := Instance.GetQueryTrackMapping(ctx, "kesariya brahmastra"); err != nil || got == nil || got.FileID != "kes1" {
+		t.Fatalf("expected matching query_index entry to hit, got %+v err=%v", got, err)
+	}
+}

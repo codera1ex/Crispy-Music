@@ -367,8 +367,53 @@ func NormalizeSearchQueryKey(query string) string {
 	return "query:" + strings.Join(fields, " ")
 }
 
+// QueryMatchesTitle checks whether a cached track's title/artist reasonably shares the primary query tokens.
+func QueryMatchesTitle(query, title, artist string) bool {
+	trimmed := strings.TrimSpace(query)
+	if len(trimmed) < 3 {
+		return false
+	}
+	qNorm := strings.TrimPrefix(NormalizeSearchQueryKey(trimmed), "query:")
+	if qNorm == "" {
+		return false
+	}
+	qTokens := strings.Fields(qNorm)
+	if len(qTokens) == 0 {
+		return false
+	}
+	haystack := strings.TrimPrefix(NormalizeSearchQueryKey(title+" "+artist), "query:")
+	if haystack == "" {
+		return false
+	}
+	hSet := make(map[string]bool)
+	for _, tok := range strings.Fields(haystack) {
+		hSet[tok] = true
+	}
+
+	matched := 0
+	hasLongMatch := false
+	for _, qt := range qTokens {
+		if hSet[qt] || strings.Contains(haystack, qt) {
+			matched++
+			if len(qt) >= 3 {
+				hasLongMatch = true
+			}
+		}
+	}
+	if !hasLongMatch {
+		return false
+	}
+	if len(qTokens) <= 2 {
+		return matched == len(qTokens)
+	}
+	return matched*2 >= len(qTokens) && matched >= 2
+}
+
 // GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.
 func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*CachedTrack, error) {
+	if len(strings.TrimSpace(query)) < 3 {
+		return nil, nil
+	}
 	key := NormalizeSearchQueryKey(query)
 	if db == nil || key == "" {
 		return nil, nil
@@ -378,6 +423,9 @@ func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*Cach
 	rec := idx.byKey[key]
 	idx.mu.RUnlock()
 	if rec == nil || strings.TrimSpace(rec.FileID) == "" {
+		return nil, nil
+	}
+	if !QueryMatchesTitle(query, rec.Title, rec.Artist) {
 		return nil, nil
 	}
 	cp := *rec
