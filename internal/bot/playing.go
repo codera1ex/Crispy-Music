@@ -262,17 +262,19 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 
 	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
 
-	caption := fmt.Sprintf(
-		"🎀 <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
-			"🩶 <b>𝐓ɩttɭ𝛆 » :</b> %s\n"+
-			"🪐 <b>𝐃ʋɽɑʈɩσŋ » :</b> %s\n"+
-			"🎧 <b>𝐁ɣ » :</b> %s\n\n"+
-			"🎀 <b>𝐏ᴏᴡєʀєᴅ 𝐁ɣ ➛</b> @pplitsme",
-		queuePos,
-		title,
-		durText,
-		requester,
-	)
+	
+caption := fmt.Sprintf(
+    "<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
+    "<tg-emoji emoji-id=\"6138459571175296276\"> </tg-emoji> <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
+    "<tg-emoji emoji-id=\"6147798595308359273\"> </tg-emoji> <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
+    "<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝐵𝑦 » :</b> %s\n\n"+
+    "<tg-emoji emoji-id=\"5269588370094310578\"> </tg-emoji> <b>𝑃𝑜𝑤𝑒𝑟𝑒𝑑 𝐵𝑦 ➛</b> @pplitsme",
+    queuePos,
+    title,
+    durText,
+    requester,
+)
+
 
 	_, botUsername := botIdentity(c)
 	paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
@@ -298,10 +300,10 @@ func buildNowPlayingCaption(chatID int64, song *utils.PlayerCache) string {
 	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
 
 	return fmt.Sprintf(
-		"🎧 <b>𝓢𝓽𝓪𝓻𝓽𝓮𝓭 𝓢𝓽𝓻𝓮𝓪𝓶𝓲𝓷𝓰</b>\n\n"+
-			"✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
-			"✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s",
+		"❄ <b>𝑆𝑡𝑎𝑟𝑡𝑒𝑑 𝑆𝑡𝑟𝑒𝑎𝑚𝑖𝑛𝑔</b>\n\n"+
+			"✦ <b>𝑇𝑖𝑡𝑙𝑒 :-</b> %s\n"+
+			"✦ <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 :-</b> %s\n"+
+			"✦ <b>𝑅𝑒𝑞𝑢𝑒𝑠𝑡𝑒𝑑 𝑏𝑦 :-</b> %s",
 		title,
 		durTag,
 		requester,
