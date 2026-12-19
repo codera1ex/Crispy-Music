@@ -260,10 +260,10 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 
 	caption := fmt.Sprintf(
 		"🎀 <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
-			"🩶 <b>𝐓ɩttɭ𝛆 » :</b> %s\n"+
-			"🪐 <b>𝐃ʋɽɑʈɩσŋ » :</b> %s\n"+
-			"🎧 <b>𝐁ɣ » :</b> %s\n\n"+
-			"🎀 <b>𝐏ᴏᴡєʀєᴅ 𝐁ɣ ➛</b> @pplitsme",
+			"🩶 <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
+			"🪐 <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
+			"🎧 <b>𝐵𝑦 » :</b> %s\n\n"+
+			"🎀 <b>𝑃𝑜𝑤𝑒𝑟𝑒𝑑 𝐵𝑦 ➛</b> @pplitsme",
 		queuePos,
 		title,
 		durText,
