@@ -730,4 +730,47 @@ def test_expired_invite_returns_invite_hash_expired_400() -> None:
         assert "INVITE_HASH_EXPIRED" in body["error"]
 
 
+def test_assistant_muted_only_when_muted_by_admin() -> None:
+    class Participant:
+        def __init__(self, user_id: int, muted: bool, muted_by_admin: bool) -> None:
+            self.user_id = user_id
+            self.muted = muted
+            self.muted_by_admin = muted_by_admin
+
+    class MuteCalls(FakeCalls):
+        def __init__(self) -> None:
+            super().__init__()
+            self.admin_muted = False
+
+        async def get_participants(self, chat_id: int):
+            return [
+                Participant(user_id=9001, muted=True, muted_by_admin=self.admin_muted),
+                Participant(user_id=42, muted=False, muted_by_admin=False),
+            ]
+
+    calls = MuteCalls()
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (FakeClient(self_id=9001), calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        r1 = client.get("/vc/participants", headers={"Authorization": "Bearer tok"}, params={"assistantId": "assistant-1", "chatId": -100123456})
+        assert r1.status_code == 200
+        assert r1.json()["assistantMuted"] is False
+
+        calls.admin_muted = True
+        r2 = client.get("/vc/participants", headers={"Authorization": "Bearer tok"}, params={"assistantId": "assistant-1", "chatId": -100123456})
+        assert r2.status_code == 200
+        assert r2.json()["assistantMuted"] is True
+
+
 

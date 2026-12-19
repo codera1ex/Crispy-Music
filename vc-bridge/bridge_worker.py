@@ -295,7 +295,7 @@ class BridgeWorker:
         for p in participants:
             pid = int(getattr(p, "user_id", 0) or getattr(p, "peer_id", 0) or 0)
             if entry.user_id and pid == entry.user_id:
-                assistant_muted = bool(getattr(p, "muted", False) or getattr(p, "muted_by_admin", False))
+                assistant_muted = bool(getattr(p, "muted_by_admin", False))
                 continue
             count += 1
         return count, assistant_muted
