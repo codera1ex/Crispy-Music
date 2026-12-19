@@ -150,10 +150,26 @@ func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack)
 		score int
 	}
 	scored := make([]scoredTrack, 0, len(candidates))
-	for _, cand := range candidates {
+	for idx, cand := range candidates {
 		sc, ok := store.ScoreSearchCandidate(query, cand.Title, cand.Channel)
 		if !ok {
 			continue
+		}
+		// YouTube Music returns results ordered by popularity & relevance;
+		// boost top-ranked relevant candidates so official popular tracks win.
+		if sc > 0 {
+			switch idx {
+			case 0:
+				sc += 150
+			case 1:
+				sc += 100
+			case 2:
+				sc += 60
+			case 3:
+				sc += 30
+			case 4:
+				sc += 15
+			}
 		}
 		scored = append(scored, scoredTrack{track: cand, score: sc})
 	}
