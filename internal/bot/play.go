@@ -262,9 +262,22 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 		moodTracks, moodErr := stream.SearchMoodPlaylist(context.Background(), rawQuery, 9, int(config.SongDurationLimit))
 		slog.Info("[PlaybackTiming]", "chat_id", chatId, "search_ms", time.Since(tMood).Milliseconds(), "source", "mood_playlist", "tracks", len(moodTracks))
 		if moodErr == nil && len(moodTracks) >= 2 {
-			err := handleMultipleTracks(c, m, updater, moodTracks, chatId, force)
+			var nextPrepared []*utils.PlayerCache
+			for _, tr := range moodTracks[1:] {
+				platform := tr.Platform
+				if platform == "" {
+					platform = utils.YouTube
+				}
+				nextPrepared = append(nextPrepared, &utils.PlayerCache{
+					Name: tr.Title, TrackID: tr.Id, Duration: tr.Duration,
+					Thumbnail: tr.Thumbnail, User: utils.AutoPlay, Platform: platform,
+					URL: tr.Url, Channel: tr.Channel, Views: tr.Views,
+				})
+			}
+			err := handleSingleTrack(c, m, updater, moodTracks[0], "", chatId, force)
 			if err == nil {
 				web.SetAutoplay(c, chatId, true)
+				web.SetPlaybackSequence(c, chatId, nextPrepared, false)
 			}
 			return err
 		}
