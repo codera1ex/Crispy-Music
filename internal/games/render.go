@@ -530,8 +530,8 @@ func drawCapsule(img *image.RGBA, x1, y1, x2, y2, radius float64, c color.NRGBA)
 }
 
 func blendPixel(img *image.RGBA, x, y int, src color.NRGBA) {
-	b := img.Bounds()
-	if src.A == 0 || x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
+	bounds := img.Bounds()
+	if src.A == 0 || x < bounds.Min.X || y < bounds.Min.Y || x >= bounds.Max.X || y >= bounds.Max.Y {
 		return
 	}
 	dst := img.RGBAAt(x, y)
