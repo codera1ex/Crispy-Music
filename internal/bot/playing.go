@@ -259,7 +259,7 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
 
 	caption := fmt.Sprintf(
-		""<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
+		"<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
 			"🩶 <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
 			"🪐 <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
 			"🎧 <b>𝐵𝑦 » :</b> %s\n\n"+
