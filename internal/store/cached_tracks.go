@@ -444,6 +444,53 @@ func NormalizeSearchQueryKey(query string) string {
 	return "query:" + strings.Join(fields, " ")
 }
 
+func collapseRepeatedChars(s string) string {
+	if len(s) < 2 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	var prev rune
+	for i, r := range s {
+		if i == 0 || r != prev {
+			b.WriteRune(r)
+			prev = r
+		}
+	}
+	return b.String()
+}
+
+func editDistanceAtMostOne(a, b string) bool {
+	la, lb := len(a), len(b)
+	if la-lb > 1 || lb-la > 1 {
+		return false
+	}
+	i, j, diffs := 0, 0, 0
+	for i < la && j < lb {
+		if a[i] == b[j] {
+			i++
+			j++
+			continue
+		}
+		diffs++
+		if diffs > 1 {
+			return false
+		}
+		if la > lb {
+			i++
+		} else if lb > la {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	if i < la || j < lb {
+		diffs++
+	}
+	return diffs <= 1
+}
+
 func tokenMatchesList(qt string, tokens []string, set map[string]bool) bool {
 	if set[qt] {
 		return true
@@ -451,8 +498,16 @@ func tokenMatchesList(qt string, tokens []string, set map[string]bool) bool {
 	if len(qt) < 4 {
 		return false
 	}
+	qtFold := collapseRepeatedChars(qt)
 	for _, tok := range tokens {
-		if len(tok) >= 4 && (strings.Contains(tok, qt) || strings.Contains(qt, tok)) {
+		if len(tok) < 4 {
+			continue
+		}
+		if strings.Contains(tok, qt) || strings.Contains(qt, tok) {
+			return true
+		}
+		tokFold := collapseRepeatedChars(tok)
+		if qtFold == tokFold || editDistanceAtMostOne(qtFold, tokFold) {
 			return true
 		}
 	}
