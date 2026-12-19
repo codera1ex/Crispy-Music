@@ -195,6 +195,7 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 
 func (r *RoomState) nextQueuedOrPrepared(chatID int64) *utils.PlayerCache {
 	if next := room.ChatCache.GetPlayingTrack(chatID); next != nil {
+		r.recordPlayedLocked(next)
 		if room.ChatCache.GetAutoplay(chatID) && next.User != utils.AutoPlay {
 			r.nextTracks = nil
 			r.autoplaySeed = nil
@@ -397,7 +398,38 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 		}
 		activeRoom.mu.Unlock()
 	}()
+	activeRoom.mu.Lock()
+	activeRoom.recordPlayedLocked(finished)
+	secondarySeed, recentIDs, recentTitles, moodTokens := activeRoom.snapshotSessionContextLocked(finished.TrackID)
+	activeRoom.mu.Unlock()
+
+	var secCh chan []utils.GetUrlTrack
+	if secondarySeed != "" && secondarySeed != seed {
+		secCh = make(chan []utils.GetUrlTrack, 1)
+		go func(sURL string) {
+			secCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			defer cancel()
+			if secTracks, secErr := recommendationsFetcher(secCtx, chatID, sURL, 10); secErr == nil {
+				secCh <- secTracks
+				return
+			}
+			secCh <- nil
+		}(secondarySeed)
+	}
+
 	tracks, err := recommendationsFetcher(ctx, chatID, seed, 10)
+	var secondaryTracks []utils.GetUrlTrack
+	if secCh != nil {
+		select {
+		case secondaryTracks = <-secCh:
+		case <-ctx.Done():
+		}
+	}
+	if err == nil && len(tracks) > 0 {
+		if merged := mergeSessionRecommendations(tracks, secondaryTracks, recentIDs, recentTitles, moodTokens, 10); len(merged) > 0 {
+			tracks = merged
+		}
+	}
 	if (err != nil || len(tracks) == 0) && seed != "" {
 		slog.Warn("[Autoplay] Primary recommendations failed; trying search fallback", "chat_id", chatID, "seed", seed, "error", err)
 		if fallbackTracks, fbErr := searchFallbackFetcher(seed); fbErr == nil && len(fallbackTracks) > 0 {

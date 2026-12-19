@@ -90,6 +90,9 @@ type RoomState struct {
 	nextTracks          []*utils.PlayerCache
 	autoplaySeed        *utils.PlayerCache
 	autoplayCancel      context.CancelFunc
+	recentManualSeeds   []sessionSeed
+	recentPlayedIDs     []string
+	recentPlayedTitles  []string
 	leaseHandle         *session.LeaseHandle
 	activeEngine        session.EngineType
 	assistantID         string
