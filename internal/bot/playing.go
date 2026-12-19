@@ -260,11 +260,11 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 
 	
 caption := fmt.Sprintf(
-"<tg-emoji emoji-id="5276349185489127745">❄</tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
-"<tg-emoji emoji-id="6138459571175296276">❄</tg-emoji> <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
-"<tg-emoji emoji-id="6147798595308359273">❄</tg-emoji> <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
-"<tg-emoji emoji-id="5276349185489127745">❄</tg-emoji> <b>𝐵𝑦 » :</b> %s\n\n"+
-"<tg-emoji emoji-id="5269588370094310578">❄</tg-emoji> <b>𝑃𝑜𝑤𝑒𝑟𝑒𝑑 𝐵𝑦 ➛</b> @pplitsme",
+"<tg-emoji emoji-id="5269588370094310578">🎀</tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
+"<tg-emoji emoji-id="5323420837347364237">❤</tg-emoji> <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
+"<tg-emoji emoji-id="5318987567809443875">🪐</tg-emoji> <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
+"<tg-emoji emoji-id="6041973732166078682">🎧</tg-emoji> <b>𝐵𝑦 » :</b> %s\n\n"+
+"<tg-emoji emoji-id="5260761447796860126">🎀</tg-emoji> <b>𝑃𝑜𝑤𝑒𝑟𝑒𝑑 𝐵𝑦 ➛</b> @pplitsme",
 queuePos,
 title,
 durText,
