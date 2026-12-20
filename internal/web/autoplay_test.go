@@ -7,6 +7,7 @@
 package web
 
 import (
+	"fmt"
 	"bytes"
 	"context"
 	"net/http"
@@ -96,6 +97,13 @@ func TestMiniAppAutoplayAdvancesAndPrewarms(t *testing.T) {
 	activeRoom.Status = "playing"
 	activeRoom.mu.Unlock()
 
+	listener := voiceTestClient(chatID, 9001, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
+		t.Fatal("failed to register active listener")
+	}
+	listener.touchHeartbeat()
+	t.Cleanup(func() { HubInstance.Unregister(nil, listener) })
+
 	// Simulate track_end on seed-1 -> Autoplay must pick auto-1 automatically and prewarm auto-2.
 	if err := playNextForTrack(nil, chatID, "seed-1"); err != nil {
 		t.Fatalf("playNextForTrack failed: %v", err)
@@ -169,10 +177,12 @@ func TestVCAssistantAutoplayAdvancesOnWebhookAndPrewarms(t *testing.T) {
 	activeRoom.assistantID = "vc-1"
 	activeRoom.currentTrackID = "vc-seed"
 	activeRoom.Status = "playing"
+	playbackGen := activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	// Bridge emits track_end webhook -> Autoplay must start vc-auto-1 via driver.Play.
-	req := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(`{"type":"track_end","chatId":-100922333444,"assistantId":"vc-1","trackId":"vc-seed"}`))
+	payload := fmt.Sprintf(`{"type":"track_end","chatId":-100922333444,"assistantId":"vc-1","trackId":"vc-seed","playbackLease":%q,"playbackVersion":%d,"playbackGeneration":%d}`, h.LeaseToken, h.Version, playbackGen)
+	req := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(payload))
 	req.Header.Set("Authorization", "Bearer autoplay-tok")
 	rec := httptest.NewRecorder()
 	vcEventsHandler(nil, rec, req)
@@ -224,6 +234,13 @@ func TestDuplicateTrackEndRaceDoesNotDoubleAdvance(t *testing.T) {
 	activeRoom.currentTrackID = "trk-1"
 	activeRoom.Status = "playing"
 	activeRoom.mu.Unlock()
+
+	listener := voiceTestClient(chatID, 9002, false)
+	if _, accepted := HubInstance.claimSession(listener, false); !accepted {
+		t.Fatal("failed to register active listener")
+	}
+	listener.touchHeartbeat()
+	t.Cleanup(func() { HubInstance.Unregister(nil, listener) })
 
 	var wg sync.WaitGroup
 	startGate := make(chan struct{})
@@ -302,6 +319,7 @@ func TestVCAssistantAutoplayAdvancesEvenIfLocalEngineUnset(t *testing.T) {
 	activeRoom := Manager.getOrCreate(nil, chatID)
 	activeRoom.mu.Lock()
 	activeRoom.activeEngine = session.EngineNone
+	activeRoom.leaseHandle = h
 	activeRoom.currentTrackID = "seed-rec"
 	activeRoom.Status = "playing"
 	activeRoom.mu.Unlock()

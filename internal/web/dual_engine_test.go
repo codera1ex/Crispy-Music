@@ -941,7 +941,7 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 	noticeMu.Lock()
 	gotNotices := append([]string(nil), notices...)
 	noticeMu.Unlock()
-	if len(gotNotices) != 2 || !strings.Contains(gotNotices[0], "á´œÉ´Ê™á´€É´É´á´‡á´…") || !strings.Contains(gotNotices[1], "@crispy_assistant") {
+	if len(gotNotices) != 2 || !strings.Contains(gotNotices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(gotNotices[1], "@crispy_assistant") {
 		t.Fatalf("unexpected ban/unban notices: %+v", gotNotices)
 	}
 
@@ -1036,7 +1036,7 @@ func TestBannedAssistantFreshInviteExpiredFallsBackToMiniAppRoom(t *testing.T) {
 	noticeMu.Lock()
 	gotNotices := append([]string(nil), notices...)
 	noticeMu.Unlock()
-	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "á´€ssÉªsá´›á´€É´á´› Ê™á´€É´É´á´‡á´…") {
+	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ") {
 		t.Fatalf("expected banned assistant notice, got %+v", gotNotices)
 	}
 }

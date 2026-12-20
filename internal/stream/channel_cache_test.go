@@ -158,14 +158,14 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	// Enqueuing a second track with a different trackID but identical file_hash must NOT re-upload.
 	aliasTrack := &utils.PlayerCache{
 		TrackID:  "trk-dup-alias",
-		Name:     "Midnight City (Reupload)",
-		Channel:  "M83",
+		Name:     "Hash Dedup Distinct Track",
+		Channel:  "Different Artist",
 		Duration: 243,
 	}
 	if ok := uploader.Enqueue(&td.Client{}, aliasTrack, localAudio); !ok {
 		t.Fatal("expected alias enqueue to be accepted")
 	}
-	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Midnight City (Reupload)", "M83")
+	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Hash Dedup Distinct Track", "Different Artist")
 	deadline = time.Now().Add(2 * time.Second)
 	aliasMatched := false
 	for time.Now().Before(deadline) {
