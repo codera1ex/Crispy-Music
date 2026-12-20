@@ -7,8 +7,8 @@
 package stream
 
 import (
-	"errors"
 	"container/list"
+	"errors"
 	"sync"
 	"time"
 
@@ -204,7 +204,7 @@ func (c *boundedTTLCache) doWithNegativeTTL(key string, negTTL time.Duration, fn
 		res, fetchErr := fn()
 		if fetchErr == nil && res != nil {
 			c.set(key, res)
-		} else if fetchErr != nil && negTTL > 0 && !errors.Is(fetchErr, ErrAPIRateLimited) && !errors.Is(fetchErr, ErrAPIRequestTimeout) {
+		} else if fetchErr != nil && negTTL > 0 && !errors.Is(fetchErr, ErrAPIRateLimited) && !errors.Is(fetchErr, ErrAPIRequestTimeout) && !errors.Is(fetchErr, ErrAPIUpstreamUnavailable) {
 			c.setWithTTL(key, negativeCacheEntry{err: fetchErr}, negTTL)
 		}
 		return res, fetchErr

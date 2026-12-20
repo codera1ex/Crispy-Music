@@ -7,6 +7,7 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -114,6 +115,9 @@ func sendRequest(method, fullURL string, body io.Reader, headers map[string]stri
 				slog.Info("failed to close response body", "error", err)
 			}
 			reqErr = fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+			if resp.StatusCode >= 500 {
+				reqErr = fmt.Errorf("%w: HTTP %d", ErrAPIUpstreamUnavailable, resp.StatusCode)
+			}
 		} else {
 			cancel()
 			if isTemporaryError(reqErr) {
@@ -236,16 +240,74 @@ func downloadFile(urlStr, fileName string, overwrite bool) (string, error) {
 	}
 
 	tempPath := fileName + ".part"
-
-	if err = writeToFile(tempPath, resp.Body); err != nil {
+	removeTemp := true
+	defer func() {
+		if removeTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	out, err := os.Create(tempPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to create the temporary file: %w", err)
+	}
+	written, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return "", fmt.Errorf("failed to write the file: %w", copyErr)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("failed to close the temporary file: %w", closeErr)
+	}
+	if resp.ContentLength > 0 && written < resp.ContentLength {
+		return "", fmt.Errorf("truncated media download: received %d of %d bytes", written, resp.ContentLength)
+	}
+	if err := validateDownloadedMedia(tempPath, written, resp.Header.Get("Content-Type")); err != nil {
 		return "", err
 	}
 
 	if err = os.Rename(tempPath, fileName); err != nil {
 		return "", fmt.Errorf("failed to rename the temporary file: %w", err)
 	}
+	removeTemp = false
 
 	return fileName, nil
+}
+
+var minDownloadedMediaBytes int64 = 10 * 1024
+
+func validateDownloadedMedia(filename string, size int64, contentType string) error {
+	if size < minDownloadedMediaBytes {
+		return fmt.Errorf("media download is too small: %d bytes", size)
+	}
+	lowerType := strings.ToLower(contentType)
+	if strings.Contains(lowerType, "text/html") || strings.Contains(lowerType, "application/json") {
+		return fmt.Errorf("media endpoint returned non-media content type %q", contentType)
+	}
+	f, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	header := make([]byte, 16)
+	n, err := io.ReadFull(f, header)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return err
+	}
+	header = header[:n]
+	trimmed := bytes.TrimSpace(header)
+	lower := bytes.ToLower(trimmed)
+	if bytes.HasPrefix(lower, []byte("<!doctype")) || bytes.HasPrefix(lower, []byte("<html")) || bytes.HasPrefix(trimmed, []byte("{")) || bytes.HasPrefix(trimmed, []byte("[")) {
+		return errors.New("media endpoint returned HTML or JSON content")
+	}
+	valid := len(header) >= 8 && string(header[4:8]) == "ftyp"
+	valid = valid || bytes.HasPrefix(header, []byte{0x1a, 0x45, 0xdf, 0xa3})
+	valid = valid || bytes.HasPrefix(header, []byte("ID3"))
+	valid = valid || (len(header) >= 2 && header[0] == 0xff && header[1]&0xe0 == 0xe0)
+	valid = valid || bytes.HasPrefix(header, []byte("OggS")) || bytes.HasPrefix(header, []byte("fLaC"))
+	if !valid {
+		return errors.New("downloaded file does not have a recognized audio/container signature")
+	}
+	return nil
 }
 
 // cancelOnClose cancels the request context after the response body is closed.

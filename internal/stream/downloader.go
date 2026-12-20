@@ -8,6 +8,7 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -193,60 +194,145 @@ func downloadViaWrapper(cached *utils.PlayerCache, dlBot *td.Client) (string, er
 	return path, nil
 }
 
-const telegramDownloadTimeout = 45 * time.Second
+var telegramDownloadTimeout = 45 * time.Second
 
 var tgDownloadSem = make(chan struct{}, 8)
 
+var (
+	tgGetRemoteFile = func(bot *td.Client, fileID string) (*td.File, error) { return bot.GetRemoteFile(fileID, nil) }
+	tgStartDownload = func(bot *td.Client, fileID int32) (*td.File, error) {
+		return bot.DownloadFile(fileID, 1, &td.DownloadFileOpts{Synchronous: false})
+	}
+	tgGetFile        = func(bot *td.Client, fileID int32) (*td.File, error) { return bot.GetFile(fileID) }
+	tgCancelDownload = func(bot *td.Client, fileID int32) error { return bot.CancelDownloadFile(fileID, nil) }
+)
+
 func downloadTelegramFile(cached *utils.PlayerCache, bot *td.Client) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), telegramDownloadTimeout)
+	defer cancel()
+	return downloadTelegramFileContext(ctx, cached, bot)
+}
+
+func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache, bot *td.Client) (string, error) {
 	if bot == nil {
 		return "", fmt.Errorf("telegram client is nil")
 	}
 	if cached == nil || strings.TrimSpace(cached.TrackID) == "" {
 		return "", fmt.Errorf("telegram track id is empty")
 	}
-	file, err := bot.GetRemoteFile(cached.TrackID, nil)
-	if err != nil {
-		slog.Warn("[TelegramDL] GetRemoteFile failed", "track_id", cached.TrackID, "error", err)
-		return "", err
-	}
-	if file == nil {
-		return "", fmt.Errorf("Telegram file was not found")
-	}
-
-	timer := time.NewTimer(telegramDownloadTimeout)
-	defer timer.Stop()
-
 	select {
 	case tgDownloadSem <- struct{}{}:
-	case <-timer.C:
+	case <-ctx.Done():
 		slog.Warn("[TelegramDL] Download concurrency limit reached", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
-		return "", fmt.Errorf("telegram file download timed out waiting for slot")
+		return "", fmt.Errorf("telegram file download timed out waiting for slot: %w", ctx.Err())
 	}
-
-	type dlRes struct {
+	remoteResult := make(chan struct {
 		file *td.File
 		err  error
-	}
-	ch := make(chan dlRes, 1)
+	}, 1)
+	startedID := make(chan int32, 1)
 	go func() {
 		defer func() { <-tgDownloadSem }()
-		d, dlErr := file.Download(bot, 1, &td.DownloadFileOpts{Synchronous: true})
-		ch <- dlRes{file: d, err: dlErr}
+		file, err := tgGetRemoteFile(bot, cached.TrackID)
+		if err != nil {
+			remoteResult <- struct {
+				file *td.File
+				err  error
+			}{err: err}
+			return
+		}
+		if file == nil {
+			remoteResult <- struct {
+				file *td.File
+				err  error
+			}{err: fmt.Errorf("Telegram file was not found")}
+			return
+		}
+		if ctx.Err() != nil {
+			remoteResult <- struct {
+				file *td.File
+				err  error
+			}{err: ctx.Err()}
+			return
+		}
+		started, err := tgStartDownload(bot, file.Id)
+		if err != nil {
+			remoteResult <- struct {
+				file *td.File
+				err  error
+			}{err: err}
+			return
+		}
+		if started == nil {
+			remoteResult <- struct {
+				file *td.File
+				err  error
+			}{err: fmt.Errorf("Telegram download returned no file state")}
+			return
+		}
+		startedID <- started.Id
+		file = started
+		for {
+			if file.Local != nil && file.Local.IsDownloadingCompleted {
+				remoteResult <- struct {
+					file *td.File
+					err  error
+				}{file: file}
+				return
+			}
+			select {
+			case <-ctx.Done():
+				if cancelErr := tgCancelDownload(bot, started.Id); cancelErr != nil {
+					slog.Warn("[TelegramDL] CancelDownloadFile failed", "track_id", cached.TrackID, "error", cancelErr)
+				}
+				remoteResult <- struct {
+					file *td.File
+					err  error
+				}{file: file, err: ctx.Err()}
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			file, err = tgGetFile(bot, started.Id)
+			if err != nil {
+				if cancelErr := tgCancelDownload(bot, started.Id); cancelErr != nil {
+					slog.Warn("[TelegramDL] CancelDownloadFile failed after GetFile error", "track_id", cached.TrackID, "error", cancelErr)
+				}
+				remoteResult <- struct {
+					file *td.File
+					err  error
+				}{err: err}
+				return
+			}
+		}
 	}()
 
 	select {
-	case res := <-ch:
+	case res := <-remoteResult:
 		if res.err != nil {
-			slog.Warn("[TelegramDL] file.Download failed", "track_id", cached.TrackID, "error", res.err)
+			if errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, context.Canceled) {
+				if res.file != nil {
+					if cancelErr := tgCancelDownload(bot, res.file.Id); cancelErr != nil {
+						slog.Warn("[TelegramDL] CancelDownloadFile failed", "track_id", cached.TrackID, "error", cancelErr)
+					}
+				}
+			}
+			slog.Warn("[TelegramDL] DownloadFile failed", "track_id", cached.TrackID, "error", res.err)
 			return "", res.err
 		}
 		if res.file == nil || res.file.Local == nil || res.file.Local.Path == "" {
 			return "", fmt.Errorf("Telegram download returned no local file")
 		}
 		return res.file.Local.Path, nil
-	case <-timer.C:
+	case <-ctx.Done():
 		slog.Warn("[TelegramDL] file.Download timed out", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
-		return "", fmt.Errorf("telegram file download timed out after %s", telegramDownloadTimeout)
+		select {
+		case fileID := <-startedID:
+			if cancelErr := tgCancelDownload(bot, fileID); cancelErr != nil {
+				slog.Warn("[TelegramDL] CancelDownloadFile failed", "track_id", cached.TrackID, "error", cancelErr)
+			}
+		default:
+		}
+		return "", fmt.Errorf("telegram file download timed out after %s: %w", telegramDownloadTimeout, ctx.Err())
 	}
 }
 

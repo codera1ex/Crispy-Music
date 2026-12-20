@@ -446,14 +446,14 @@ func TestTDChannelTransferFallbackAndFileIDBackfill(t *testing.T) {
 
 	var fileCalls, fwdCalls atomic.Int32
 	restoreHooks := SetChannelFetchHooksForTest(
-		func(_ *td.Client, fileID string) (string, error) {
+		func(_ context.Context, _ *td.Client, fileID string) (string, error) {
 			fileCalls.Add(1)
 			if fileID == "foreign-bot-file-id" {
 				return "", errors.New("TDLib error 400: File download has failed or was canceled")
 			}
 			return fwdFile, nil
 		},
-		func(_ *td.Client, channelID, messageID int64) (string, string, error) {
+		func(_ context.Context, _ *td.Client, channelID, messageID int64) (string, string, error) {
 			fwdCalls.Add(1)
 			if channelID != -1005686199439 || messageID != 196 {
 				return "", "", errors.New("unexpected channel/message")
@@ -484,10 +484,10 @@ func TestTDChannelTransferFallbackAndFileIDBackfill(t *testing.T) {
 
 	// Both file_id and forward failing returns clean error without panic.
 	restoreFail := SetChannelFetchHooksForTest(
-		func(_ *td.Client, _ string) (string, error) {
+		func(_ context.Context, _ *td.Client, _ string) (string, error) {
 			return "", errors.New("file_id invalid")
 		},
-		func(_ *td.Client, _, _ int64) (string, string, error) {
+		func(_ context.Context, _ *td.Client, _, _ int64) (string, string, error) {
 			return "", "", errors.New("message deleted")
 		},
 	)

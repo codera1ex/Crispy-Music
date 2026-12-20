@@ -54,8 +54,8 @@ type ChannelTransfer interface {
 type tdChannelTransfer struct{}
 
 var (
-	fetchChannelByFileIDFn = func(c *td.Client, fileID string) (string, error) {
-		p, err := downloadTelegramFile(&utils.PlayerCache{TrackID: fileID}, c)
+	fetchChannelByFileIDFn = func(ctx context.Context, c *td.Client, fileID string) (string, error) {
+		p, err := downloadTelegramFileContext(ctx, &utils.PlayerCache{TrackID: fileID}, c)
 		if err != nil {
 			return "", err
 		}
@@ -64,7 +64,7 @@ var (
 		}
 		return p, nil
 	}
-	fetchChannelByForwardFn = func(c *td.Client, channelID, messageID int64) (string, string, error) {
+	fetchChannelByForwardFn = func(_ context.Context, c *td.Client, channelID, messageID int64) (string, string, error) {
 		// Warm up TDLib chat state before forwarding from the private cache channel.
 		_, _ = c.GetChat(channelID)
 
@@ -99,8 +99,8 @@ var (
 
 // SetChannelFetchHooksForTest overrides TDLib file_id and ForwardMessages fetchers for unit tests.
 func SetChannelFetchHooksForTest(
-	byFileID func(*td.Client, string) (string, error),
-	byForward func(*td.Client, int64, int64) (string, string, error),
+	byFileID func(context.Context, *td.Client, string) (string, error),
+	byForward func(context.Context, *td.Client, int64, int64) (string, string, error),
 ) func() {
 	prevFile := fetchChannelByFileIDFn
 	prevFwd := fetchChannelByForwardFn
@@ -116,14 +116,14 @@ func SetChannelFetchHooksForTest(
 	}
 }
 
-func tryFetchFromClient(c *td.Client, rec *store.CachedTrack) (string, string, error) {
+func tryFetchFromClient(ctx context.Context, c *td.Client, rec *store.CachedTrack) (string, string, error) {
 	if c == nil || rec == nil {
 		return "", "", fmt.Errorf("nil client or record")
 	}
 
 	var fileIDErr error
 	if rec.FileID != "" {
-		p, err := fetchChannelByFileIDFn(c, rec.FileID)
+		p, err := fetchChannelByFileIDFn(ctx, c, rec.FileID)
 		if err == nil && p != "" {
 			return p, "file_id", nil
 		}
@@ -134,11 +134,11 @@ func tryFetchFromClient(c *td.Client, rec *store.CachedTrack) (string, string, e
 	var fwdErr error
 	if rec.MessageID > 0 {
 		// Telegram bots cannot call getMessage (400 BOT_METHOD_INVALID); ForwardMessages works for bots.
-		p, freshFileID, err := fetchChannelByForwardFn(c, rec.ChannelID, rec.MessageID)
+		p, freshFileID, err := fetchChannelByForwardFn(ctx, c, rec.ChannelID, rec.MessageID)
 		if err == nil && p != "" {
 			if freshFileID != "" && freshFileID != rec.FileID && store.Instance != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = store.Instance.UpsertCachedTrack(ctx, &store.CachedTrack{
+				writeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = store.Instance.UpsertCachedTrack(writeCtx, &store.CachedTrack{
 					TrackKey: rec.TrackKey,
 					FileID:   freshFileID,
 				})
@@ -173,7 +173,7 @@ func (tdChannelTransfer) DownloadFromChannel(ctx context.Context, bot *td.Client
 	}
 	ch := make(chan result, 1)
 	go func() {
-		p, method, err := tryFetchFromClient(bot, rec)
+		p, method, err := tryFetchFromClient(ctx, bot, rec)
 		ch <- result{path: p, method: method, err: err}
 	}()
 

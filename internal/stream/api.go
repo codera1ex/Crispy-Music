@@ -30,13 +30,27 @@ const (
 )
 
 var (
-	ErrAPIRateLimited    = errors.New("api: rate limited (HTTP 429)")
-	ErrAPIRequestTimeout = errors.New("onegrab: request timed out")
-	api429Now            = time.Now
-	api429Mu             sync.Mutex
-	api429Until          time.Time
-	api429Logged         bool
+	ErrAPIRateLimited         = errors.New("api: rate limited (HTTP 429)")
+	ErrAPIRequestTimeout      = errors.New("onegrab: request timed out")
+	ErrAPIUpstreamUnavailable = errors.New("onegrab: upstream server error")
+	api429Now                 = time.Now
+	api429Mu                  sync.Mutex
+	api429Until               time.Time
+	api429Logged              bool
 )
+
+const maxOneGrabJSONBytes = 2 << 20
+
+func decodeOneGrabJSON(resp *http.Response, out any) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOneGrabJSONBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > maxOneGrabJSONBytes {
+		return fmt.Errorf("OneGrab JSON response exceeds %d bytes", maxOneGrabJSONBytes)
+	}
+	return json.Unmarshal(body, out)
+}
 
 func isAPIRateLimited() (bool, time.Duration) {
 	api429Mu.Lock()
@@ -192,7 +206,7 @@ func (a *apiData) getInfo() (*utils.PlatformTracks, error) {
 	}
 
 	var data utils.PlatformTracks
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := decodeOneGrabJSON(resp, &data); err != nil {
 		return nil, fmt.Errorf("failed to decode the GetInfo response: %w", err)
 	}
 	return &data, nil
@@ -225,7 +239,7 @@ func (a *apiData) search() (*utils.PlatformTracks, error) {
 	}
 
 	var data utils.PlatformTracks
-	if err = json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err = decodeOneGrabJSON(resp, &data); err != nil {
 		slog.Warn("Failed to decode search response", "error", err)
 		return nil, fmt.Errorf("failed to decode the search response: %w", err)
 	}
@@ -253,7 +267,7 @@ func (a *apiData) getTrack() (*utils.TrackInfo, error) {
 	}
 
 	var data utils.TrackInfo
-	if err = json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err = decodeOneGrabJSON(resp, &data); err != nil {
 		slog.Warn("Failed to decode the GetTrack response", "error", err)
 		return nil, fmt.Errorf("failed to decode the GetTrack response: %w", err)
 	}
@@ -336,7 +350,7 @@ func (a *apiData) getRecommendations(_ context.Context, rawURL string) (*utils.P
 	}
 
 	var data utils.PlatformTracks
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := decodeOneGrabJSON(resp, &data); err != nil {
 		return nil, fmt.Errorf("failed to decode the GetRecommendations response: %w", err)
 	}
 	return &data, nil

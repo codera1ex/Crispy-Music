@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,6 +52,85 @@ func TestAPIGetTrackCachedDeduplicatesEquivalentYouTubeURLs(t *testing.T) {
 	}
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("expected 1 upstream /api/track hit across equivalent URLs, got %d", got)
+	}
+}
+
+func TestOneGrabMethodsRejectOversizedJSON(t *testing.T) {
+	prevURL, prevKey := config.ApiUrl, config.ApiKey
+	defer func() { config.ApiUrl, config.ApiKey = prevURL, prevKey }()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"oversized":"` + strings.Repeat("x", maxOneGrabJSONBytes) + `"}`))
+	}))
+	defer server.Close()
+	config.ApiUrl, config.ApiKey = server.URL, "test-key"
+	api := &apiData{ApiUrl: server.URL, APIKey: "test-key", Query: "https://www.youtube.com/watch?v=_KvMXcl5Ano"}
+	checks := []struct {
+		name string
+		run  func() error
+	}{
+		{"getInfo", func() error { _, err := api.getInfo(); return err }},
+		{"search", func() error { api.Query = "some song"; _, err := api.search(); return err }},
+		{"getTrack", func() error {
+			api.Query = "https://www.youtube.com/watch?v=_KvMXcl5Ano"
+			_, err := api.getTrack()
+			return err
+		}},
+		{"recommendations", func() error { _, err := api.getRecommendations(context.Background(), api.Query); return err }},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			if err := check.run(); err == nil || !strings.Contains(err.Error(), "exceeds") {
+				t.Fatalf("expected bounded response error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGetTrackCachedDoesNotCacheTransientUpstreamFailures(t *testing.T) {
+	prevURL, prevKey, prevCache, prevNow := config.ApiUrl, config.ApiKey, lookupCache, api429Now
+	defer func() {
+		config.ApiUrl, config.ApiKey, lookupCache, api429Now = prevURL, prevKey, prevCache, prevNow
+		resetAPIRateLimitForTest()
+	}()
+	lookupCache = newBoundedTTLCache(time.Minute, 16, nil)
+	now := time.Date(2026, 12, 18, 16, 30, 0, 0, time.UTC)
+	api429Now = func() time.Time { return now }
+	resetAPIRateLimitForTest()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if n == 3 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Header().Set("Retry-After", "1")
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"_KvMXcl5Ano","url":"https://www.youtube.com/watch?v=_KvMXcl5Ano","cdnurl":"https://cdn.example/audio.m4a","platform":"youtube"}`))
+	}))
+	defer server.Close()
+	config.ApiUrl, config.ApiKey = server.URL, "test-key"
+	query := "https://www.youtube.com/watch?v=_KvMXcl5Ano"
+	if _, err := newApiData(query).getTrackCached(); !errors.Is(err, ErrAPIUpstreamUnavailable) {
+		t.Fatalf("expected transient 503, got %v", err)
+	}
+	if tr, err := newApiData(query).getTrackCached(); err != nil || tr == nil {
+		t.Fatalf("expected retry to succeed after 503, track=%+v err=%v", tr, err)
+	}
+
+	lookupCache = newBoundedTTLCache(time.Minute, 16, nil)
+	if _, err := newApiData(query).getTrackCached(); !errors.Is(err, ErrAPIRateLimited) {
+		t.Fatalf("expected 429, got %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	if tr, err := newApiData(query).getTrackCached(); err != nil || tr == nil {
+		t.Fatalf("expected retry to succeed after 429 cooldown, track=%+v err=%v", tr, err)
+	}
+	if got := hits.Load(); got != 4 {
+		t.Fatalf("expected 4 upstream requests, got %d", got)
 	}
 }
 
