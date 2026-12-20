@@ -18,9 +18,9 @@ import (
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
 	"log/slog"
-	"strings"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
@@ -619,6 +619,7 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		firstTrack := tracksToAdd[0]
 		return startResolvedPlayback(c, m, updater, chatId, firstTrack, force)
 	}
+	web.PrewarmQueued(c, chatId)
 
 	var totalDuration int32
 	for _, track := range tracksToAdd {
@@ -638,6 +639,7 @@ func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *ut
 		qLen = room.ChatCache.AddSongToFront(chatId, saveCache)
 	} else {
 		qLen = room.ChatCache.AddSong(chatId, saveCache)
+		web.PrewarmQueued(c, chatId)
 	}
 
 	web.HubInstance.BroadcastRoomState(c, chatId)

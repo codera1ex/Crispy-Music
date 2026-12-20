@@ -30,11 +30,12 @@ const (
 )
 
 var (
-	ErrAPIRateLimited = errors.New("api: rate limited (HTTP 429)")
-	api429Now         = time.Now
-	api429Mu          sync.Mutex
-	api429Until       time.Time
-	api429Logged      bool
+	ErrAPIRateLimited    = errors.New("api: rate limited (HTTP 429)")
+	ErrAPIRequestTimeout = errors.New("onegrab: request timed out")
+	api429Now            = time.Now
+	api429Mu             sync.Mutex
+	api429Until          time.Time
+	api429Logged         bool
 )
 
 func isAPIRateLimited() (bool, time.Duration) {
@@ -131,6 +132,9 @@ func (a *apiData) isValid() bool {
 }
 
 func (a *apiData) doRequest(endpoint, fullURL string) (*http.Response, error) {
+	if oneGrabCooldown.active() {
+		return nil, fmt.Errorf("%w: provider cooldown", ErrAPIRequestTimeout)
+	}
 	if limited, rem := isAPIRateLimited(); limited {
 		slog.Debug("[OneGrab] Skipped due to active cooldown", "endpoint", endpoint, "remaining", rem.Round(time.Second))
 		return nil, fmt.Errorf("%w: cooldown active (%s remaining)", ErrAPIRateLimited, rem.Round(time.Second))
@@ -140,9 +144,13 @@ func (a *apiData) doRequest(endpoint, fullURL string) (*http.Response, error) {
 	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
+		if errors.Is(err, ErrAPIRequestTimeout) {
+			oneGrabCooldown.record(true)
+		}
 		slog.Warn("[OneGrab]", "endpoint", endpoint, "status", 0, "elapsed_ms", elapsed, "error", err)
 		return nil, err
 	}
+	oneGrabCooldown.record(false)
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAfter := resp.Header.Get("Retry-After")

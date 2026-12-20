@@ -28,6 +28,7 @@ import (
 
 const (
 	defaultRequestTimeout = 4 * time.Second
+	apiRequestTimeout     = 2200 * time.Millisecond
 	mediaDownloadTimeout  = 30 * time.Second
 	defaultConnectTimeout = 3 * time.Second
 	maxRetries            = 1
@@ -88,7 +89,9 @@ func sendRequest(method, fullURL string, body io.Reader, headers map[string]stri
 		}
 
 		reqTimeout := defaultRequestTimeout
-		if strings.Contains(fullURL, "googlevideo.com") || (!strings.Contains(fullURL, "/api/")) {
+		if strings.Contains(fullURL, "/api/") && !strings.Contains(fullURL, "googlevideo.com") {
+			reqTimeout = apiRequestTimeout
+		} else {
 			reqTimeout = mediaDownloadTimeout
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), reqTimeout)
@@ -126,7 +129,15 @@ func sendRequest(method, fullURL string, body io.Reader, headers map[string]stri
 	}
 
 	errMsg := maskSensitiveInfo(reqErr.Error())
+	if errors.Is(reqErr, context.DeadlineExceeded) || (isTemporaryError(reqErr) && isTimeoutError(reqErr)) {
+		return nil, fmt.Errorf("%w: %s", ErrAPIRequestTimeout, errMsg)
+	}
 	return nil, fmt.Errorf("request failed: %s", errMsg)
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // maskSensitiveInfo removes the API key from error messages.

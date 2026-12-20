@@ -1143,6 +1143,8 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			qLen := room.ChatCache.AddSong(client.RoomID, saveCache)
 			if qLen == 1 {
 				go func() { _ = playTrack(bot, client.RoomID, saveCache) }()
+			} else {
+				PrewarmQueued(bot, client.RoomID)
 			}
 		}
 
@@ -1672,6 +1674,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 					go func() { _ = playTrack(bot, client.RoomID, track) }()
 				}
 			}
+			PrewarmQueued(bot, client.RoomID)
 		}
 		HubInstance.BroadcastRoomState(bot, client.RoomID)
 

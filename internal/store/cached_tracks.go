@@ -334,69 +334,6 @@ func pickPreferredTrack(list []*CachedTrack) *CachedTrack {
 	return fallback
 }
 
-func tokenizeAlnum(s string) []string {
-	lower := strings.ToLower(strings.TrimSpace(s))
-	if lower == "" {
-		return nil
-	}
-	lower = strings.ReplaceAll(lower, "lo-fi", "lofi")
-	var tokens []string
-	var cur strings.Builder
-	for _, r := range lower {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			cur.WriteRune(r)
-		} else if cur.Len() > 0 {
-			tokens = append(tokens, cur.String())
-			cur.Reset()
-		}
-	}
-	if cur.Len() > 0 {
-		tokens = append(tokens, cur.String())
-	}
-	return tokens
-}
-
-var versionModifierTokens = map[string]struct{}{
-	"remix":        {},
-	"slowed":       {},
-	"reverb":       {},
-	"sped":         {},
-	"lofi":         {},
-	"8d":           {},
-	"karaoke":      {},
-	"instrumental": {},
-	"cover":        {},
-	"live":         {},
-	"unplugged":    {},
-	"mashup":       {},
-	"dj":           {},
-}
-
-func extractVersionModifiers(s string) map[string]struct{} {
-	mods := make(map[string]struct{})
-	for _, tok := range tokenizeAlnum(s) {
-		if _, ok := versionModifierTokens[tok]; ok {
-			mods[tok] = struct{}{}
-		}
-	}
-	return mods
-}
-
-// VersionModifiersCompatible returns true iff requested and candidate carry the exact same version modifiers.
-func VersionModifiersCompatible(requested, candidate string) bool {
-	reqMods := extractVersionModifiers(requested)
-	candMods := extractVersionModifiers(candidate)
-	if len(reqMods) != len(candMods) {
-		return false
-	}
-	for k := range reqMods {
-		if _, ok := candMods[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
 // ArtistCompatibleForTitleFallback checks normalized alphanumeric token overlap when both artists are non-empty.
 func ArtistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
 	ra := tokenizeAlnum(recArtist)
@@ -587,68 +524,6 @@ func TitleMatchesForFallback(requestedTitle, candidateTitle string) bool {
 		return matched == len(rTokens)
 	}
 	return matched*4 >= len(rTokens)*3 && matched >= 2
-}
-
-// QueryMatchesTitle checks whether a cached track's title/artist matches the query with title-first priority.
-func QueryMatchesTitle(query, title, artist string) bool {
-	trimmed := strings.TrimSpace(query)
-	if len(trimmed) < 3 {
-		return false
-	}
-	if !VersionModifiersCompatible(trimmed, title) {
-		return false
-	}
-	qTokens := tokenizeAlnum(trimmed)
-	tTokens := tokenizeAlnum(title)
-	aTokens := tokenizeAlnum(artist)
-	if len(qTokens) == 0 || len(tTokens) == 0 {
-		return false
-	}
-
-	tSet := make(map[string]bool, len(tTokens))
-	for _, tok := range tTokens {
-		tSet[tok] = true
-	}
-	aSet := make(map[string]bool, len(aTokens))
-	for _, tok := range aTokens {
-		aSet[tok] = true
-	}
-
-	titleMatched := 0
-	overallMatched := 0
-	hasLongTitleMatch := false
-	hasLongQueryTok := false
-	for _, qt := range qTokens {
-		if len(qt) >= 3 {
-			hasLongQueryTok = true
-		}
-		inTitle := tokenMatchesList(qt, tTokens, tSet)
-		inArtist := tokenMatchesList(qt, aTokens, aSet)
-		if inTitle {
-			titleMatched++
-			if len(qt) >= 3 {
-				hasLongTitleMatch = true
-			}
-		}
-		if inTitle || inArtist {
-			overallMatched++
-		}
-	}
-
-	if titleMatched == 0 {
-		return false
-	}
-	if hasLongQueryTok && !hasLongTitleMatch {
-		return false
-	}
-	if len(qTokens) <= 2 {
-		return titleMatched == len(qTokens)
-	}
-	// 3+ word queries: >=75% overall coverage AND meaningful title overlap (not artist-only).
-	if overallMatched*4 < len(qTokens)*3 || overallMatched < 2 {
-		return false
-	}
-	return titleMatched >= 2 || (titleMatched >= 1 && titleMatched*2 >= len(tTokens))
 }
 
 // GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.

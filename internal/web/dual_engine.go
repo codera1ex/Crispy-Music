@@ -1236,6 +1236,52 @@ func handleAssistantBannedOwned(bot *td.Client, chatID, assistantUserID int64, a
 	), buildOpenWebAppKeyboard(bot, chatID))
 }
 
+var queuedPrewarms sync.Map
+
+// PrewarmQueued starts warming the next track when it is added during playback.
+func PrewarmQueued(bot *td.Client, chatID int64) {
+	queue := room.ChatCache.GetQueue(chatID)
+	if len(queue) < 2 || queue[1] == nil || queue[1].TrackID == "" || queue[1].FilePath != "" {
+		return
+	}
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	isVC := activeRoom.activeEngine == session.EngineVCAssistant
+	activeRoom.mu.Unlock()
+	prewarmQueuedTrack(bot, chatID, *queue[1], isVC)
+}
+
+func prewarmQueuedTrack(bot *td.Client, chatID int64, nextTrack utils.PlayerCache, isVC bool) {
+	key := fmt.Sprintf("%d:%s", chatID, nextTrack.TrackID)
+	if _, loaded := queuedPrewarms.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer queuedPrewarms.Delete(key)
+		if isVC {
+			time.Sleep(1500 * time.Millisecond)
+		}
+		// The queue may have changed while the VC startup settled.
+		queue := room.ChatCache.GetQueue(chatID)
+		if len(queue) < 2 || queue[1] == nil || queue[1].TrackID != nextTrack.TrackID || queue[1].FilePath != "" {
+			return
+		}
+		dl := trackDownloader
+		if isVC {
+			dl = vcTrackDownloader
+		}
+		dlPath, err := dl(&nextTrack, bot)
+		if err != nil || dlPath == "" {
+			return
+		}
+		dur := nextTrack.Duration
+		if dur == 0 {
+			dur = utils.GetMediaDuration(dlPath)
+		}
+		room.ChatCache.UpdateQueuedMedia(chatID, nextTrack.TrackID, dlPath, dur)
+	}()
+}
+
 func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.PlayerCache) {
 	prewarmDL := trackDownloader
 	activeRoom := Manager.getOrCreate(bot, chatID)
@@ -1250,20 +1296,7 @@ func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.Play
 	if len(queue) >= 2 && queue[1] != nil {
 		nextTrack := *queue[1]
 		if nextTrack.TrackID != "" && nextTrack.FilePath == "" {
-			go func() {
-				if isVC {
-					time.Sleep(1500 * time.Millisecond)
-				}
-				dlPath, err := prewarmDL(&nextTrack, bot)
-				if err != nil || dlPath == "" {
-					return
-				}
-				dur := nextTrack.Duration
-				if dur == 0 {
-					dur = utils.GetMediaDuration(dlPath)
-				}
-				_ = room.ChatCache.UpdateQueuedMedia(chatID, nextTrack.TrackID, dlPath, dur)
-			}()
+			prewarmQueuedTrack(bot, chatID, nextTrack, isVC)
 		}
 		return
 	}
