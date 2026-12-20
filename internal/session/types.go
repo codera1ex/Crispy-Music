@@ -102,11 +102,12 @@ func (d *SessionDoc) IsExpired(now time.Time) bool {
 
 // LeaseHandle identifies a caller's uncommitted or active lease ownership.
 type LeaseHandle struct {
-	ChatID     int64
-	Engine     EngineType
-	LeaseToken string
-	BootID     string
-	Version    int64
+	ChatID            int64
+	Engine            EngineType
+	LeaseToken        string
+	BootID            string
+	Version           int64
+	StartingExpiresAt time.Time
 }
 
 // AcquireRequest specifies parameters for acquiring a two-phase starting lock.

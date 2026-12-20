@@ -20,6 +20,21 @@ import (
 
 var ErrBridgeNotConfigured = errors.New("vc assistant bridge URL is not configured")
 
+type playbackFenceKey struct{}
+
+// WithPlaybackFence binds bridge mutations to a particular lease and playback
+// generation. Lease versions are captured at acquisition and remain immutable.
+func WithPlaybackFence(ctx context.Context, token string, version int64, generation uint64) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, playbackFenceKey{}, struct {
+		token      string
+		version    int64
+		generation uint64
+	}{token, version, generation})
+}
+
 // PlayRequest describes a track to stream into a group's Telegram Voice Chat via an assistant.
 type PlayRequest struct {
 	ChatID        int64   `json:"chatId"`
@@ -97,6 +112,15 @@ func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if fence, ok := ctx.Value(playbackFenceKey{}).(struct {
+		token      string
+		version    int64
+		generation uint64
+	}); ok {
+		req.Header.Set("X-Playback-Lease", fence.token)
+		req.Header.Set("X-Playback-Version", fmt.Sprint(fence.version))
+		req.Header.Set("X-Playback-Generation", fmt.Sprint(fence.generation))
+	}
 	if d.token != "" {
 		req.Header.Set("Authorization", "Bearer "+d.token)
 		req.Header.Set("X-VC-Bridge-Token", d.token)

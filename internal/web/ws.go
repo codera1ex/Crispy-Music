@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
@@ -1127,22 +1126,6 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			return
 		}
 
-		if msg.Force || !room.ChatCache.IsActive(client.RoomID) {
-			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
-			h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, saveCache, userID)
-			cancelAcq()
-			if acqErr != nil {
-				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
-				HubInstance.BroadcastRoomState(bot, client.RoomID)
-				return
-			}
-			if needCommit && h != nil && !msg.Force && room.ChatCache.IsActive(client.RoomID) {
-				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = session.Default().Release(relCtx, h)
-				cancelRel()
-			}
-		}
-
 		if msg.Force {
 			var nextTracks []*utils.PlayerCache
 			if msg.Type == "play_collection" {
@@ -1674,16 +1657,6 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		if len(selected) == 0 {
 			sendError(client, "No playable tracks from this playlist could be added.")
 			return
-		}
-		if msg.Type == "play_playlist" || !room.ChatCache.IsActive(client.RoomID) {
-			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, selected[0], userID)
-			cancelAcq()
-			if acqErr != nil {
-				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
-				HubInstance.BroadcastRoomState(bot, client.RoomID)
-				return
-			}
 		}
 		if msg.Type == "play_playlist" {
 			SetPlaybackSequence(bot, client.RoomID, selected[1:], true)

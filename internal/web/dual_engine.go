@@ -154,11 +154,21 @@ func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, 
 
 	// No active listeners in Mini App -> stop idle WebApp session and clear stale queue for takeover.
 	log.Info("[VC] Stopping idle WebApp session for VC Assistant takeover", "chat_id", chatID, "engine", eff)
-	Manager.StopWebAppForTakeover(bot, chatID)
-	room.ChatCache.ClearChat(chatID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = session.Default().ForceStop(ctx, chatID)
-	cancel()
+	defer cancel()
+	activeRoom := Manager.getOrCreate(bot, chatID)
+	activeRoom.mu.Lock()
+	handle := activeRoom.leaseHandle
+	activeRoom.mu.Unlock()
+	if handle == nil {
+		return false, session.ErrLeaseLost
+	}
+	if err := session.Default().Release(ctx, handle); err != nil {
+		return false, err
+	}
+	if !Manager.StopWebAppForTakeover(bot, chatID, handle, true) {
+		return false, session.ErrLeaseLost
+	}
 	return true, nil
 }
 
@@ -433,6 +443,13 @@ func sendMiniAppActiveNotice(bot *td.Client, chatID int64, song *utils.PlayerCac
 	return true
 }
 
+func fencePlayback(ctx context.Context, handle *session.LeaseHandle, gen uint64) context.Context {
+	if handle == nil {
+		return ctx
+	}
+	return assistant.WithPlaybackFence(ctx, handle.LeaseToken, handle.Version, gen)
+}
+
 func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.LeaseHandle, assistantID string) {
 	r.stopLeaseHeartbeatLocked()
 	if handle == nil {
@@ -441,7 +458,9 @@ func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.Le
 	ctx, cancel := context.WithCancel(context.Background())
 	r.heartbeatCancel = cancel
 	chatID := r.RoomID
+	gen := r.playbackGen
 	go func() {
+		lastRenewed := time.Now()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -459,9 +478,12 @@ func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.Le
 				_, err := session.Default().RenewHeartbeat(renewCtx, handle, assistantID, snap)
 				cancelRenew()
 				if err != nil {
-					if errors.Is(err, session.ErrLeaseLost) {
+					if errors.Is(err, session.ErrLeaseLost) || time.Since(lastRenewed) >= session.Default().LeaseTTL() {
+						Manager.stopOwned(bot, chatID, handle, gen)
 						return
 					}
+				} else {
+					lastRenewed = time.Now()
 				}
 			}
 		}
@@ -477,9 +499,14 @@ func (r *RoomState) stopLeaseHeartbeatLocked() {
 }
 
 // StopWebAppForTakeover cleanly shuts down an idle Mini App playback session before VC Assistant takeover.
-func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64) {
+func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64, expected *session.LeaseHandle, clearQueue bool) bool {
 	activeRoom := m.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if expected == nil || activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || activeRoom.activeEngine != session.EngineWebApp {
+		activeRoom.mu.Unlock()
+		return false
+	}
+	activeRoom.nextPlaybackGenLocked()
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.stopLeaseHeartbeatLocked()
@@ -500,10 +527,14 @@ func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64) 
 	activeRoom.transitionID++
 	activeRoom.nextTracks = nil
 	activeRoom.autoplaySeed = nil
+	if clearQueue {
+		room.ChatCache.ClearChat(chatID)
+	}
 	activeRoom.mu.Unlock()
 
 	clearWebAppActiveNoticeCooldown(chatID)
 	HubInstance.BroadcastRoomState(bot, chatID)
+	return true
 }
 
 // AcquireWebAppLeaseForPlayback attempts to acquire or reuse a WebApp starting/active lease.
@@ -532,33 +563,15 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 		Track:  snapshotFromTrack(song, requesterID),
 	})
 	if err != nil && existingEngine == session.EngineVCAssistant && (existingMuted || existingBanned || existingHandover) {
-		// VC assistant is muted, banned, or handing over: release the VC lease so Mini App playback can take over.
-		pool := assistant.DefaultPool()
-		if drv := pool.Driver(); drv != nil && existingAssistant != "" {
-			_ = drv.Stop(ctx, existingAssistant, chatID)
-			_ = drv.Leave(ctx, existingAssistant, chatID)
+		_ = existingAssistant
+		_ = existingHandle
+		if handoffToMiniApp(nil, chatID) {
+			r := Manager.getOrCreate(nil, chatID)
+			r.mu.Lock()
+			h := r.leaseHandle
+			r.mu.Unlock()
+			return h, false, nil
 		}
-		if existingAssistant != "" {
-			pool.MarkInactive(existingAssistant, chatID)
-		}
-		if existingHandle != nil {
-			_ = session.Default().Release(ctx, existingHandle)
-		}
-		activeRoom.mu.Lock()
-		activeRoom.stopLeaseHeartbeatLocked()
-		activeRoom.activeEngine = session.EngineNone
-		activeRoom.leaseHandle = nil
-		activeRoom.assistantID = ""
-		activeRoom.vcMuted = false
-		activeRoom.vcStreamActive = false
-		activeRoom.handoverPending = false
-		activeRoom.mu.Unlock()
-
-		handle, _, err = session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
-			ChatID: chatID,
-			Engine: session.EngineWebApp,
-			Track:  snapshotFromTrack(song, requesterID),
-		})
 	}
 	if err != nil {
 		return nil, false, err
@@ -643,11 +656,17 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 				}
 
 				// No active Mini App listeners -> cleanly close WebApp music session & take over with VC Assistant.
-				Manager.StopWebAppForTakeover(bot, chatID)
 				takeoverHandle, _, takeoverErr := session.Default().TakeoverFromWebApp(leaseCtx, chatID, conflict.Current, snap)
 				if takeoverErr != nil {
 					return nil, takeoverErr
 				}
+				if !Manager.StopWebAppForTakeover(bot, chatID, localHandle, false) {
+					_ = session.Default().Release(leaseCtx, takeoverHandle)
+					return nil, session.ErrLeaseLost
+				}
+				activeRoom.mu.Lock()
+				gen = activeRoom.playbackGen
+				activeRoom.mu.Unlock()
 				handle = takeoverHandle
 				outcome = OutcomeTakeoverVC
 			} else if errors.Is(acquireErr, session.ErrVCAssistantActive) {
@@ -729,6 +748,16 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	tVC := time.Now()
 	playCtx, cancelPlay := context.WithTimeout(context.Background(), 50*time.Second)
+	if needCommit && !handle.StartingExpiresAt.IsZero() {
+		var cancelDeadline context.CancelFunc
+		playCtx, cancelDeadline = context.WithDeadline(playCtx, handle.StartingExpiresAt)
+		defer cancelDeadline()
+		if err := playCtx.Err(); err != nil {
+			cancelPlay()
+			return nil, session.ErrLeaseLost
+		}
+	}
+	playCtx = fencePlayback(playCtx, handle, gen)
 	acc, playErr := playVCWithInviteRecovery(playCtx, bot, pool, assistant.PlayRequest{
 		ChatID:   chatID,
 		TrackID:  songCopy.TrackID,
@@ -755,6 +784,12 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 			activeRoom.mu.Unlock()
 			if category == "banned" && !stillBanned {
 				retryCtx, cancelRetry := context.WithTimeout(context.Background(), 50*time.Second)
+				if needCommit && !handle.StartingExpiresAt.IsZero() {
+					var cancelDeadline context.CancelFunc
+					retryCtx, cancelDeadline = context.WithDeadline(retryCtx, handle.StartingExpiresAt)
+					defer cancelDeadline()
+				}
+				retryCtx = fencePlayback(retryCtx, handle, gen)
 				retryAcc, retryErr := playVCWithInviteRecovery(retryCtx, bot, pool, assistant.PlayRequest{
 					ChatID:   chatID,
 					TrackID:  songCopy.TrackID,
@@ -773,7 +808,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	if playErr != nil {
 		if acc != nil {
 			cleanCtx, cancelClean := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = pool.Driver().Leave(cleanCtx, acc.ID, chatID)
+			_ = pool.Driver().Leave(fencePlayback(cleanCtx, handle, gen), acc.ID, chatID)
 			cancelClean()
 			pool.MarkInactive(acc.ID, chatID)
 		}
@@ -793,6 +828,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 	if !activeRoom.isCurrentGen(gen) {
 		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		stopCtx = fencePlayback(stopCtx, handle, gen)
 		_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
 		_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
 		cancelStop()
@@ -806,6 +842,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	if needCommit {
 		if _, commitErr := session.Default().Commit(commitCtx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
 			stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+			stopCtx = fencePlayback(stopCtx, handle, gen)
 			_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
 			_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
 			cancelStop()
@@ -813,11 +850,26 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 			return nil, commitErr
 		}
 	} else {
-		_, _ = session.Default().RenewHeartbeat(commitCtx, handle, acc.ID, &snap)
+		if _, err := session.Default().RenewHeartbeat(commitCtx, handle, acc.ID, &snap); err != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = pool.Driver().Stop(fencePlayback(stopCtx, handle, gen), acc.ID, chatID)
+			cancel()
+			return nil, err
+		}
 	}
 	committed = true
 
 	activeRoom.mu.Lock()
+	if activeRoom.playbackGen != gen {
+		activeRoom.mu.Unlock()
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = pool.Driver().Stop(fencePlayback(stopCtx, handle, gen), acc.ID, chatID)
+		cancel()
+		if needCommit {
+			_ = session.Default().Release(commitCtx, handle)
+		}
+		return nil, session.ErrLeaseLost
+	}
 	activeRoom.activeEngine = session.EngineVCAssistant
 	activeRoom.leaseHandle = handle
 	activeRoom.assistantID = acc.ID
@@ -828,7 +880,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.startLeaseHeartbeatLocked(bot, handle, acc.ID)
 	activeRoom.mu.Unlock()
 
-	Manager.playTrack(bot, chatID, songCopy)
+	Manager.playTrack(bot, chatID, songCopy, gen)
 	clearWebAppActiveNoticeCooldown(chatID)
 	prewarmUpcomingOrAutoplay(bot, chatID, songCopy)
 
@@ -878,6 +930,7 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	muted := activeRoom.vcMuted
 	banned := activeRoom.vcBanned
 	handover := activeRoom.handoverPending
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	if engine == session.EngineVCAssistant && (handover || banned) {
@@ -904,7 +957,7 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	err := drv.Unmute(ctx, aid, chatID)
+	err := drv.Unmute(fencePlayback(ctx, handle, gen), aid, chatID)
 	cancel()
 	if err != nil {
 		log.Warn("[VC] Auto-unmute failed", "chat_id", chatID, "assistant_id", aid, "error", err)
@@ -912,6 +965,10 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 	}
 
 	activeRoom.mu.Lock()
+	if activeRoom.leaseHandle == nil || handle == nil || activeRoom.leaseHandle.LeaseToken != handle.LeaseToken || activeRoom.playbackGen != gen {
+		activeRoom.mu.Unlock()
+		return false
+	}
 	activeRoom.vcMuted = false
 	activeRoom.Status = "playing"
 	activeRoom.ServerTime = time.Now().UnixMilli()
@@ -968,68 +1025,70 @@ func isAssistantBanError(err error) bool {
 
 // handoffToMiniApp stops VC playback (if active) and transitions playback seamlessly to the Mini App.
 func handoffToMiniApp(bot *td.Client, chatID int64) bool {
-	activeRoom := Manager.getOrCreate(bot, chatID)
-	activeRoom.mu.Lock()
-	aid := activeRoom.assistantID
-	oldHandle := activeRoom.leaseHandle
-	wasPlaying := room.ChatCache.GetPlayingTrack(chatID)
-	activeRoom.stopLeaseHeartbeatLocked()
-	activeRoom.activeEngine = session.EngineWebApp
-	activeRoom.assistantID = ""
-	activeRoom.vcStreamActive = false
-	activeRoom.handoverPending = false
-	activeRoom.hadMiniAppListeners = true
-	if wasPlaying != nil {
-		activeRoom.currentTrackID = wasPlaying.TrackID
-		activeRoom.Status = "playing"
-		activeRoom.ServerTime = time.Now().UnixMilli()
-	}
-	activeRoom.mu.Unlock()
+	return handoffToMiniAppOwned(bot, chatID, nil, 0)
+}
 
+func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.LeaseHandle, expectedGen uint64) bool {
+	r := Manager.getOrCreate(bot, chatID)
+	r.mu.Lock()
+	aid, old, gen := r.assistantID, r.leaseHandle, r.playbackGen
+	if r.activeEngine != session.EngineVCAssistant || old == nil || aid == "" ||
+		(expected != nil && (old.LeaseToken != expected.LeaseToken || gen != expectedGen)) {
+		r.mu.Unlock()
+		return false
+	}
+	track := room.ChatCache.GetPlayingTrack(chatID)
+	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-
-	pool := assistant.DefaultPool()
-	if aid == "" {
-		aid = pool.ActiveAssistantForChat(chatID)
+	drv := assistant.DefaultPool().Driver()
+	if drv == nil {
+		return false
 	}
-	if drv := pool.Driver(); drv != nil && aid != "" {
-		_ = drv.Stop(ctx, aid, chatID)
-		_ = drv.Leave(ctx, aid, chatID)
+	fenced := fencePlayback(ctx, old, gen)
+	if err := drv.Stop(fenced, aid, chatID); err != nil {
+		return false
 	}
-	if aid != "" {
-		pool.MarkInactive(aid, chatID)
+	if err := drv.Leave(fenced, aid, chatID); err != nil {
+		return false
 	}
-	EmptyVCGrace.Cancel(chatID)
-
-	if oldHandle != nil {
-		_ = session.Default().Release(ctx, oldHandle)
+	if err := session.Default().Release(ctx, old); err != nil {
+		return false
 	}
+	assistant.DefaultPool().MarkInactive(aid, chatID)
 	var snap session.TrackSnapshot
-	if wasPlaying != nil {
-		snap = snapshotFromTrack(wasPlaying, 0)
+	if track != nil {
+		snap = snapshotFromTrack(track, 0)
 	}
-	if h, _, acqErr := session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
-		ChatID: chatID,
-		Engine: session.EngineWebApp,
-		Track:  snap,
-	}); acqErr == nil && h != nil {
-		_, _ = session.Default().Commit(ctx, h, "", snap)
-		activeRoom.mu.Lock()
-		activeRoom.leaseHandle = h
-		activeRoom.startLeaseHeartbeatLocked(bot, h, "")
-		activeRoom.mu.Unlock()
+	h, _, err := session.Default().TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp, Track: snap})
+	if err != nil {
+		Manager.stopOwned(bot, chatID, old, gen)
+		return false
 	}
-
-	if wasPlaying != nil && wasPlaying.Duration > 0 {
-		activeRoom.mu.Lock()
-		if bot != nil {
-			activeRoom.BotClient = bot
+	if _, err = session.Default().Commit(ctx, h, "", snap); err != nil {
+		_ = session.Default().Release(ctx, h)
+		Manager.stopOwned(bot, chatID, old, gen)
+		return false
+	}
+	r.mu.Lock()
+	if r.leaseHandle == nil || r.leaseHandle.LeaseToken != old.LeaseToken || r.playbackGen != gen {
+		r.mu.Unlock()
+		_ = session.Default().Release(ctx, h)
+		return false
+	}
+	r.stopLeaseHeartbeatLocked()
+	r.activeEngine, r.leaseHandle, r.assistantID = session.EngineWebApp, h, ""
+	r.vcStreamActive, r.handoverPending, r.hadMiniAppListeners = false, false, true
+	r.startLeaseHeartbeatLocked(bot, h, "")
+	if track != nil && track.Duration > 0 {
+		pos := r.Position
+		if r.Status == "playing" {
+			pos += float64(time.Now().UnixMilli()-r.ServerTime) / 1000
 		}
-		activeRoom.scheduleTrackEndTimerLocked(wasPlaying.Duration, activeRoom.Position)
-		activeRoom.mu.Unlock()
+		r.scheduleTrackEndTimerLocked(track.Duration, pos)
 	}
-	log.Info("[VC] Handed off playback to Mini App", "chat_id", chatID, "track_id", activeRoom.currentTrackID)
+	r.mu.Unlock()
+	EmptyVCGrace.Cancel(chatID)
 	HubInstance.BroadcastRoomState(bot, chatID)
 	return true
 }
@@ -1058,12 +1117,20 @@ func HandleAssistantMutedInVC(bot *td.Client, chatID int64) {
 // HandleAssistantBannedInGroup handles an assistant ban event: opens Mini App handover,
 // attempts auto-unban when the bot has can_restrict_members (with cooldown), or notifies admins.
 func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64, assistantID, assistantUsername string) {
+	handleAssistantBannedOwned(bot, chatID, assistantUserID, assistantID, assistantUsername, nil, 0)
+}
+
+func handleAssistantBannedOwned(bot *td.Client, chatID, assistantUserID int64, assistantID, assistantUsername string, owner *session.LeaseHandle, gen uint64) {
 	if chatID >= 0 {
 		return
 	}
 	now := time.Now()
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if owner != nil && (activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != owner.LeaseToken || activeRoom.playbackGen != gen) {
+		activeRoom.mu.Unlock()
+		return
+	}
 	if now.Before(activeRoom.vcBanCooldownUntil) {
 		activeRoom.vcBanned = true
 		activeRoom.handoverPending = true
@@ -1121,7 +1188,7 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 	}
 
 	if HubInstance.CountActiveMusicListeners(chatID) > 0 {
-		handoffToMiniApp(bot, chatID)
+		handoffToMiniAppOwned(bot, chatID, owner, gen)
 	} else {
 		HubInstance.BroadcastRoomState(bot, chatID)
 	}
@@ -1300,27 +1367,22 @@ func handleEmptyVCGraceExpired(chatID int64) {
 	bot := activeRoom.BotClient
 	engine := activeRoom.activeEngine
 	aid := activeRoom.assistantID
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	if engine != session.EngineVCAssistant {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
 	pool := assistant.DefaultPool()
 	if aid == "" {
 		aid = pool.ActiveAssistantForChat(chatID)
 	}
-	if drv := pool.Driver(); drv != nil && aid != "" {
-		_ = drv.Stop(ctx, aid, chatID)
-		_ = drv.Leave(ctx, aid, chatID)
-	}
-	pool.MarkInactive(aid, chatID)
-
 	log.Info("[VC] Empty VC grace timer expired; leaving call", "chat_id", chatID, "assistant_id", aid, "engine", engine, "grace_seconds", int(EmptyVCGrace.Duration().Seconds()))
-	Manager.Stop(bot, chatID)
+	if handle == nil {
+		return
+	}
+	Manager.stopOwned(bot, chatID, handle, gen)
 
 	notice := fmt.Sprintf(
 		"🔇 <b>ᴠᴏɪᴄᴇ ᴄʜᴀᴛ ᴇᴍᴘᴛʏ</b>\n\n"+
@@ -1357,14 +1419,17 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 	}
 
 	var evt struct {
-		Type             string `json:"type"`
-		ChatID           int64  `json:"chatId"`
-		AssistantID      string `json:"assistantId,omitempty"`
-		ParticipantCount int    `json:"participantCount,omitempty"`
-		AssistantMuted   *bool  `json:"assistantMuted,omitempty"`
-		TrackID          string `json:"trackId,omitempty"`
-		Code             string `json:"code,omitempty"`
-		Error            string `json:"error,omitempty"`
+		Type               string `json:"type"`
+		ChatID             int64  `json:"chatId"`
+		AssistantID        string `json:"assistantId,omitempty"`
+		ParticipantCount   int    `json:"participantCount,omitempty"`
+		AssistantMuted     *bool  `json:"assistantMuted,omitempty"`
+		TrackID            string `json:"trackId,omitempty"`
+		PlaybackVersion    int64  `json:"playbackVersion,omitempty"`
+		PlaybackGeneration uint64 `json:"playbackGeneration,omitempty"`
+		PlaybackLease      string `json:"playbackLease,omitempty"`
+		Code               string `json:"code,omitempty"`
+		Error              string `json:"error,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&evt); err != nil {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
@@ -1374,27 +1439,47 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "chatId required", http.StatusBadRequest)
 		return
 	}
+	// Bridge callbacks must still belong to the locally committed VC generation.
+	activeRoom := Manager.getOrCreate(bot, evt.ChatID)
+	activeRoom.mu.Lock()
+	handle := activeRoom.leaseHandle
+	owned := activeRoom.activeEngine == session.EngineVCAssistant &&
+		handle != nil && handle.LeaseToken == evt.PlaybackLease &&
+		handle.Version == evt.PlaybackVersion && activeRoom.playbackGen == evt.PlaybackGeneration &&
+		activeRoom.assistantID == evt.AssistantID
+	activeRoom.mu.Unlock()
+	if !owned {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"ignored":true}`))
+		return
+	}
 
 	switch evt.Type {
 	case "participants":
 		log.Debug("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "event", evt.Type, "count", evt.ParticipantCount)
-		if evt.AssistantMuted != nil {
-			activeRoom := Manager.getOrCreate(bot, evt.ChatID)
-			activeRoom.mu.Lock()
-			prevMuted := activeRoom.vcMuted
+		activeRoom.mu.Lock()
+		if activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != handle.LeaseToken || activeRoom.playbackGen != evt.PlaybackGeneration || activeRoom.activeEngine != session.EngineVCAssistant {
 			activeRoom.mu.Unlock()
-			if *evt.AssistantMuted && !prevMuted {
-				HandleAssistantMutedInVC(bot, evt.ChatID)
-			} else if !*evt.AssistantMuted && prevMuted {
-				activeRoom.mu.Lock()
+			break
+		}
+		becameMuted := false
+		if evt.AssistantMuted != nil {
+			becameMuted = *evt.AssistantMuted && !activeRoom.vcMuted
+			if becameMuted {
+				activeRoom.vcMuted = true
+				activeRoom.handoverPending = true
+			} else if !*evt.AssistantMuted && activeRoom.vcMuted {
 				activeRoom.vcMuted = false
 				activeRoom.mutedTracksEnded = 0
 				activeRoom.handoverPending = false
-				activeRoom.mu.Unlock()
-				HubInstance.BroadcastRoomState(bot, evt.ChatID)
 			}
 		}
-		HandleVCParticipantUpdate(evt.ChatID, evt.ParticipantCount)
+		EmptyVCGrace.OnParticipantCount(evt.ChatID, evt.ParticipantCount, true)
+		activeRoom.mu.Unlock()
+		if becameMuted && HubInstance.CountActiveMusicListeners(evt.ChatID) > 0 {
+			handoffToMiniAppOwned(bot, evt.ChatID, handle, evt.PlaybackGeneration)
+		}
+		HubInstance.BroadcastRoomState(bot, evt.ChatID)
 	case "track_end":
 		eff, _ := activeEngineForChat(evt.ChatID)
 		if eff != session.EngineVCAssistant || strings.TrimSpace(evt.TrackID) == "" {
@@ -1403,7 +1488,7 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 		}
 		log.Info("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "engine", eff, "event", evt.Type, "track_id", evt.TrackID)
 		go func() {
-			_ = playNextForTrack(bot, evt.ChatID, evt.TrackID)
+			_ = playNextForOwnedTrack(bot, evt.ChatID, evt.TrackID, handle, evt.PlaybackGeneration)
 		}()
 	case "error":
 		log.Warn("[VC] Webhook error event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "event", evt.Type, "code", evt.Code, "error", evt.Error)
@@ -1414,7 +1499,7 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if isAssistantBanError(&assistant.BridgeError{Code: evt.Code, Message: evt.Error}) {
-			HandleAssistantBannedInGroup(bot, evt.ChatID, 0, evt.AssistantID, "")
+			handleAssistantBannedOwned(bot, evt.ChatID, 0, evt.AssistantID, "", handle, evt.PlaybackGeneration)
 		}
 	default:
 		http.Error(w, "unknown event type", http.StatusBadRequest)

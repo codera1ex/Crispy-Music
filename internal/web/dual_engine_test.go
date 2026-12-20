@@ -27,6 +27,43 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
+func TestStaleOwnedPlaybackCannotAdvanceOrStop(t *testing.T) {
+	mgr, _ := setupDualTestEnv(t, &mockVCDriver{})
+	const chatID int64 = -100987654321
+	ctx := context.Background()
+	old, _, err := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Release(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	current, _, err := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Commit(ctx, current, "", session.TrackSnapshot{TrackID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	r := Manager.getOrCreate(nil, chatID)
+	r.mu.Lock()
+	r.leaseHandle, r.activeEngine, r.playbackGen = current, session.EngineWebApp, 2
+	r.currentTrackID, r.Status = "new", "playing"
+	r.mu.Unlock()
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "new"})
+	t.Cleanup(func() { Manager.Stop(nil, chatID) })
+	if err := playNextForOwnedTrack(nil, chatID, "new", old, 1); err != nil {
+		t.Fatal(err)
+	}
+	Manager.stopOwned(nil, chatID, old, 1)
+	if track := room.ChatCache.GetPlayingTrack(chatID); track == nil || track.TrackID != "new" {
+		t.Fatal("stale operation changed current playback")
+	}
+	if _, engine, err := mgr.Current(ctx, chatID); err != nil || engine != session.EngineWebApp {
+		t.Fatalf("current lease lost: %s %v", engine, err)
+	}
+}
+
 type mockVCDriver struct {
 	mu          sync.Mutex
 	playCalls   []assistant.PlayRequest
@@ -392,7 +429,11 @@ func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
 	}
 
 	// Authorized webhook with 0 participants starts 35s grace timer.
-	body := `{"type":"participants","chatId":-100999111222,"participantCount":0}`
+	bodyBytes, _ := json.Marshal(map[string]any{"type": "participants", "chatId": chatID, "participantCount": 0, "assistantId": "vc-1", "playbackVersion": h.Version, "playbackGeneration": 1, "playbackLease": h.LeaseToken})
+	activeRoom.mu.Lock()
+	activeRoom.playbackGen = 1
+	activeRoom.mu.Unlock()
+	body := string(bodyBytes)
 	req := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(body))
 	req.Header.Set("Authorization", "Bearer secret-bridge-token")
 	rec := httptest.NewRecorder()
@@ -402,7 +443,8 @@ func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
 	}
 
 	// Listener rejoins -> cancels grace timer.
-	rejoinReq := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewBufferString(`{"type":"participants","chatId":-100999111222,"participantCount":1}`))
+	rejoinBytes, _ := json.Marshal(map[string]any{"type": "participants", "chatId": chatID, "participantCount": 1, "assistantId": "vc-1", "playbackVersion": h.Version, "playbackGeneration": 1, "playbackLease": h.LeaseToken})
+	rejoinReq := httptest.NewRequest(http.MethodPost, "/api/vc/events", bytes.NewReader(rejoinBytes))
 	rejoinReq.Header.Set("Authorization", "Bearer secret-bridge-token")
 	rejoinRec := httptest.NewRecorder()
 	vcEventsHandler(nil, rejoinRec, rejoinReq)
@@ -734,7 +776,7 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 		TrackID: "trk-web-1",
 		Name:    "Mini App Takeover",
 	}, 42)
-	if err != nil || webHandle == nil || !needCommit {
+	if err != nil || webHandle == nil || needCommit || webHandle.Engine != session.EngineWebApp {
 		t.Fatalf("expected AcquireWebAppLeaseForPlayback to take over from muted VC assistant, got handle=%+v needCommit=%v err=%v", webHandle, needCommit, err)
 	}
 }

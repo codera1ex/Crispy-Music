@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from bridge_worker import BridgeError, BridgeWorker, WebhookEmitter
+from bridge_worker import BridgeError, BridgeWorker, WebhookEmitter, playback_fence
 from session_pool import SessionPool
 
 logger = logging.getLogger("vc-bridge")
@@ -89,6 +89,25 @@ def create_app(
     app.state.pool = resolved_pool
     app.state.webhook = resolved_webhook
     app.state.worker = worker
+
+    @app.middleware("http")
+    async def bind_playback_fence(request: Request, call_next):
+        token = request.headers.get("X-Playback-Lease", "")
+        version = request.headers.get("X-Playback-Version", "")
+        generation = request.headers.get("X-Playback-Generation", "")
+        fence = None
+        if token or version or generation:
+            try:
+                fence = (int(version), int(generation), token)
+                if not token or fence[0] <= 0 or fence[1] <= 0:
+                    raise ValueError
+            except ValueError:
+                return JSONResponse(status_code=400, content={"error": "invalid playback fence"})
+        marker = playback_fence.set(fence)
+        try:
+            return await call_next(request)
+        finally:
+            playback_fence.reset(marker)
 
     @app.exception_handler(BridgeError)
     async def _bridge_error_handler(request: Request, exc: BridgeError) -> JSONResponse:

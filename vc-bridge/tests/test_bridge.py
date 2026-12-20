@@ -13,9 +13,64 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bridge_worker import BridgeError, WebhookEmitter, classify_telegram_error
+from bridge_worker import BridgeError, WebhookEmitter, classify_telegram_error, playback_fence
 from main import create_app
+
+
+@pytest.mark.asyncio
+async def test_participant_event_retries_until_lease_commits() -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ignored": len(requests) == 1})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        emitter = WebhookEmitter("http://example.test/events", http_client=client)
+        assert await emitter.emit_participants(-100, "assistant-1", 2, fence=(1, 2, "lease"))
+    assert len(requests) == 2
 from session_pool import AssistantEntry, SessionPool, normalize_assistant_id, parse_sessions_from_env
+
+
+@pytest.mark.asyncio
+async def test_chat_mutations_serialize_and_reject_stale_fences():
+    app, _, calls, _ = _make_test_app()
+    worker = app.state.worker
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_play = calls.play
+
+    async def delayed_play(chat_id, media):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        await original_play(chat_id, media)
+
+    calls.play = delayed_play
+
+    async def fenced(fence, action):
+        marker = playback_fence.set(fence)
+        try:
+            return await action()
+        finally:
+            playback_fence.reset(marker)
+
+    req = {"chatId": -123, "assistantId": "assistant-1", "filePath": "song", "trackId": "a"}
+    first = asyncio.create_task(fenced((1, 1, "lease"), lambda: worker.play(req)))
+    await entered.wait()
+    second = asyncio.create_task(fenced((1, 2, "lease"), lambda: worker.play({**req, "trackId": "b"})))
+    await asyncio.sleep(0)
+    stale_stop = asyncio.create_task(fenced((1, 1, "lease"), lambda: worker.stop("assistant-1", -123)))
+    await asyncio.sleep(0)
+    assert not second.done() and not stale_stop.done()
+    release.set()
+    await first
+    await second
+    with pytest.raises(BridgeError, match="ownership changed"):
+        await stale_stop
+    assert worker.active_calls[-123].track_id == "b"
+    assert not calls.left
+    with pytest.raises(BridgeError):
+        await worker.stop("assistant-1", -123)
 
 
 class FakeClient:
@@ -299,6 +354,7 @@ async def test_play_seek_leave_and_webhook_events() -> None:
         await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
         assert not any(e["body"]["type"] == "track_end" for e in sink)
         app.state.worker.active_calls[-100999].started_at -= 3
+        app.state.worker.active_calls[-100999].end_not_before = 0
         await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
         assert any(e["body"]["type"] == "track_end" and e["body"]["trackId"] == "trk-1" for e in sink)
 

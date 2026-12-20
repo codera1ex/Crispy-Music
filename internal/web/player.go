@@ -7,16 +7,16 @@
 package web
 
 import (
-	"log/slog"
-	"github.com/codera1ex/crispy-music/internal/assistant"
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/session"
-	"github.com/codera1ex/crispy-music/internal/store"
-	"github.com/codera1ex/crispy-music/internal/disk"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/codera1ex/crispy-music/internal/assistant"
+	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/session"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/utils"
+	"log/slog"
 	"net/url"
 	"os"
 	"strconv"
@@ -47,23 +47,23 @@ type TrackData struct {
 }
 
 type RoomStateData struct {
-	Revision         uint64           `json:"revision"`
-	Generation       uint64           `json:"generation"`
-	RoomID           int64            `json:"roomId"`
-	Track        *TrackData       `json:"track"`
-	Playback     RoomPlayback     `json:"playback"`
-	Queue        []*TrackData     `json:"queue"`
-	Listeners    []ListenerInfo   `json:"listeners"`
-	Loop         int              `json:"loop"`
-	Autoplay     bool             `json:"autoplay"`
-	AutoplaySeed *TrackData       `json:"autoplaySeed,omitempty"`
-	ChatEnabled  bool             `json:"chatEnabled"`
-	ChatCooldown int              `json:"chatCooldown"`
-	ChatSettings *store.ChatSettings `json:"chatSettings,omitempty"`
-	VC               VCRoomState      `json:"vc"`
-	ActiveEngine     string           `json:"activeEngine"`
-	VCSession        *VCSessionInfo   `json:"vcSession,omitempty"`
-	MiniAppListeners int              `json:"miniAppListeners"`
+	Revision         uint64              `json:"revision"`
+	Generation       uint64              `json:"generation"`
+	RoomID           int64               `json:"roomId"`
+	Track            *TrackData          `json:"track"`
+	Playback         RoomPlayback        `json:"playback"`
+	Queue            []*TrackData        `json:"queue"`
+	Listeners        []ListenerInfo      `json:"listeners"`
+	Loop             int                 `json:"loop"`
+	Autoplay         bool                `json:"autoplay"`
+	AutoplaySeed     *TrackData          `json:"autoplaySeed,omitempty"`
+	ChatEnabled      bool                `json:"chatEnabled"`
+	ChatCooldown     int                 `json:"chatCooldown"`
+	ChatSettings     *store.ChatSettings `json:"chatSettings,omitempty"`
+	VC               VCRoomState         `json:"vc"`
+	ActiveEngine     string              `json:"activeEngine"`
+	VCSession        *VCSessionInfo      `json:"vcSession,omitempty"`
+	MiniAppListeners int                 `json:"miniAppListeners"`
 }
 
 type EventMessage struct {
@@ -72,16 +72,16 @@ type EventMessage struct {
 }
 
 type RoomState struct {
-	mu              sync.Mutex
-	RoomID          int64
-	Status          string  // "playing", "paused", "stopped"
-	Position        float64 // position at ServerTime
-	ServerTime      int64   // epoch ms
-	BotClient       *td.Client
-	graceTimer      *time.Timer
-	trackEndTimer   *time.Timer
-	lingerTimer     *time.Timer
-	lingerGen       uint64
+	mu                  sync.Mutex
+	RoomID              int64
+	Status              string  // "playing", "paused", "stopped"
+	Position            float64 // position at ServerTime
+	ServerTime          int64   // epoch ms
+	BotClient           *td.Client
+	graceTimer          *time.Timer
+	trackEndTimer       *time.Timer
+	lingerTimer         *time.Timer
+	lingerGen           uint64
 	currentTrackID      string
 	lastFinishedTrackID string
 	lastFinishedAt      time.Time
@@ -186,11 +186,11 @@ func (r *RoomState) getCurrentPosition() float64 {
 	return currPos
 }
 
-func (m *RoomPlayerManager) playTrack(bot *td.Client, chatID int64, track *utils.PlayerCache) {
+func (m *RoomPlayerManager) playTrack(bot *td.Client, chatID int64, track *utils.PlayerCache, gen uint64) {
 	activeRoom := m.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	current := room.ChatCache.GetPlayingTrack(chatID)
-	if track == nil || current == nil || current.TrackID != track.TrackID {
+	if track == nil || current == nil || current.TrackID != track.TrackID || activeRoom.playbackGen != gen {
 		activeRoom.mu.Unlock()
 		return
 	}
@@ -201,7 +201,6 @@ func (m *RoomPlayerManager) playTrack(bot *td.Client, chatID int64, track *utils
 	activeRoom.isTransitioning = false
 
 	activeRoom.currentTrackID = track.TrackID
-	activeRoom.nextPlaybackGenLocked()
 	disk.SetPlaying(chatID, track.FilePath)
 	activeRoom.scheduleTrackEndTimerLocked(track.Duration, 0)
 
@@ -246,9 +245,10 @@ func (r *RoomState) scheduleTrackEndTimerLocked(durationSec int32, startPosSec f
 			return
 		}
 		bot := r.BotClient
+		owner := r.leaseHandle
 		r.mu.Unlock()
 
-		_ = playNextForTrack(bot, chatID, trackID)
+		_ = playNextForOwnedTrack(bot, chatID, trackID, owner, expectedGen)
 	})
 }
 
@@ -302,10 +302,12 @@ func (m *RoomPlayerManager) Pause(c *td.Client, chatID int64) (float64, error) {
 	activeRoom.Position = pos
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.cancelTrackEndTimerLocked()
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	if aid, drv, ok := vcControlActive(chatID); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx = fencePlayback(ctx, handle, gen)
 		err := drv.Pause(ctx, aid, chatID)
 		cancel()
 		if err != nil {
@@ -329,10 +331,12 @@ func (m *RoomPlayerManager) Resume(c *td.Client, chatID int64) (float64, error) 
 		activeRoom.currentTrackID = track.TrackID
 		activeRoom.scheduleTrackEndTimerLocked(track.Duration, pos)
 	}
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	if aid, drv, ok := vcControlActive(chatID); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx = fencePlayback(ctx, handle, gen)
 		err := drv.Resume(ctx, aid, chatID)
 		cancel()
 		if err != nil {
@@ -341,7 +345,7 @@ func (m *RoomPlayerManager) Resume(c *td.Client, chatID int64) (float64, error) 
 		}
 		activeRoom.mu.Lock()
 		activeRoom.vcMuted = false
-	activeRoom.mutedTracksEnded = 0
+		activeRoom.mutedTracksEnded = 0
 		activeRoom.mu.Unlock()
 	}
 
@@ -366,10 +370,12 @@ func (m *RoomPlayerManager) SeekRoom(c *td.Client, chatID int64, seconds float64
 		activeRoom.currentTrackID = track.TrackID
 		activeRoom.scheduleTrackEndTimerLocked(track.Duration, pos)
 	}
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.mu.Unlock()
 
 	if aid, drv, ok := vcControlActive(chatID); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx = fencePlayback(ctx, handle, gen)
 		err := drv.Seek(ctx, aid, chatID, pos)
 		cancel()
 		if err != nil {
@@ -383,8 +389,18 @@ func (m *RoomPlayerManager) SeekRoom(c *td.Client, chatID int64, seconds float64
 }
 
 func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
+	m.stopOwned(c, chatID, nil, 0)
+}
+
+// stopOwned only tears down the specified generation when one is supplied.
+func (m *RoomPlayerManager) stopOwned(c *td.Client, chatID int64, expected *session.LeaseHandle, generation uint64) {
 	activeRoom := m.getOrCreate(c, chatID)
 	activeRoom.mu.Lock()
+	if expected != nil && (activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || activeRoom.playbackGen != generation) {
+		activeRoom.mu.Unlock()
+		return
+	}
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.cancelLingerTimerLocked()
@@ -423,15 +439,10 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	clearWebAppActiveNoticeCooldown(chatID)
 
 	pool := assistant.DefaultPool()
-	if prevAssistant == "" && chatID < 0 {
-		prevAssistant = pool.ActiveAssistantForChat(chatID)
-	}
-	if prevAssistant == "" && chatID < 0 {
-		prevAssistant = "assistant-1"
-	}
 	if prevEngine == session.EngineVCAssistant || prevAssistant != "" {
 		if drv := pool.Driver(); drv != nil && prevAssistant != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			ctx = fencePlayback(ctx, handle, gen)
 			if err := drv.Stop(ctx, prevAssistant, chatID); err != nil {
 				slog.Warn("[VC] drv.Stop failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
 			}
@@ -446,7 +457,9 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = session.Default().ForceStop(ctx, chatID)
+	if handle != nil {
+		_ = session.Default().Release(ctx, handle)
+	}
 	cancel()
 
 	HubInstance.BroadcastRoomState(c, chatID)
@@ -606,9 +619,9 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 	}
 
 	return RoomStateData{
-		RoomID:           chatID,
-		Generation:       playbackGen,
-		Track:            trackData,
+		RoomID:     chatID,
+		Generation: playbackGen,
+		Track:      trackData,
 		Playback: RoomPlayback{
 			Status:     status,
 			Position:   pos,

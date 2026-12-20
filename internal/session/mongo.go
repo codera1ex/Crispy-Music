@@ -35,7 +35,6 @@ func NewMongoBackend(db *mongo.Database) *MongoBackend {
 func (m *MongoBackend) AcquireStarting(ctx context.Context, p acquireParams) (*SessionDoc, error) {
 	acquirable := bson.A{
 		bson.M{"state": StateIdle},
-		bson.M{"engine": EngineNone},
 		bson.M{"state": StateActive, "lease_expires_at": bson.M{"$lte": p.Now}},
 		bson.M{"state": StateStarting, "starting_expires_at": bson.M{"$lte": p.Now}},
 	}
