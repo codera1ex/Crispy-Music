@@ -227,7 +227,75 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, spec := range []struct {
+		collection *mongo.Collection
+		key        string
+		partial    bool
+	}{
+		{s.wallets, "user_id", false},
+		{s.ledger, "reward_id", true},
+		{s.chatDaily, "chat_id", false},
+		{s.pendingRetries, "reward_id", false},
+	} {
+		if spec.collection == nil {
+			return errors.New("missing economy collection")
+		}
+		if err := verifyUniqueEconomyIndex(ctx, spec.collection, spec.key, spec.partial); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+type economyIndexSpec struct {
+	Key     bson.D   `bson:"key"`
+	Unique  bool     `bson:"unique"`
+	Sparse  bool     `bson:"sparse"`
+	Partial bson.Raw `bson:"partialFilterExpression"`
+}
+
+func (i economyIndexSpec) matchesUnique(key string, partial bool) bool {
+	if !i.Unique || i.Sparse || len(i.Key) != 1 || i.Key[0].Key != key || fmt.Sprint(i.Key[0].Value) != "1" {
+		return false
+	}
+	if !partial {
+		return len(i.Partial) == 0
+	}
+	elements, err := i.Partial.Elements()
+	if err != nil || len(elements) != 1 {
+		return false
+	}
+	doc, ok := i.Partial.Lookup("reward_id").DocumentOK()
+	if !ok {
+		return false
+	}
+	elements, err = doc.Elements()
+	if err != nil || len(elements) != 1 {
+		return false
+	}
+	var filter struct {
+		RewardID struct {
+			Type string `bson:"$type"`
+		} `bson:"reward_id"`
+	}
+	return bson.Unmarshal(i.Partial, &filter) == nil && filter.RewardID.Type == "string"
+}
+
+func verifyUniqueEconomyIndex(ctx context.Context, coll *mongo.Collection, key string, partial bool) error {
+	cur, err := coll.Indexes().List(ctx)
+	if err != nil {
+		return fmt.Errorf("list economy indexes for %s: %w", coll.Name(), err)
+	}
+	var indexes []economyIndexSpec
+	if err := cur.All(ctx, &indexes); err != nil {
+		return fmt.Errorf("read economy indexes for %s: %w", coll.Name(), err)
+	}
+	for _, idx := range indexes {
+		if idx.matchesUnique(key, partial) {
+			return nil
+		}
+	}
+	return fmt.Errorf("required unique economy index missing or invalid: %s.%s", coll.Name(), key)
 }
 
 // CreditRoundReward atomically credits a user wallet (clamped by personal daily cap and chat daily cap)

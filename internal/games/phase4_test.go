@@ -9,8 +9,10 @@ package games
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -398,6 +400,81 @@ func TestAcceptChallengeRollbackOnExpiry(t *testing.T) {
 	if !rolledBack {
 		t.Fatal("expected rollbackFn to be invoked when challenge expired mid-escrow")
 	}
+}
+
+func TestConcurrentDuelAcceptanceOwnsEscrow(t *testing.T) {
+	ctx := context.Background()
+	cfg := economy.DefaultConfig()
+	cfg.CoinsEnabled = true
+	eco := economy.NewStore(nil, cfg)
+	for _, uid := range []int64{101, 202} {
+		if _, err := eco.CreditRoundReward(ctx, economy.CreditRequest{
+			RewardID: fmt.Sprintf("seed:%d", uid), UserID: uid, RequestedCoins: 50,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := NewDuelManager(nil, nil)
+	sess, err := dm.CreateChallenge(-1001, 101, "A", 202, "B", "", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var escrowCalls, rollbacks atomic.Int32
+	escrow := func(d *DuelSession) error {
+		if escrowCalls.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		for _, uid := range []int64{d.ChallengerID, d.OpponentID} {
+			if _, err := eco.Spend(ctx, economy.SpendRequest{
+				RewardID: fmt.Sprintf("wager:%s:%d", d.EscrowID, uid), UserID: uid, Amount: d.Wager,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	rollback := func(d *DuelSession) {
+		rollbacks.Add(1)
+		for _, uid := range []int64{d.ChallengerID, d.OpponentID} {
+			_, _ = eco.CreditRoundReward(ctx, economy.CreditRequest{
+				RewardID: fmt.Sprintf("refund:%s:%d", d.EscrowID, uid), UserID: uid, RequestedCoins: d.Wager, BypassCaps: true,
+			})
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := dm.AcceptChallengeWithRollback(-1001, sess.ID, 202, "B", "", escrow, rollback, nil)
+		done <- err
+	}()
+	<-entered
+	second := make(chan error, 1)
+	go func() {
+		_, err := dm.AcceptChallengeWithRollback(-1001, sess.ID, 202, "B", "", escrow, rollback, nil)
+		second <- err
+	}()
+	var secondErr error
+	select {
+	case secondErr = <-second:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("second acceptance blocked on escrow")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("first acceptance: %v", err)
+	}
+	if secondErr == nil || escrowCalls.Load() != 1 || rollbacks.Load() != 0 {
+		t.Fatalf("second=%v escrow=%d rollbacks=%d", secondErr, escrowCalls.Load(), rollbacks.Load())
+	}
+	for _, uid := range []int64{101, 202} {
+		w, err := eco.GetWallet(ctx, uid)
+		if err != nil || w.Balance != 40 {
+			t.Fatalf("wallet %d: %+v, %v", uid, w, err)
+		}
+	}
+	_, _ = dm.FinishDuel(-1001, sess.ID, true)
 }
 
 func TestAbortedEndgameDoesNotUnlockFirstBlood(t *testing.T) {

@@ -41,37 +41,52 @@ func initEconomy(_ *gotdbot.Client) {
 	cfg := economy.LoadConfigFromEnv()
 	ecoMu.Lock()
 	ecoCfg = cfg
-	if store.Instance != nil && store.Instance.DB != nil {
-		ecoStore = economy.NewStore(store.Instance.DB, cfg)
-	} else {
-		ecoStore = nil
-	}
-	s := ecoStore
+	ecoStore = nil
 	ecoMu.Unlock()
-
-	if s != nil {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("[Economy] Recovered panic in startup init/reconcile", "panic", r, "stack", string(debug.Stack()))
-				}
-			}()
-			idxCtx, idxCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := s.EnsureIndexes(idxCtx); err != nil {
-				slog.Warn("[Economy] Failed to ensure MongoDB indexes", "error", err)
-			}
-			idxCancel()
-
-			recCtx, recCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if _, err := s.ReconcilePendingCredits(recCtx, time.Minute); err != nil {
-				slog.Warn("[Economy][Reconcile] Startup reconcile failed", "error", err)
-			}
-			recCancel()
-		}()
-		ecoRetryOnce.Do(func() {
-			go runEconomyRetryWorker()
-		})
+	if store.Instance == nil || store.Instance.DB == nil {
+		return
 	}
+	s := economy.NewStore(store.Instance.DB, cfg)
+	if err := initializeEconomyStore(context.Background(), s, s.EnsureIndexes); err != nil {
+		slog.Error("[Economy] Initialization failed; economic writes disabled", "error", err)
+		return
+	}
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("[Economy] Recovered panic in startup reconcile", "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		recCtx, recCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer recCancel()
+		if _, err := s.ReconcilePendingCredits(recCtx, time.Minute); err != nil {
+			slog.Warn("[Economy][Reconcile] Startup reconcile failed", "error", err)
+		}
+	}()
+	ecoRetryOnce.Do(func() { go runEconomyRetryWorker() })
+}
+
+// Publish only after all required indexes have been created and verified.
+func initializeEconomyStore(ctx context.Context, candidate *economy.Store, ensure func(context.Context) error) error {
+	ecoMu.Lock()
+	ecoStore = nil
+	ecoMu.Unlock()
+	if candidate == nil || ensure == nil {
+		return fmt.Errorf("economy initialization requires a store and index check")
+	}
+	idxCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := ensure(idxCtx); err != nil {
+		return fmt.Errorf("ensure economy indexes: %w", err)
+	}
+	if err := idxCtx.Err(); err != nil {
+		return err
+	}
+	ecoMu.Lock()
+	ecoStore = candidate
+	ecoMu.Unlock()
+	return nil
 }
 
 func getEconomyStoreAndCfg() (*economy.Store, economy.Config) {
@@ -667,6 +682,9 @@ func escrowDuelWager(duel *games.DuelSession) error {
 	if duel == nil || duel.Wager <= 0 {
 		return nil
 	}
+	if duel.EscrowID == "" {
+		return fmt.Errorf("duel escrow attempt ID is required")
+	}
 	s, cfg := getEconomyStoreAndCfg()
 	if !cfg.CoinsEnabled {
 		return economy.ErrCoinsDisabled
@@ -693,7 +711,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 	}
 
 	if _, err := s.Spend(ctx, economy.SpendRequest{
-		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.ChallengerID),
+		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.EscrowID, duel.ChallengerID),
 		UserID:   duel.ChallengerID,
 		ChatID:   duel.ChatID,
 		Amount:   duel.Wager,
@@ -702,7 +720,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 		return err
 	}
 	if _, err := s.Spend(ctx, economy.SpendRequest{
-		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.ID, duel.OpponentID),
+		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.EscrowID, duel.OpponentID),
 		UserID:   duel.OpponentID,
 		ChatID:   duel.ChatID,
 		Amount:   duel.Wager,
@@ -710,7 +728,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 	}); err != nil {
 		// Roll back challenger escrow cleanly bypassing daily caps, queuing retry on transient failure.
 		rbReq := economy.CreditRequest{
-			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.ID, duel.ChallengerID),
+			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.EscrowID, duel.ChallengerID),
 			UserID:         duel.ChallengerID,
 			ChatID:         duel.ChatID,
 			GameID:         duel.ID,
@@ -731,7 +749,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 }
 
 func rollbackDuelWager(duel *games.DuelSession) {
-	if duel == nil || duel.Wager <= 0 {
+	if duel == nil || duel.Wager <= 0 || duel.EscrowID == "" {
 		return
 	}
 	s, _ := getEconomyStoreAndCfg()
@@ -745,7 +763,7 @@ func rollbackDuelWager(duel *games.DuelSession) {
 			continue
 		}
 		req := economy.CreditRequest{
-			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.ID, uid),
+			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.EscrowID, uid),
 			UserID:         uid,
 			ChatID:         duel.ChatID,
 			GameID:         duel.ID,
