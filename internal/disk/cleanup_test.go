@@ -104,3 +104,38 @@ func TestSweepDoesNotPanicOrCountMissingFiles(t *testing.T) {
 	_ = os.Remove(f1)
 	SweepWithOptions(dir, SweepOptions{MaxAge: time.Hour, TempM4AMaxAge: time.Hour, MaxTotalBytes: 1})
 }
+
+func TestSweepProtectsTDLibInPlaceDownloads(t *testing.T) {
+	dir := t.TempDir()
+	musicDir := filepath.Join(dir, "main", "music")
+	tempDir := filepath.Join(dir, "main", "temp")
+	if err := os.MkdirAll(musicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inPlace := filepath.Join(musicDir, "file_15")
+	tempFile := filepath.Join(tempDir, "partial.tmp")
+	staleWebm := filepath.Join(dir, "old.webm")
+	for _, p := range []string{inPlace, tempFile, staleWebm} {
+		if err := os.WriteFile(p, []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-2 * time.Hour)
+		_ = os.Chtimes(p, old, old)
+	}
+
+	SweepWithOptions(dir, SweepOptions{MaxAge: time.Minute, TempM4AMaxAge: time.Minute, MaxTotalBytes: 1})
+
+	if _, err := os.Stat(inPlace); err != nil {
+		t.Fatalf("expected TDLib in-place file_15 to be protected, got %v", err)
+	}
+	if _, err := os.Stat(tempFile); err != nil {
+		t.Fatalf("expected TDLib temp file to be protected, got %v", err)
+	}
+	if _, err := os.Stat(staleWebm); !os.IsNotExist(err) {
+		t.Fatalf("expected stale non-TDLib file to be removed, got %v", err)
+	}
+}

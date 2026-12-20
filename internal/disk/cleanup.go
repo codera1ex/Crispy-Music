@@ -245,7 +245,13 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			log.Warn("disk cleanup: cannot inspect path", "path", path, "error", walkErr)
 			return nil
 		}
-		if entry.IsDir() || !entry.Type().IsRegular() {
+		if entry.IsDir() {
+			if strings.EqualFold(entry.Name(), "temp") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || isTDLibInPlaceFile(entry.Name()) {
 			return nil
 		}
 		norm := localPath(path)
@@ -314,4 +320,18 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 	if removed > 0 {
 		log.Info("disk cleanup completed", "files", removed, "bytes", bytesFreed)
 	}
+}
+
+// isTDLibInPlaceFile reports whether name matches TDLib's extensionless in-place
+// download naming (e.g. file_15), which TDLib manages directly in its files_directory.
+func isTDLibInPlaceFile(name string) bool {
+	if !strings.HasPrefix(name, "file_") || len(name) <= len("file_") {
+		return false
+	}
+	for i := len("file_"); i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

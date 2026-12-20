@@ -1049,9 +1049,6 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 	if err := drv.Stop(fenced, aid, chatID); err != nil {
 		return false
 	}
-	if err := drv.Leave(fenced, aid, chatID); err != nil {
-		return false
-	}
 	if err := session.Default().Release(ctx, old); err != nil {
 		return false
 	}

@@ -376,7 +376,7 @@ func TestCommandRoutingBetweenVCAssistantAndWebApp(t *testing.T) {
 
 	drv.mu.Lock()
 	defer drv.mu.Unlock()
-	if drv.pauseCalls != 1 || drv.resumeCalls != 1 || len(drv.seekCalls) != 1 || drv.seekCalls[0] != 42 || drv.stopCalls != 1 || drv.leaveCalls != 1 {
+	if drv.pauseCalls != 1 || drv.resumeCalls != 1 || len(drv.seekCalls) != 1 || drv.seekCalls[0] != 42 || drv.stopCalls != 1 || drv.leaveCalls != 0 {
 		t.Fatalf("unexpected driver routing calls: pause=%d resume=%d seek=%v stop=%d leave=%d",
 			drv.pauseCalls, drv.resumeCalls, drv.seekCalls, drv.stopCalls, drv.leaveCalls)
 	}
@@ -836,8 +836,8 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 	drv.mu.Lock()
 	stopCalls, leaveCalls := drv.stopCalls, drv.leaveCalls
 	drv.mu.Unlock()
-	if stopCalls != 1 || leaveCalls != 1 {
-		t.Fatalf("expected VC stop=1 leave=1 on handover, got stop=%d leave=%d", stopCalls, leaveCalls)
+	if stopCalls != 1 || leaveCalls != 0 {
+		t.Fatalf("expected VC stop=1 leave=0 on handover, got stop=%d leave=%d", stopCalls, leaveCalls)
 	}
 	activeRoom.mu.Lock()
 	if activeRoom.activeEngine != session.EngineWebApp || activeRoom.Status != "playing" || activeRoom.handoverPending {

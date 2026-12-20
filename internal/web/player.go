@@ -480,9 +480,6 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 			if err := drv.Stop(ctx, prevAssistant, chatID); err != nil {
 				slog.Warn("[VC] drv.Stop failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
 			}
-			if err := drv.Leave(ctx, prevAssistant, chatID); err != nil {
-				slog.Warn("[VC] drv.Leave failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
-			}
 			cancel()
 		}
 		if prevAssistant != "" {
