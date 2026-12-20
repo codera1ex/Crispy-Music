@@ -87,15 +87,15 @@ func buildSettingsCaption(
 		"⚙️ <b>%s · ʀᴏᴏᴍ sᴇᴛᴛɪɴɢs</b>\n"+
 			"🏠 <b>ɢʀᴏᴜᴘ :-</b> %s\n\n"+
 			"Configure playback permissions, room chat, and message cleanup. Only group admins can modify these controls.\n\n"+
-			"<blockquote><b>✦ ᴄᴜʀʀᴇɴᴛ ᴄᴏɴꜰɪɢᴜʀᴀᴛɪᴏɴ</b>\n"+
-			"• <b>ᴘʟᴀʏ ᴍᴏᴅᴇ :-</b> <code>%s</code>\n"+
+			"<pre>✦ ᴄᴜʀʀᴇɴᴛ ᴄᴏɴꜰɪɢᴜʀᴀᴛɪᴏɴ\n"+
+			"• ᴘʟᴀʏ ᴍᴏᴅᴇ :- %s\n"+
 			"  (Controls who can queue and play tracks)\n"+
-			"• <b>ᴀᴅᴍɪɴ ᴄᴏɴᴛʀᴏʟs :-</b> <code>%s</code>\n"+
+			"• ᴀᴅᴍɪɴ ᴄᴏɴᴛʀᴏʟs :- %s\n"+
 			"  (Restricts pause, skip, stop &amp; seek to admins)\n"+
-			"• <b>ᴅᴇʟᴇᴛᴇ ᴄᴍᴅs :-</b> <code>%s</code> · <b>ʀᴏᴏᴍ ᴄʜᴀᴛ :-</b> <code>%s</code>\n"+
+			"• ᴅᴇʟᴇᴛᴇ ᴄᴍᴅs :- %s · ʀᴏᴏᴍ ᴄʜᴀᴛ :- %s\n"+
 			"  (Deletes command triggers &amp; toggles player chat)\n"+
-			"• <b>ᴀᴜᴛᴏ-ᴅᴇʟᴇᴛᴇ :-</b> <code>%s</code>\n"+
-			"  (Clears bot messages after the active timer)</blockquote>\n\n"+
+			"• ᴀᴜᴛᴏ-ᴅᴇʟᴇᴛᴇ :- %s\n"+
+			"  (Clears bot messages after the active timer)</pre>\n\n"+
 			"Tap any option below to update live room behavior.",
 		botName,
 		safeGroup,

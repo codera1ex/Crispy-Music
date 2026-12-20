@@ -421,7 +421,7 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	if len(wallets) == 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "🪙 <b>Global Coin Leaderboard</b>\n\n<blockquote>No coin balances recorded yet. Play Word Grid with <code>/new</code>!</blockquote>", &gotdbot.SendMessageOpts{
+		_, sendErr := c.SendMessage(m.ChatId, "🪙 <b>Global Coin Leaderboard</b>\n\n<pre>No coin balances recorded yet. Play Word Grid with /new!</pre>", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -496,7 +496,7 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	fmt.Fprintf(&b, "🧊 <b>Frozen:</b> <code>%v</code> (%s)\n", w.Frozen, html.EscapeString(w.FreezeReason))
 
 	if len(entries) > 0 {
-		b.WriteString("\n<b>Last 10 Ledger Entries:</b>\n<blockquote>")
+		b.WriteString("\n<b>Last 10 Ledger Entries:</b>\n<pre>")
 		for i, e := range entries {
 			if i > 0 {
 				b.WriteByte('\n')
@@ -505,9 +505,9 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			if e.Type == "debit" {
 				sign = "-"
 			}
-			fmt.Fprintf(&b, "%s%d · <code>%s</code> · %s", sign, e.Amount, html.EscapeString(e.Reason), e.CreatedAt.UTC().Format("01-02 15:04"))
+			fmt.Fprintf(&b, "%s%d · %s · %s", sign, e.Amount, html.EscapeString(e.Reason), e.CreatedAt.UTC().Format("01-02 15:04"))
 		}
-		b.WriteString("</blockquote>")
+		b.WriteString("</pre>")
 	}
 
 	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{

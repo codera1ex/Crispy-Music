@@ -424,9 +424,9 @@ func sendMiniAppActiveNotice(bot *td.Client, chatID int64, song *utils.PlayerCac
 	}
 	text := fmt.Sprintf(
 		"🌐 <b>ᴍɪɴɪ ᴀᴘᴘ ᴍᴜsɪᴄ ᴀᴄᴛɪᴠᴇ</b>\n\n"+
-			"<blockquote>Listeners are currently streaming in the Web Player.\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛ :-</b> %s\n\n"+
-			"Open the Web App to queue or listen along without interrupting active listeners.</blockquote>",
+			"<pre>Listeners are currently streaming in the Web Player.\n"+
+			"✦ ʀᴇǫᴜᴇsᴛ :- %s\n"+
+			"Open the Web App to queue or listen along without interrupting active listeners.</pre>",
 		title,
 	)
 	sendGroupNotice(bot, chatID, text, buildOpenWebAppKeyboard(bot, chatID))
@@ -1150,7 +1150,7 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 			HubInstance.BroadcastRoomState(bot, chatID)
 			sendGroupNotice(bot, chatID, fmt.Sprintf(
 				"🔓 <b>ᴀssɪsᴛᴀɴᴛ ᴜɴʙᴀɴɴᴇᴅ</b>\n\n"+
-					"<blockquote>%s was unbanned automatically. Send <code>/play</code> to resume Voice Chat playback.</blockquote>",
+					"<pre>%s was unbanned automatically. Send /play to resume Voice Chat playback.</pre>",
 				mention,
 			), nil)
 			return
@@ -1161,9 +1161,9 @@ func HandleAssistantBannedInGroup(bot *td.Client, chatID, assistantUserID int64,
 
 	sendGroupNotice(bot, chatID, fmt.Sprintf(
 		"🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n"+
-			"<blockquote>%s is banned from this group.\n"+
-			"Admins: please unban %s (or grant me ban/unban rights) to play in Voice Chat.\n\n"+
-			"🌐 <b>Music is now playing in the Mini App room</b> — tap below to listen.</blockquote>",
+			"<pre>%s is banned from this group.\n"+
+			"Admins: please unban %s (or grant me ban/unban rights) to play in Voice Chat.\n"+
+			"🌐 Music is now playing in the Mini App room — tap below to listen.</pre>",
 		mention,
 		mention,
 	), buildOpenWebAppKeyboard(bot, chatID))
@@ -1324,8 +1324,8 @@ func handleEmptyVCGraceExpired(chatID int64) {
 
 	notice := fmt.Sprintf(
 		"🔇 <b>ᴠᴏɪᴄᴇ ᴄʜᴀᴛ ᴇᴍᴘᴛʏ</b>\n\n"+
-			"<blockquote>No listeners stayed in Voice Chat for <code>%ds</code>.\n"+
-			"Autoplay stopped and the assistant left the call.</blockquote>",
+			"<pre>No listeners stayed in Voice Chat for %ds.\n"+
+			"Autoplay stopped and the assistant left the call.</pre>",
 		int(EmptyVCGrace.Duration().Seconds()),
 	)
 	sendGroupNotice(bot, chatID, notice, nil)
@@ -1386,6 +1386,7 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 			} else if !*evt.AssistantMuted && prevMuted {
 				activeRoom.mu.Lock()
 				activeRoom.vcMuted = false
+				activeRoom.mutedTracksEnded = 0
 				activeRoom.handoverPending = false
 				activeRoom.mu.Unlock()
 				HubInstance.BroadcastRoomState(bot, evt.ChatID)

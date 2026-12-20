@@ -242,8 +242,8 @@ func sendForceSubPrompt(c *td.Client, chatID, userID int64, userName string, cfg
 
 	caption := fmt.Sprintf(
 		"🔒 <b>ᴄʜᴀɴɴᴇʟ ᴍᴇᴍʙᴇʀsʜɪᴘ ʀᴇǫᴜɪʀᴇᴅ</b>\n\n"+
-			"<blockquote>Hey %s, please join <b>%s</b> to unlock playback, playlists, and Mini App controls.\n\n"+
-			"Tap <b>ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ</b> below, then tap <b>ɪ ᴊᴏɪɴᴇᴅ · ᴠᴇʀɪꜰʏ</b>.</blockquote>",
+			"<pre>Hey %s, please join %s to unlock playback, playlists, and Mini App controls.\n"+
+			"Tap ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ below, then tap ɪ ᴊᴏɪɴᴇᴅ · ᴠᴇʀɪꜰʏ.</pre>",
 		formatUserMention(userID, userName),
 		html.EscapeString(targetName),
 	)
@@ -317,7 +317,7 @@ func forceSubCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 	}
 
 	_ = cb.Answer(c, "Membership verified! You are good to go.", &td.CallbackAnswerOpts{ShowAlert: false})
-	verifiedHTML := "✅ <b>ᴍᴇᴍʙᴇʀsʜɪᴘ ᴠᴇʀɪꜰɪᴇᴅ</b>\n\n<blockquote>Thank you for joining! You can now use <code>/play</code>, <code>/player</code>, and all playlists.</blockquote>"
+	verifiedHTML := "✅ <b>ᴍᴇᴍʙᴇʀsʜɪᴘ ᴠᴇʀɪꜰɪᴇᴅ</b>\n\n<pre>Thank you for joining! You can now use /play, /player, and all playlists.</pre>"
 	_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, verifiedHTML, &td.EditMessageTextOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
@@ -356,11 +356,11 @@ func buildForceSubAdminCard(c *td.Client, cfg store.ForceSubSettings, notice str
 
 	caption := fmt.Sprintf(
 		"🔒 <b>ꜰᴏʀᴄᴇ-sᴜʙ sᴇᴛᴛɪɴɢs</b>\n\n"+
-			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>%s</code>\n"+
-			"✦ <b>ᴄʜᴀɴɴᴇʟ :-</b> %s\n"+
-			"✦ <b>ᴄʜᴀᴛ ɪᴅ :-</b> %s\n\n"+
-			"• Use <code>/fsub @channel</code> to set a custom target.\n"+
-			"• Use <code>/fsub off</code> to disable anytime.</blockquote>%s",
+			"<pre>✦ sᴛᴀᴛᴜs :- %s\n"+
+			"✦ ᴄʜᴀɴɴᴇʟ :- %s\n"+
+			"✦ ᴄʜᴀᴛ ɪᴅ :- %s\n"+
+			"• Use /fsub @channel to set a custom target.\n"+
+			"• Use /fsub off to disable anytime.</pre>%s",
 		statusLabel,
 		channelDisplay,
 		idLine,

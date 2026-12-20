@@ -675,7 +675,11 @@ func TryDownloadFromCacheChannel(ctx context.Context, cached *utils.PlayerCache,
 
 // EnqueueChannelUpload queues a non-blocking background upload to CACHE_CHANNEL_ID.
 func EnqueueChannelUpload(bot *td.Client, cached *utils.PlayerCache, localPath string) bool {
-	return defaultUploader.Enqueue(bot, cached, localPath)
+	uploadBot := bot
+	if DlBot != nil {
+		uploadBot = DlBot
+	}
+	return defaultUploader.Enqueue(uploadBot, cached, localPath)
 }
 
 // ParseChannelAudioContent extracts a CachedTrack from a TDLib MessageAudio content and caption tags.

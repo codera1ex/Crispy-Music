@@ -1,6 +1,8 @@
 package bot
 
 import (
+	"github.com/codera1ex/crispy-music/internal/web"
+	"strings"
 	"context"
 	"errors"
 	"fmt"
@@ -69,6 +71,11 @@ func recordTelegramChatContext(c *td.Client, cb *td.UpdateNewCallbackQuery) erro
 }
 
 func recordIncomingMessageActivity(c *td.Client, update *td.UpdateNewMessage) error {
+	if update != nil && update.Message != nil && update.Message.ChatId < 0 && update.Message.Content != nil {
+		if strings.Contains(fmt.Sprintf("%T", update.Message.Content), "VideoChatEnded") {
+			go web.StopPlayback(c, update.Message.ChatId)
+		}
+	}
 	if update == nil || update.Message == nil {
 		return td.ContinueGroups
 	}

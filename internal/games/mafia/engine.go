@@ -398,7 +398,7 @@ func (r *GameRoom) Leave(userID int64) (string, error) {
 		r.playerOrder = filtered
 		count := len(r.players)
 		r.mu.Unlock()
-		r.sendGroup(fmt.Sprintf("🚪 <b>%s</b> left the Mafia lobby. (%d players)", html.EscapeString(name), count), nil)
+		r.sendGroup(fmt.Sprintf("🚪 <b>ᴍᴀꜰɪᴀ · ᴘʟᴀʏᴇʀ ʟᴇꜰᴛ</b>\n\n<pre>✦ Player : %s\n✦ Lobby  : %d player(s)</pre>", html.EscapeString(name), count), nil)
 		return "You left the Mafia lobby.", nil
 	}
 
@@ -492,7 +492,7 @@ func (r *GameRoom) Start(actorID int64, isAdmin bool) error {
 	dms := r.buildRoleDMsLocked()
 	startMsg := fmt.Sprintf(
 		"🎭 <b>Mafia Game Started</b>\n\n"+
-			"<blockquote>Roles have been sent via DM. Day 1 begins in %ds.</blockquote>\n\n"+
+			"<pre>Roles have been sent via DM. Day 1 begins in %ds.</pre>\n\n"+
 			"👥 <b>Players:</b> %d",
 		max(1, int(r.cfg.StartDelay.Seconds())),
 		len(r.players),
@@ -588,20 +588,25 @@ func (r *GameRoom) Snapshot() RoomSnapshot {
 func (r *GameRoom) StatusHTML() string {
 	snap := r.Snapshot()
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("🎭 <b>Mafia Status — Round %d</b>\n\n", snap.Round))
-	sb.WriteString(fmt.Sprintf("📍 <b>Phase:</b> <code>%s</code>", html.EscapeString(string(snap.Phase))))
+	sb.WriteString(fmt.Sprintf("🎭 <b>ᴍᴀꜰɪᴀ sᴛᴀᴛᴜs · ʀᴏᴜɴᴅ %d</b>\n\n<pre>", snap.Round))
+	sb.WriteString(fmt.Sprintf("✦ Phase   : %s", html.EscapeString(string(snap.Phase))))
 	if snap.TimeLeft > 0 && snap.Phase != PhaseEnded {
-		sb.WriteString(fmt.Sprintf(" · ⏱ <b>%ds</b>", int(snap.TimeLeft.Seconds())))
+		sb.WriteString(fmt.Sprintf(" (%ds)", int(snap.TimeLeft.Seconds())))
 	}
-	sb.WriteString(fmt.Sprintf("\n\n👥 <b>Players (%d / %d alive)</b>\n<blockquote>", snap.AliveCount, len(snap.Players)))
-	for _, p := range snap.Players {
-		icon := "🟢"
-		if !p.Alive {
-			icon = "💀"
+	sb.WriteString(fmt.Sprintf("\n✦ Players : %d / %d alive", snap.AliveCount, len(snap.Players)))
+	if len(snap.Players) == 0 {
+		sb.WriteString("\nNo players joined yet.")
+	} else {
+		sb.WriteString("\n")
+		for _, p := range snap.Players {
+			icon := "🟢"
+			if !p.Alive {
+				icon = "💀"
+			}
+			sb.WriteString(fmt.Sprintf("\n%s %s", icon, html.EscapeString(p.Name)))
 		}
-		sb.WriteString(fmt.Sprintf("%s %s\n", icon, html.EscapeString(p.Name)))
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 	return sb.String()
 }
 
@@ -732,10 +737,10 @@ func (r *GameRoom) buildRoleDMsLocked() []outboundDM {
 		info := GetRoleInfo(p.Role)
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("%s <b>%s</b> · <i>%s</i>\n\n", info.Emoji, html.EscapeString(string(p.Role)), html.EscapeString(teamDisplayName(p.Team))))
-		sb.WriteString(fmt.Sprintf("<blockquote>%s</blockquote>", html.EscapeString(info.Description)))
+		sb.WriteString(fmt.Sprintf("<pre>%s</pre>", html.EscapeString(info.Description)))
 
 		if p.Team == TeamMafia && len(mafiaTeam) > 1 {
-			sb.WriteString("\n\n🤝 <b>Mafia Allies</b>\n<blockquote>")
+			sb.WriteString("\n\n🤝 <b>Mafia Allies</b>\n<pre>")
 			for _, ally := range mafiaTeam {
 				if ally.id == p.ID {
 					continue
@@ -743,7 +748,7 @@ func (r *GameRoom) buildRoleDMsLocked() []outboundDM {
 				allyInfo := GetRoleInfo(ally.role)
 				sb.WriteString(fmt.Sprintf("• %s (%s %s)\n", html.EscapeString(ally.name), allyInfo.Emoji, html.EscapeString(string(ally.role))))
 			}
-			sb.WriteString("</blockquote>")
+			sb.WriteString("</pre>")
 		}
 
 		dms = append(dms, outboundDM{
@@ -773,7 +778,7 @@ func (r *GameRoom) startDay() {
 
 	msg := fmt.Sprintf(
 		"☀️ <b>Day %d</b>\n\n"+
-			"<blockquote>Discuss who you suspect. Voting opens in %ds.</blockquote>",
+			"<pre>Discuss who you suspect. Voting opens in %ds.</pre>",
 		r.round,
 		max(1, int(r.cfg.DayDuration.Seconds())),
 	)
@@ -807,7 +812,7 @@ func (r *GameRoom) startVote() {
 	}
 	msg := fmt.Sprintf(
 		"🗳 <b>Day %d — Mob Justice</b>\n\n"+
-			"<blockquote>It's mob justice time! Vote for the most suspicious player in DM. Voting lasts %ds.</blockquote>",
+			"<pre>It's mob justice time! Vote for the most suspicious player in DM. Voting lasts %ds.</pre>",
 		r.round,
 		max(1, int(voteDur.Seconds())),
 	)
@@ -894,7 +899,7 @@ func (r *GameRoom) EndVote() {
 	defDur := r.effectiveDefenseDurationLocked()
 	defMsg := fmt.Sprintf(
 		"🎙 <b>Defense — %s</b>\n\n"+
-			"<blockquote>Nominated with %d vote(s). You have %ds to plead your case.</blockquote>",
+			"<pre>Nominated with %d vote(s). You have %ds to plead your case.</pre>",
 		html.EscapeString(nominated.Name),
 		maxVotes,
 		max(1, int(defDur.Seconds())),
@@ -925,7 +930,7 @@ func (r *GameRoom) StartJudgement() {
 
 	msg := fmt.Sprintf(
 		"⚖️ <b>Lynch Confirmation — %s</b>\n\n"+
-			"<blockquote>Are you sure about lynching <b>%s</b>? (%ds)</blockquote>",
+			"<pre>Are you sure about lynching %s? (%ds)</pre>",
 		html.EscapeString(nomName),
 		html.EscapeString(nomName),
 		max(1, int(r.cfg.JudgementDuration.Seconds())),
@@ -981,7 +986,7 @@ func (r *GameRoom) EndJudgement() {
 		info := GetRoleInfo(nominated.Role)
 		if nominated.Role == RoleSuicide {
 			resultMsg = fmt.Sprintf(
-				"🔥 <b>%s</b> was lynched!\n\n<blockquote>%s was a %s <b>%s</b> — and is thrilled to get what they wanted while the townsfolk watch in shock!</blockquote>",
+				"🔥 <b>%s</b> was lynched!\n\n<pre>%s was a %s %s — and is thrilled to get what they wanted while the townsfolk watch in shock!</pre>",
 				html.EscapeString(nominated.Name),
 				html.EscapeString(nominated.Name),
 				info.Emoji,
@@ -989,7 +994,7 @@ func (r *GameRoom) EndJudgement() {
 			)
 		} else {
 			resultMsg = fmt.Sprintf(
-				"🔥 <b>%s</b> was lynched!\n\n<blockquote>%s was a %s <b>%s</b>.</blockquote>",
+				"🔥 <b>%s</b> was lynched!\n\n<pre>%s was a %s %s.</pre>",
 				html.EscapeString(nominated.Name),
 				html.EscapeString(nominated.Name),
 				info.Emoji,
@@ -998,7 +1003,7 @@ func (r *GameRoom) EndJudgement() {
 		}
 	} else if nominated != nil {
 		resultMsg = fmt.Sprintf(
-			"🕊 <b>Spared: %s</b>\n\n<blockquote>The town decided not to lynch <b>%s</b>.</blockquote>",
+			"🕊 <b>Spared: %s</b>\n\n<pre>The town decided not to lynch %s.</pre>",
 			html.EscapeString(nominated.Name),
 			html.EscapeString(nominated.Name),
 		)
@@ -1021,7 +1026,7 @@ func (r *GameRoom) EndJudgement() {
 		r.kamikazeID = nominated.ID
 		dmText, dmKB := r.buildKamikazeDM(nominated.ID)
 		kamikazeMsg := fmt.Sprintf(
-			"💣 <b>%s was the Kamikaze!</b>\n\n<blockquote>They have %ds to drag one alive player down with them...</blockquote>",
+			"💣 <b>%s was the Kamikaze!</b>\n\n<pre>They have %ds to drag one alive player down with them...</pre>",
 			html.EscapeString(nominated.Name),
 			max(1, int(r.cfg.KamikazeDuration.Seconds())),
 		)
@@ -1085,7 +1090,7 @@ func (r *GameRoom) StartNight() {
 	dms := r.buildNightActionDMsLocked()
 	groupMsg := fmt.Sprintf(
 		"🌙 <b>Night %d</b>\n\n"+
-			"<blockquote>The town sleeps. Active roles, check your DMs (%ds).</blockquote>",
+			"<pre>The town sleeps. Active roles, check your DMs (%ds).</pre>",
 		r.round,
 		max(1, int(r.cfg.NightDuration.Seconds())),
 	)
@@ -1180,7 +1185,7 @@ func (r *GameRoom) buildNightActionDMsLocked() []outboundDM {
 			userID:   p.ID,
 			userName: p.Name,
 			text: fmt.Sprintf(
-				"%s <b>Night %d — %s</b>\n\n<blockquote>Choose a player to %s:</blockquote>",
+				"%s <b>Night %d — %s</b>\n\n<pre>Choose a player to %s:</pre>",
 				info.Emoji, r.round, html.EscapeString(string(p.Role)), html.EscapeString(info.ActionVerb),
 			),
 			keyboard: &InlineKeyboard{Rows: rows},
@@ -1495,11 +1500,11 @@ func (r *GameRoom) EndNight() {
 
 	// Build morning report
 	var morningSB strings.Builder
-	morningSB.WriteString(fmt.Sprintf("🌅 <b>Morning — Round %d</b>\n\n<blockquote>", r.round))
+	morningSB.WriteString(fmt.Sprintf("🌅 <b>Morning — Round %d</b>\n\n<pre>", r.round))
 	if len(killed) == 0 {
 		morningSB.WriteString("✨ Everyone survived the night.")
 	} else {
-		morningSB.WriteString("💀 <b>Night Casualties</b>\n")
+		morningSB.WriteString("💀 Night Casualties\n")
 		for _, uid := range r.playerOrder {
 			if !killed[uid] {
 				continue
@@ -1507,7 +1512,7 @@ func (r *GameRoom) EndNight() {
 			p := r.players[uid]
 			info := GetRoleInfo(p.Role)
 			morningSB.WriteString(fmt.Sprintf(
-				"• <b>%s</b> was a %s <b>%s</b> — %s\n",
+				"• %s was a %s %s — %s\n",
 				html.EscapeString(p.Name),
 				info.Emoji,
 				html.EscapeString(string(p.Role)),
@@ -1515,7 +1520,7 @@ func (r *GameRoom) EndNight() {
 			))
 		}
 	}
-	morningSB.WriteString("</blockquote>")
+	morningSB.WriteString("</pre>")
 	if doctorSaved {
 		morningSB.WriteString("\n\n🏥 <i>The Doctor saved someone's life last night.</i>")
 	}
@@ -1782,15 +1787,15 @@ func (r *GameRoom) checkWinLocked() (bool, string, GameResult, []int64) {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("🏆 <b>Game Over — %s Wins</b>\n\n", html.EscapeString(winnerName)))
 	if len(winners) > 0 {
-		sb.WriteString("<b>Winners</b>\n<blockquote>")
+		sb.WriteString("<b>Winners</b>\n<pre>")
 		for _, w := range winners {
 			info := GetRoleInfo(w.Role)
-			sb.WriteString(fmt.Sprintf("• <b>%s</b> (%s %s)\n", html.EscapeString(w.Name), info.Emoji, html.EscapeString(string(w.Role))))
+			sb.WriteString(fmt.Sprintf("• %s (%s %s)\n", html.EscapeString(w.Name), info.Emoji, html.EscapeString(string(w.Role))))
 		}
-		sb.WriteString("</blockquote>\n\n")
+		sb.WriteString("</pre>\n\n")
 	}
 
-	sb.WriteString("<b>All Roles</b>\n<blockquote>")
+	sb.WriteString("<b>All Roles</b>\n<pre>")
 	for _, uid := range r.playerOrder {
 		p := r.players[uid]
 		info := GetRoleInfo(p.Role)
@@ -1798,9 +1803,9 @@ func (r *GameRoom) checkWinLocked() (bool, string, GameResult, []int64) {
 		if !p.Alive {
 			status = "💀"
 		}
-		sb.WriteString(fmt.Sprintf("%s <b>%s</b> — %s %s\n", status, html.EscapeString(p.Name), info.Emoji, html.EscapeString(string(p.Role))))
+		sb.WriteString(fmt.Sprintf("%s %s — %s %s\n", status, html.EscapeString(p.Name), info.Emoji, html.EscapeString(string(p.Role))))
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 
 	winnerIDs := make([]int64, 0, len(winners))
 	for _, w := range winners {
@@ -1890,20 +1895,26 @@ func (r *GameRoom) RegistrationLobbyHTML() string {
 	return r.buildRegistrationTextLocked()
 }
 
+func (r *GameRoom) RegistrationText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buildRegistrationTextLocked()
+}
+
 func (r *GameRoom) buildRegistrationTextLocked() string {
 	var listSB strings.Builder
 	if len(r.playerOrder) == 0 {
-		listSB.WriteString("<i>No players joined yet.</i>")
+		listSB.WriteString("No players joined yet.")
 	} else {
 		for _, uid := range r.playerOrder {
 			if p := r.players[uid]; p != nil {
-				listSB.WriteString(fmt.Sprintf("• <b>%s</b>\n", html.EscapeString(p.Name)))
+				listSB.WriteString(fmt.Sprintf("• %s\n", html.EscapeString(p.Name)))
 			}
 		}
 	}
 	return fmt.Sprintf(
 		"🎭 <b>Mafia — Registration Open</b>\n\n"+
-			"<blockquote>Tap <b>Join Game</b> to enter via bot DM.\n\n%s</blockquote>\n\n"+
+			"<pre>Tap Join Game to enter via bot DM.\n%s</pre>\n\n"+
 			"👥 <b>Players:</b> %d / %d (min %d)\n"+
 			"⏱ <b>Auto-start:</b> %ds",
 		strings.TrimRight(listSB.String(), "\n"),
@@ -1963,7 +1974,7 @@ func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
 			userID:   voter.ID,
 			userName: voter.Name,
 			text: fmt.Sprintf(
-				"🗳 <b>Day %d — Mob Justice</b>\n\n<blockquote>Choose the most suspicious player to lynch (%ds):</blockquote>",
+				"🗳 <b>Day %d — Mob Justice</b>\n\n<pre>Choose the most suspicious player to lynch (%ds):</pre>",
 				r.round,
 				max(1, int(voteDur.Seconds())),
 			),
@@ -2241,12 +2252,12 @@ func (r *GameRoom) triggerSuicideWinLocked(suicide *Player) (string, GameResult,
 
 	var sb strings.Builder
 	sb.WriteString("🏆 <b>Game Over — Suicide Solo Win!</b>\n\n")
-	sb.WriteString("<b>Winner</b>\n<blockquote>")
+	sb.WriteString("<b>Winner</b>\n<pre>")
 	info := GetRoleInfo(suicide.Role)
-	sb.WriteString(fmt.Sprintf("• <b>%s</b> (%s %s)\n", html.EscapeString(suicide.Name), info.Emoji, html.EscapeString(string(suicide.Role))))
-	sb.WriteString("</blockquote>\n\n")
+	sb.WriteString(fmt.Sprintf("• %s (%s %s)\n", html.EscapeString(suicide.Name), info.Emoji, html.EscapeString(string(suicide.Role))))
+	sb.WriteString("</pre>\n\n")
 
-	sb.WriteString("<b>All Roles</b>\n<blockquote>")
+	sb.WriteString("<b>All Roles</b>\n<pre>")
 	for _, uid := range r.playerOrder {
 		p := r.players[uid]
 		pInfo := GetRoleInfo(p.Role)
@@ -2254,9 +2265,9 @@ func (r *GameRoom) triggerSuicideWinLocked(suicide *Player) (string, GameResult,
 		if !p.Alive {
 			status = "💀"
 		}
-		sb.WriteString(fmt.Sprintf("%s <b>%s</b> — %s %s\n", status, html.EscapeString(p.Name), pInfo.Emoji, html.EscapeString(string(p.Role))))
+		sb.WriteString(fmt.Sprintf("%s %s — %s %s\n", status, html.EscapeString(p.Name), pInfo.Emoji, html.EscapeString(string(p.Role))))
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 
 	result := r.buildResultLocked(false, []int64{suicide.ID})
 	return sb.String(), result, r.allPlayerIDsLocked()
@@ -2286,7 +2297,7 @@ func (r *GameRoom) buildKamikazeDM(kamikazeID int64) (string, *InlineKeyboard) {
 		{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:kamikaze:0"},
 	})
 	text := fmt.Sprintf(
-		"💣 <b>Kamikaze Revenge!</b>\n\n<blockquote>You were executed! Choose one alive player to drag down with you (%ds):</blockquote>",
+		"💣 <b>Kamikaze Revenge!</b>\n\n<pre>You were executed! Choose one alive player to drag down with you (%ds):</pre>",
 		max(1, int(r.cfg.KamikazeDuration.Seconds())),
 	)
 	return text, &InlineKeyboard{Rows: rows}
@@ -2433,7 +2444,7 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 	var text string
 	if firstPick == 0 {
 		text = fmt.Sprintf(
-			"📰 <b>Night %d — Journalist</b>\n\n<blockquote>Select the <b>1st player</b> to compare:</blockquote>",
+			"📰 <b>Night %d — Journalist</b>\n\n<pre>Select the 1st player to compare:</pre>",
 			r.round,
 		)
 	} else {
@@ -2442,7 +2453,7 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 			firstName = fp.Name
 		}
 		text = fmt.Sprintf(
-			"📰 <b>Night %d — Journalist</b>\n\n<blockquote>1st pick: <b>%s</b>\nNow select the <b>2nd player</b> to compare (or reset):</blockquote>",
+			"📰 <b>Night %d — Journalist</b>\n\n<pre>1st pick: %s\nNow select the 2nd player to compare (or reset):</pre>",
 			r.round,
 			html.EscapeString(firstName),
 		)
@@ -2579,13 +2590,13 @@ func (r *GameRoom) buildDetectivePromptLocked(p *Player, shootMode bool) (string
 	var text string
 	if shootMode {
 		text = fmt.Sprintf(
-			"🔫 <b>Night %d — Detective (Shoot Mode)</b>\n\n<blockquote>Choose a suspect to shoot (<code>%d</code> shot(s) remaining this match):</blockquote>",
+			"🔫 <b>Night %d — Detective (Shoot Mode)</b>\n\n<pre>Choose a suspect to shoot (%d shot(s) remaining this match):</pre>",
 			r.round,
 			remainingShots,
 		)
 	} else {
 		text = fmt.Sprintf(
-			"🕵️‍♂️ <b>Night %d — Detective (Check Mode)</b>\n\n<blockquote>Choose a player to investigate:</blockquote>",
+			"🕵️‍♂️ <b>Night %d — Detective (Check Mode)</b>\n\n<pre>Choose a player to investigate:</pre>",
 			r.round,
 		)
 	}

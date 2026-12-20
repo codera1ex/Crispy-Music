@@ -7,6 +7,7 @@
 package web
 
 import (
+	"log/slog"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/session"
@@ -97,6 +98,7 @@ type RoomState struct {
 	activeEngine        session.EngineType
 	assistantID         string
 	vcMuted             bool
+	mutedTracksEnded    int
 	vcBanned            bool
 	vcStreamActive      bool
 	handoverPending     bool
@@ -339,6 +341,7 @@ func (m *RoomPlayerManager) Resume(c *td.Client, chatID int64) (float64, error) 
 		}
 		activeRoom.mu.Lock()
 		activeRoom.vcMuted = false
+	activeRoom.mutedTracksEnded = 0
 		activeRoom.mu.Unlock()
 	}
 
@@ -402,6 +405,7 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	activeRoom.activeEngine = session.EngineNone
 	activeRoom.assistantID = ""
 	activeRoom.vcMuted = false
+	activeRoom.mutedTracksEnded = 0
 	activeRoom.vcBanned = false
 	activeRoom.vcStreamActive = false
 	activeRoom.handoverPending = false
@@ -422,11 +426,18 @@ func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
 	if prevAssistant == "" && chatID < 0 {
 		prevAssistant = pool.ActiveAssistantForChat(chatID)
 	}
+	if prevAssistant == "" && chatID < 0 {
+		prevAssistant = "assistant-1"
+	}
 	if prevEngine == session.EngineVCAssistant || prevAssistant != "" {
 		if drv := pool.Driver(); drv != nil && prevAssistant != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			_ = drv.Stop(ctx, prevAssistant, chatID)
-			_ = drv.Leave(ctx, prevAssistant, chatID)
+			if err := drv.Stop(ctx, prevAssistant, chatID); err != nil {
+				slog.Warn("[VC] drv.Stop failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
+			}
+			if err := drv.Leave(ctx, prevAssistant, chatID); err != nil {
+				slog.Warn("[VC] drv.Leave failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
+			}
 			cancel()
 		}
 		if prevAssistant != "" {

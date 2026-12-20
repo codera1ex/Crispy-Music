@@ -19,16 +19,98 @@ import (
 	"github.com/codera1ex/crispy-music/internal/web"
 	"log/slog"
 	"strings"
+	"os"
+	"path/filepath"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
 )
 
 const downloadingCardHTML = "📥 <b>Preparing your track...</b>\n\n" +
-	"<pre>Progress : 0.00%\n" +
-	"Speed    : 0.00 B/s\n" +
+	"<pre>Progress : Fetching...\n" +
+	"Speed    : --\n" +
 	"Eta      : --:--\n" +
 	"Elapsed  : 0s</pre>"
+
+func formatBytesRate(bps float64) string {
+	switch {
+	case bps >= 1024*1024:
+		return fmt.Sprintf("%.2f MB/s", bps/(1024*1024))
+	case bps >= 1024:
+		return fmt.Sprintf("%.2f KB/s", bps/1024)
+	default:
+		return fmt.Sprintf("%.0f B/s", bps)
+	}
+}
+
+func formatBytesSize(b int64) string {
+	switch {
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", float64(b)/(1024*1024))
+	case b >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(b)/1024)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func activeTrackFileSize(since time.Time) int64 {
+	entries, err := os.ReadDir("downloads")
+	if err != nil {
+		return 0
+	}
+	var bestSize int64
+	var bestMod time.Time
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, statErr := os.Stat(filepath.Join("downloads", e.Name())); statErr == nil {
+			if info.ModTime().After(since.Add(-2*time.Second)) && info.ModTime().After(bestMod) {
+				bestMod = info.ModTime()
+				bestSize = info.Size()
+			}
+		}
+	}
+	return bestSize
+}
+
+func startDownloadProgress(c *td.Client, updater *td.Message, trackID string) func() {
+	if c == nil || updater == nil || updater.Id == 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		ticker := time.NewTicker(1000 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				elapsed := time.Since(start)
+				elapsedSec := int(elapsed.Seconds())
+				size := activeTrackFileSize(start)
+				progText := "Fetching..."
+				speedText := "--"
+				if size > 0 && elapsed.Seconds() > 0 {
+					progText = formatBytesSize(size)
+					speedText = formatBytesRate(float64(size) / elapsed.Seconds())
+				}
+				text := fmt.Sprintf("📥 <b>Preparing your track...</b>\n\n<pre>Progress : %s\nSpeed    : %s\nEta      : --:--\nElapsed  : %ds</pre>", progText, speedText, elapsedSec)
+				_, _ = updater.EditText(c, text, &td.EditMessageTextOpts{ParseMode: "HTML"})
+			}
+		}
+	}()
+	stopped := false
+	return func() {
+		if !stopped {
+			stopped = true
+			close(done)
+		}
+	}
+}
 
 func replyOrEditHTML(c *td.Client, m, updater *td.Message, text string, markup td.ReplyMarkup) (*td.Message, error) {
 	if updater != nil && updater.Id != 0 {
@@ -249,7 +331,9 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	}
 
 	updater, _ = replyOrEditHTML(c, m, updater, downloadingCardHTML, nil)
+	stopProg1 := startDownloadProgress(c, updater, fileId)
 	filePath, err := stream.DlCachedTrack(&saveCache, c, dlMsg)
+	stopProg1()
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
 		room.ChatCache.RemoveCurrentSong(chatId)
@@ -398,6 +482,7 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 
 	if saveCache.FilePath == "" {
 		updater, _ = replyOrEditHTML(c, m, updater, downloadingCardHTML, nil)
+		stopProg2 := startDownloadProgress(c, updater, song.Id)
 		pool := assistant.DefaultPool()
 		var (
 			dlResult string
@@ -409,6 +494,7 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		} else {
 			dlResult, err = stream.DlCachedTrack(&saveCache, c, nil)
 		}
+		stopProg2()
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
 			room.ChatCache.RemoveCurrentSong(chatId)
@@ -455,25 +541,25 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 func formatVCStartError(err error) string {
 	switch {
 	case errors.Is(err, assistant.ErrAllAssistantsRestricted):
-		return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<blockquote>All Voice Chat assistants are currently restricted in this group.\nUnban the assistant and let an admin run <code>/reload</code> to recheck.</blockquote>"
+		return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<pre>All Voice Chat assistants are currently restricted in this group.\nUnban the assistant and let an admin run /reload to recheck.</pre>"
 	case errors.Is(err, assistant.ErrNoAssistantsConfigured), errors.Is(err, assistant.ErrBridgeNotConfigured):
-		return "⚠ <b>ᴠᴄ ᴀssɪsᴛᴀɴᴛ ᴜɴᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n<blockquote>Voice Chat assistant bridge or sessions are not configured yet.</blockquote>"
+		return "⚠ <b>ᴠᴄ ᴀssɪsᴛᴀɴᴛ ᴜɴᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n<pre>Voice Chat assistant bridge or sessions are not configured yet.</pre>"
 	default:
 		ce := assistant.ClassifyError(err)
 		upperMsg := strings.ToUpper(err.Error())
 		if strings.Contains(upperMsg, "VC_BANNED") || strings.Contains(upperMsg, "ASSISTANT_BANNED") || strings.Contains(upperMsg, "USER_BANNED") {
-			return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n<blockquote>The Voice Chat assistant is banned in this group.\nAdmins: please unban the assistant to resume Voice Chat playback, or open the Mini App room to listen.</blockquote>"
+			return "🚫 <b>ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ</b>\n\n<pre>The Voice Chat assistant is banned in this group.\nAdmins: please unban the assistant to resume Voice Chat playback, or open the Mini App room to listen.</pre>"
 		}
 		if strings.Contains(upperMsg, "CHANNEL_INVALID") || strings.Contains(upperMsg, "PEER_ID_INVALID") || strings.Contains(upperMsg, "USER_NOT_PARTICIPANT") {
-			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<blockquote>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try <code>/play</code> again.</blockquote>"
+			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<pre>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try /play again.</pre>"
 		}
 		if strings.Contains(upperMsg, "TELEGRAM_SERVER_ERROR") || strings.Contains(upperMsg, "TELEGRAMSERVERERROR") {
-			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Telegram Voice Chat returned a temporary internal error. Please try /play again in a few seconds.</blockquote>"
+			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<pre>Telegram Voice Chat returned a temporary internal error. Please try /play again in a few seconds.</pre>"
 		}
 		if ce.Kind == assistant.ErrKindTransient {
-			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Voice Chat connection timed out or hit a rate limit. Please try <code>/play</code> again shortly.</blockquote>"
+			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<pre>Voice Chat connection timed out or hit a rate limit. Please try /play again shortly.</pre>"
 		}
-		return "⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ sᴛᴀʀᴛ ᴠᴏɪᴄᴇ ᴄʜᴀᴛ</b>\n\n<blockquote>Could not start Voice Chat playback right now. Try again shortly.</blockquote>"
+		return "⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ sᴛᴀʀᴛ ᴠᴏɪᴄᴇ ᴄʜᴀᴛ</b>\n\n<pre>Could not start Voice Chat playback right now. Try again shortly.</pre>"
 	}
 }
 

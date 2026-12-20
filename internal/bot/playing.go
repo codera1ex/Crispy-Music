@@ -399,11 +399,11 @@ func buildNowPlayingCaption(botName, botUsername string, chatID int64, song *uti
 	requester := formatRequesterPlain(song.User)
 
 	return fmt.Sprintf(
-		"🎧 <b>—— %s ——</b> 🎧\n\n"+
+		"<tg-emoji emoji-id=\"6041973732166078682\">🎧</tg-emoji> <b>—— %s ——</b> <tg-emoji emoji-id=\"6041973732166078682\">🎧</tg-emoji>\n\n"+
 			"▸ %s\n\n"+
-			"<pre>┌ Duration  %s\n"+
-			"├ Platform  %s\n"+
-			"└ For       %s</pre>",
+			"<blockquote><tg-emoji emoji-id=\"5850317551090800862\">⏱</tg-emoji> <b>Duration :</b> <code>%s</code>\n"+
+			"<tg-emoji emoji-id=\"6044117517847236354\">📡</tg-emoji> <b>Platform :</b> <code>%s</code>\n"+
+			"<tg-emoji emoji-id=\"6032653721853234759\">👤</tg-emoji> <b>For :</b> %s</blockquote>",
 		formatBotBrandLink(botName, botUsername),
 		titleHTML,
 		html.EscapeString(durTag),
@@ -694,9 +694,9 @@ func sendQueueCompleteCard(c *td.Client, chatID int64) error {
 	botName, botUsername := botIdentity(c)
 	text := fmt.Sprintf(
 		"🎶 <b>%s</b> · ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ\n\n"+
-			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n"+
-			"✦ All queued tracks have finished playing and voice chat has closed.\n\n"+
-			"Use <code>/play song</code> anytime to start another session.</blockquote>",
+			"<pre>✦ sᴛᴀᴛᴜs :- ɪᴅʟᴇ\n"+
+			"✦ All queued tracks have finished playing and voice chat has closed.\n"+
+			"Use /play song anytime to start another session.</pre>",
 		botName,
 	)
 
@@ -728,10 +728,10 @@ func sendPlayGuideCard(c *td.Client, m *td.Message) error {
 
 	caption := "🎵 <b>ʜᴏᴡ ᴛᴏ ᴘʟᴀʏ ᴍᴜsɪᴄ</b>\n\n" +
 		"Please enter a song name, artist, or link after the command.\n\n" +
-		"<blockquote><b>✦ Examples</b>\n" +
-		"<code>/play Kesariya</code>\n" +
-		"<code>/play https://youtu.be/...</code>\n" +
-		"<code>/fplay Believer</code></blockquote>"
+		"<pre>✦ Examples\n" +
+		"/play Kesariya\n" +
+		"/play https://youtu.be/...\n" +
+		"/fplay Believer</pre>"
 
 	closeBtn := td.InlineKeyboardButton{
 		Text:  "ᴄʟᴏsᴇ",
@@ -1123,10 +1123,10 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	caption := fmt.Sprintf(
 		"🎶 <b>%s</b> · ɴᴏᴡ ᴘʟᴀʏɪɴɢ\n"+
 			"👤 ᴄʜᴇᴄᴋᴇᴅ ʙʏ :- %s\n\n"+
-			"<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n"+
-			"✦ <b>sᴛʀᴇᴀᴍɪɴɢ :-</b> %s\n"+
-			"✦ <b>sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s</blockquote>",
+			"<pre>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ\n"+
+			"✦ sᴛʀᴇᴀᴍɪɴɢ :- %s\n"+
+			"✦ sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :- %s\n"+
+			"✦ ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :- %s</pre>",
 		botName,
 		callerMention,
 		title,
@@ -1167,7 +1167,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 	queue := room.ChatCache.GetQueue(chatID)
 	if len(queue) == 0 || !room.ChatCache.IsActive(chatID) {
-		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\nNothing is playing in this room right now.\n\nUse <code>/play [song]</code> to start streaming.", false
+		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\n<pre>┌ Status : Idle\n└ Use /play [song]</pre>", false
 	}
 
 	current := queue[0]
@@ -1202,11 +1202,11 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 	b.WriteString(fmt.Sprintf("✦ <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n\n", autoplayTag))
 
 	if len(upcoming) == 0 {
-		b.WriteString("<blockquote>No upcoming tracks in queue.</blockquote>")
+		b.WriteString("<pre>No upcoming tracks in queue.</pre>")
 		return b.String(), true
 	}
 
-	b.WriteString("<blockquote>")
+	b.WriteString("<pre>")
 	const maxQueueMessageLen = 3980
 	for i, song := range upcoming {
 		title := html.EscapeString(truncate(song.Name, 44))
@@ -1219,10 +1219,10 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 		}
 		prefix := ""
 		if i > 0 {
-			prefix = "\n\n"
+			prefix = "\n"
 		}
 		entry := fmt.Sprintf(
-			"%s<b>%d.</b> %s\n└ <code>%s</code> · %s",
+			"%s%d. %s\n└ %s · %s",
 			prefix,
 			i+2,
 			title,
@@ -1231,12 +1231,12 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 		)
 		if b.Len()+len(entry)+64 > maxQueueMessageLen {
 			remaining := len(upcoming) - i
-			b.WriteString(fmt.Sprintf("\n\n...and %d more track(s)", remaining))
+			b.WriteString(fmt.Sprintf("\n...and %d more track(s)", remaining))
 			break
 		}
 		b.WriteString(entry)
 	}
-	b.WriteString("</blockquote>")
+	b.WriteString("</pre>")
 
 	return strings.TrimSpace(b.String()), true
 }

@@ -591,26 +591,26 @@ func buildLeaderboardHTML(ctx context.Context, chatID int64, tab string) (string
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "<blockquote>%s</blockquote>\n\n", title)
+	fmt.Fprintf(&b, "<pre>%s</pre>\n\n", title)
 	if len(entries) == 0 {
-		b.WriteString("<blockquote><i>No entries recorded yet. Start a round with /new or /daily!</i></blockquote>")
+		b.WriteString("<pre>No entries recorded yet. Start a round with /new or /daily!</pre>")
 	} else {
-		b.WriteString("<blockquote>")
+		b.WriteString("<pre>")
 		for i, e := range entries {
 			displayName := html.EscapeString(e.Name)
 			if displayName == "" {
 				displayName = fmt.Sprintf("User %d", e.UserID)
 			}
 			if isDaily {
-				fmt.Fprintf(&b, "%d. %s - <b>%d</b> (%ds)", e.Rank, displayName, e.Points, e.SolveSeconds)
+				fmt.Fprintf(&b, "%d. %s - %d (%ds)", e.Rank, displayName, e.Points, e.SolveSeconds)
 			} else {
-				fmt.Fprintf(&b, "%d. %s - <b>%d</b>", e.Rank, displayName, e.Points)
+				fmt.Fprintf(&b, "%d. %s - %d", e.Rank, displayName, e.Points)
 			}
 			if i < len(entries)-1 {
 				b.WriteByte('\n')
 			}
 		}
-		b.WriteString("</blockquote>")
+		b.WriteString("</pre>")
 	}
 	return b.String(), norm, nil
 }
@@ -1280,10 +1280,10 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 		var b strings.Builder
 		b.WriteString("--- 🔓 <b>Unlocked Achievements</b> ---\n\n")
 		if len(unlockedList) == 0 {
-			b.WriteString("<blockquote>You haven't unlocked any achievements yet. Keep playing!</blockquote>")
+			b.WriteString("<pre>You haven't unlocked any achievements yet. Keep playing!</pre>")
 		} else {
 			for i, badge := range unlockedList {
-				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s</blockquote>",
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<pre>%s</pre>",
 					html.EscapeString(badge.Title),
 					badge.Emoji,
 					html.EscapeString(badge.Description),
@@ -1317,11 +1317,11 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 		var b strings.Builder
 		b.WriteString("--- 🔒 <b>Locked Achievements</b> ---\n\n")
 		if len(lockedList) == 0 {
-			b.WriteString("<blockquote>You have unlocked every Crispy Word Grid achievement!</blockquote>")
+			b.WriteString("<pre>You have unlocked every Crispy Word Grid achievement!</pre>")
 		} else {
 			for i, badge := range lockedList {
 				cur, target := games.BadgeProgress(st, badge.ID)
-				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s (<code>%d/%d</code>)</blockquote>",
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<pre>%s (%d/%d)</pre>",
 					html.EscapeString(badge.Title),
 					badge.Emoji,
 					html.EscapeString(badge.Description),

@@ -144,7 +144,10 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	activeRoom.cancelTrackEndTimerLocked()
 
 	hasUpcoming := room.ChatCache.GetUpcomingTrack(chatID) != nil
-	if activeRoom.handoverPending && activeRoom.vcMuted && fromTrackID != "" && !hasUpcoming && HubInstance.CountActiveMusicListeners(chatID) == 0 {
+	if activeRoom.vcMuted && fromTrackID != "" {
+		activeRoom.mutedTracksEnded++
+	}
+	if activeRoom.handoverPending && activeRoom.vcMuted && fromTrackID != "" && (!hasUpcoming || activeRoom.mutedTracksEnded >= 2) && HubInstance.CountActiveMusicListeners(chatID) == 0 {
 		activeRoom.isTransitioning = false
 		activeRoom.mu.Unlock()
 		slog.Info("[Playback] Stopping room from playNextForTrack", "chat_id", chatID, "reason", "handover_pending", "from_track_id", fromTrackID)
@@ -154,7 +157,7 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	if fromTrackID == "" && !activeRoom.vcMuted && !activeRoom.vcBanned {
 		activeRoom.handoverPending = false
 	}
-	if activeRoom.activeEngine == session.EngineWebApp && activeRoom.hadMiniAppListeners && HubInstance.CountActiveMusicListeners(chatID) == 0 {
+	if activeRoom.activeEngine == session.EngineWebApp && (activeRoom.hadMiniAppListeners || fromTrackID != "") && HubInstance.CountActiveMusicListeners(chatID) == 0 {
 		activeRoom.isTransitioning = false
 		activeRoom.mu.Unlock()
 		slog.Info("[Playback] Stopping room from playNextForTrack", "chat_id", chatID, "reason", "webapp_no_listeners", "from_track_id", fromTrackID)
@@ -519,11 +522,7 @@ func handleNoSong(bot *td.Client, chatID int64) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	alreadyStopped := activeRoom.Status == "stopped"
-	shouldLinger := chatID < 0 &&
-		activeRoom.activeEngine == session.EngineVCAssistant &&
-		activeRoom.leaseHandle != nil &&
-		!activeRoom.vcBanned &&
-		!activeRoom.handoverPending
+	shouldLinger := false // Leave VC immediately when queue ends
 
 	activeRoom.Status = "stopped"
 	activeRoom.Position = 0
@@ -567,7 +566,7 @@ func handleNoSong(bot *td.Client, chatID int64) error {
 				bot.Logger.Error("Failed to send custom queue complete message", "chatID", chatID, "error", err)
 			}
 		} else {
-			_, _ = bot.SendMessage(chatID, "🎶 <b>ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ</b>\n\n<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n✦ All queued tracks have finished playing.\n\nUse <code>/play song</code> anytime to start another session.</blockquote>", &td.SendMessageOpts{ParseMode: "HTML"})
+			_, _ = bot.SendMessage(chatID, "🎶 <b>ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ</b>\n\n<pre>✦ sᴛᴀᴛᴜs :- ɪᴅʟᴇ\n✦ All queued tracks have finished playing.\nUse /play song anytime to start another session.</pre>", &td.SendMessageOpts{ParseMode: "HTML"})
 		}
 	}
 	return nil
@@ -580,7 +579,7 @@ func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 	var reply *td.Message
 	if bot != nil {
 		var err error
-		reply, err = bot.SendMessage(chatID, fmt.Sprintf("<blockquote>✦ <b>ᴍᴇʟᴏᴅʏ ᴍᴜsɪᴄ</b> · <code>SYNCING</code>\n🎵 <b>%s</b>\nPreparing room &amp; audio stream…</blockquote>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+		reply, err = bot.SendMessage(chatID, fmt.Sprintf("<pre>✦ ᴍᴇʟᴏᴅʏ ᴍᴜsɪᴄ · SYNCING\n🎵 %s\nPreparing room &amp; audio stream…</pre>", html.EscapeString(song.Name)), &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})
 		if err != nil {
 			slog.Warn("[PlayTrack] Failed to send syncing message; continuing playback", "chat_id", chatID, "error", err)
 			reply = nil
@@ -808,6 +807,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	)
 
 	Manager.playTrack(bot, chatID, song)
+	Manager.CheckListenersCount(bot, chatID)
 	prewarmUpcomingOrAutoplay(bot, chatID, song)
 
 	nowPlayingNotifierMu.RLock()

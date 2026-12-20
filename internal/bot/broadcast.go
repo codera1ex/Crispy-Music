@@ -159,13 +159,13 @@ func isHTMLParseError(err error) bool {
 func buildBroadcastGuideHTML() string {
 	return "📣 <b>ʙʀᴏᴀᴅᴄᴀsᴛ ᴇɴɢɪɴᴇ</b>\n\n" +
 		"Reply to any message or pass inline text directly to broadcast with confirmation preview.\n\n" +
-		"<blockquote><b>✦ ᴇxᴀᴍᴘʟᴇs &amp; ꜰʟᴀɢs</b>\n" +
-		"• <code>/broadcast</code> (reply to any message -> all chats)\n" +
-		"• <code>/broadcast Hello everyone!</code>\n" +
-		"• <code>/broadcast -users</code> (private users only)\n" +
-		"• <code>/broadcast -groups</code> (groups only)\n" +
-		"• <code>/broadcast -fwd</code> (forward instead of copy)\n" +
-		"• <code>/broadcast -groups -pin</code> (pin silently in groups)</blockquote>"
+		"<pre>✦ ᴇxᴀᴍᴘʟᴇs &amp; ꜰʟᴀɢs\n" +
+		"• /broadcast (reply to any message -> all chats)\n" +
+		"• /broadcast Hello everyone!\n" +
+		"• /broadcast -users (private users only)\n" +
+		"• /broadcast -groups (groups only)\n" +
+		"• /broadcast -fwd (forward instead of copy)\n" +
+		"• /broadcast -groups -pin (pin silently in groups)</pre>"
 }
 
 func buildBroadcastProgressBar(done, total, width int) string {
@@ -239,7 +239,7 @@ func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if !broadcastInProgress.Load() {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<blockquote>There is no broadcast currently running.</blockquote>", &td.SendMessageOpts{
+		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>There is no broadcast currently running.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -248,7 +248,7 @@ func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	broadcastCancelFlag.Store(true)
-	_, err := c.SendMessage(m.ChatId, "🛑 <b>sᴛᴏᴘᴘɪɴɢ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<blockquote>The running broadcast worker will halt after the current batch.</blockquote>", &td.SendMessageOpts{
+	_, err := c.SendMessage(m.ChatId, "🛑 <b>sᴛᴏᴘᴘɪɴɢ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>The running broadcast worker will halt after the current batch.</pre>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           closeOnlyKeyboard(),
@@ -293,7 +293,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if broadcastInProgress.Load() {
-		_, err := c.SendMessage(m.ChatId, "⏳ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n<blockquote>Another broadcast is currently active. Stop it or wait for completion before starting a new one.</blockquote>", &td.SendMessageOpts{
+		_, err := c.SendMessage(m.ChatId, "⏳ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n<pre>Another broadcast is currently active. Stop it or wait for completion before starting a new one.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           sudoPanelBackKeyboard(),
@@ -370,7 +370,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if len(targets) == 0 {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ʀᴇᴄɪᴘɪᴇɴᴛs ꜰᴏᴜɴᴅ</b>\n\n<blockquote>There are zero stored targets matching the selected audience.</blockquote>", &td.SendMessageOpts{
+		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ʀᴇᴄɪᴘɪᴇɴᴛs ꜰᴏᴜɴᴅ</b>\n\n<pre>There are zero stored targets matching the selected audience.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -419,11 +419,11 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 
 	previewHTML := fmt.Sprintf(
 		"📣 <b>ʙʀᴏᴀᴅᴄᴀsᴛ ᴘʀᴇᴠɪᴇᴡ</b>\n\n"+
-			"<blockquote>✦ <b>ᴀᴜᴅɪᴇɴᴄᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ʀᴇᴄɪᴘɪᴇɴᴛs :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴍᴏᴅᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ᴘɪɴ :-</b> <code>%s</code>\n\n"+
-			"✦ <b>ᴘᴀʏʟᴏᴀᴅ :-</b> %s</blockquote>\n\n"+
+			"<pre>✦ ᴀᴜᴅɪᴇɴᴄᴇ :- %s\n"+
+			"✦ ʀᴇᴄɪᴘɪᴇɴᴛs :- %d\n"+
+			"✦ ᴍᴏᴅᴇ :- %s\n"+
+			"✦ ᴘɪɴ :- %s\n"+
+			"✦ ᴘᴀʏʟᴏᴀᴅ :- %s</pre>\n\n"+
 			"Confirm below to start delivery, or cancel.",
 		audienceLabel,
 		len(targets),
@@ -459,10 +459,10 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 		}
 		return fmt.Sprintf(
 			"🚀 <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n"+
-				"<blockquote><code>%s</code> <code>%d%%</code>\n\n"+
-				"✦ <b>ᴘʀᴏᴄᴇssᴇᴅ :-</b> <code>%d / %d</code>\n"+
-				"✦ <b>ᴅᴇʟɪᴠᴇʀᴇᴅ :-</b> <code>%d</code>\n"+
-				"✦ <b>ʙʟᴏᴄᴋᴇᴅ / ꜰᴀɪʟᴇᴅ :-</b> <code>%d</code></blockquote>",
+				"<pre>%s %d%%\n"+
+				"✦ ᴘʀᴏᴄᴇssᴇᴅ :- %d / %d\n"+
+				"✦ ᴅᴇʟɪᴠᴇʀᴇᴅ :- %d\n"+
+				"✦ ʙʟᴏᴄᴋᴇᴅ / ꜰᴀɪʟᴇᴅ :- %d</pre>",
 			bar, pct, done, total, delivered, blocked+failed,
 		)
 	}
@@ -543,12 +543,12 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 
 	summaryHTML := fmt.Sprintf(
 		"%s\n\n"+
-			"<blockquote>✦ <b>ᴀᴜᴅɪᴇɴᴄᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ᴛᴏᴛᴀʟ :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴅᴇʟɪᴠᴇʀᴇᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>ʙʟᴏᴄᴋᴇᴅ / ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ :-</b> <code>%d</code>\n"+
-			"✦ <b>ꜰᴀɪʟᴇᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> <code>%s</code></blockquote>",
+			"<pre>✦ ᴀᴜᴅɪᴇɴᴄᴇ :- %s\n"+
+			"✦ ᴛᴏᴛᴀʟ :- %d\n"+
+			"✦ ᴅᴇʟɪᴠᴇʀᴇᴅ :- %d\n"+
+			"✦ ʙʟᴏᴄᴋᴇᴅ / ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ :- %d\n"+
+			"✦ ꜰᴀɪʟᴇᴅ :- %d\n"+
+			"✦ ᴅᴜʀᴀᴛɪᴏɴ :- %s</pre>",
 		statusHeading,
 		p.AudienceLabel,
 		total,

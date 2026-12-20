@@ -126,13 +126,13 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 
 	caption := fmt.Sprintf(
 		"👑 <b>%s · ᴀᴅᴍɪɴ ᴄᴇɴᴛᴇʀ</b>\n\n"+
-			"<blockquote>✦ <b>ᴜᴘᴛɪᴍᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ᴀᴄᴛɪᴠᴇ ʀᴏᴏᴍs :-</b> <code>%d</code>\n"+
-			"✦ <b>ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs :-</b> <code>%d</code>\n"+
-			"✦ <b>ʀᴇɢɪsᴛᴇʀᴇᴅ ɢʀᴏᴜᴘs :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴏᴡɴᴇʀ &amp; sᴜᴅᴏᴇʀs :-</b> <code>%d</code>\n"+
-			"✦ <b>ʟᴏɢɢᴇʀ sᴛᴀᴛᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ꜰᴏʀᴄᴇ-sᴜʙ :-</b> <code>%s</code></blockquote>\n\n"+
+			"<pre>✦ ᴜᴘᴛɪᴍᴇ :- %s\n"+
+			"✦ ᴀᴄᴛɪᴠᴇ ʀᴏᴏᴍs :- %d\n"+
+			"✦ ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs :- %d\n"+
+			"✦ ʀᴇɢɪsᴛᴇʀᴇᴅ ɢʀᴏᴜᴘs :- %d\n"+
+			"✦ ᴏᴡɴᴇʀ &amp; sᴜᴅᴏᴇʀs :- %d\n"+
+			"✦ ʟᴏɢɢᴇʀ sᴛᴀᴛᴇ :- %s\n"+
+			"✦ ꜰᴏʀᴄᴇ-sᴜʙ :- %s</pre>\n\n"+
 			"Select a control module below.",
 		botName,
 		uptime,
@@ -219,18 +219,18 @@ func buildSystemStatsHTML(c *td.Client) string {
 
 	return fmt.Sprintf(
 		"📊 <b>%s · sʏsᴛᴇᴍ sᴛᴀᴛs</b>\n\n"+
-			"<blockquote><b>✦ ɢᴏ ʀᴜɴᴛɪᴍᴇ &amp; ʜᴀʀᴅᴡᴀʀᴇ</b>\n"+
-			"• <b>ᴍᴇᴍᴏʀʏ (ᴀʟʟᴏᴄ / sʏs) :-</b> <code>%s / %s</code>\n"+
-			"• <b>ɢᴏʀᴏᴜᴛɪɴᴇs :-</b> <code>%d</code>\n"+
-			"• <b>ᴄᴘᴜ :-</b> <code>%s (%d cores)</code>\n"+
-			"• <b>sʏsᴛᴇᴍ ʀᴀᴍ :-</b> <code>%s / %s</code>\n"+
-			"• <b>ᴅɪsᴋ :-</b> <code>%s / %s</code>\n"+
-			"• <b>ᴜᴘᴛɪᴍᴇ :-</b> <code>%s</code>\n\n"+
-			"<b>✦ ᴅᴀᴛᴀʙᴀsᴇ &amp; sᴛʀᴇᴀᴍs</b>\n"+
-			"• <b>ᴅʙ ᴜsᴇʀs :-</b> <code>%d</code>\n"+
-			"• <b>ᴅʙ ɢʀᴏᴜᴘs :-</b> <code>%d</code>\n"+
-			"• <b>ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍs :-</b> <code>%d</code>\n"+
-			"• <b>ǫᴜᴇᴜᴇᴅ ᴛʀᴀᴄᴋs :-</b> <code>%d</code></blockquote>",
+			"<pre>✦ ɢᴏ ʀᴜɴᴛɪᴍᴇ &amp; ʜᴀʀᴅᴡᴀʀᴇ\n"+
+			"• ᴍᴇᴍᴏʀʏ (ᴀʟʟᴏᴄ / sʏs) :- %s / %s\n"+
+			"• ɢᴏʀᴏᴜᴛɪɴᴇs :- %d\n"+
+			"• ᴄᴘᴜ :- %s (%d cores)\n"+
+			"• sʏsᴛᴇᴍ ʀᴀᴍ :- %s / %s\n"+
+			"• ᴅɪsᴋ :- %s / %s\n"+
+			"• ᴜᴘᴛɪᴍᴇ :- %s\n"+
+			"✦ ᴅᴀᴛᴀʙᴀsᴇ &amp; sᴛʀᴇᴀᴍs\n"+
+			"• ᴅʙ ᴜsᴇʀs :- %d\n"+
+			"• ᴅʙ ɢʀᴏᴜᴘs :- %d\n"+
+			"• ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍs :- %d\n"+
+			"• ǫᴜᴇᴜᴇᴅ ᴛʀᴀᴄᴋs :- %d</pre>",
 		botName,
 		allocMem, sysMem,
 		stats.Goroutines,
@@ -274,11 +274,11 @@ func buildActiveRoomsHTML(c *td.Client) (string, int) {
 
 	if total == 0 {
 		return "🎧 <b>ᴀᴄᴛɪᴠᴇ ᴠᴏɪᴄᴇ ʀᴏᴏᴍs</b>\n\n" +
-			"<blockquote>🔇 No voice rooms are currently active.</blockquote>", 0
+			"<pre>🔇 No voice rooms are currently active.</pre>", 0
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("🎧 <b>ᴀᴄᴛɪᴠᴇ ᴠᴏɪᴄᴇ ʀᴏᴏᴍs (%d)</b>\n\n<blockquote>", total))
+	sb.WriteString(fmt.Sprintf("🎧 <b>ᴀᴄᴛɪᴠᴇ ᴠᴏɪᴄᴇ ʀᴏᴏᴍs (%d)</b>\n\n<pre>", total))
 
 	limit := total
 	if limit > maxAdminCaptionRoom {
@@ -299,10 +299,10 @@ func buildActiveRoomsHTML(c *td.Client) (string, int) {
 		if track != nil {
 			title := html.EscapeString(truncate(track.Name, 30))
 			dur := utils.SecToMin(track.Duration)
-			trackLine = fmt.Sprintf("%s (<code>%s</code>)", title, dur)
+			trackLine = fmt.Sprintf("%s (%s)", title, dur)
 		}
 
-		entry := fmt.Sprintf("<b>%d.</b> <code>%d</code> · <code>%s</code> · q:<code>%d</code>\n└ %s\n",
+		entry := fmt.Sprintf("%d. %d · %s · q:%d\n└ %s\n",
 			i+1, cid, statusLabel, qLen, trackLine)
 
 		if sb.Len()+len(entry)+48 > 940 {
@@ -315,7 +315,7 @@ func buildActiveRoomsHTML(c *td.Client) (string, int) {
 	if total > shown {
 		sb.WriteString(fmt.Sprintf("\n...and %d more active rooms.", total-shown))
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 	return sb.String(), total
 }
 
@@ -440,10 +440,10 @@ func buildMaintenanceCard(cleaned bool, res cacheScanResult) (string, td.ReplyMa
 
 	caption := fmt.Sprintf(
 		"%s\n\n"+
-			"<blockquote>✦ <b>ᴛᴇᴍᴘ ᴍᴇᴅɪᴀ :-</b> <code>%d files (%s)</code>\n"+
-			"✦ <b>ᴛʜᴜᴍʙɴᴀɪʟs :-</b> <code>%d files (%s)</code>\n"+
-			"✦ <b>ʀᴜɴᴛɪᴍᴇ ʜᴇᴀᴘ :-</b> <code>%s</code>\n"+
-			"✦ <b>ɢᴏʀᴏᴜᴛɪɴᴇs :-</b> <code>%d</code></blockquote>\n\n"+
+			"<pre>✦ ᴛᴇᴍᴘ ᴍᴇᴅɪᴀ :- %d files (%s)\n"+
+			"✦ ᴛʜᴜᴍʙɴᴀɪʟs :- %d files (%s)\n"+
+			"✦ ʀᴜɴᴛɪᴍᴇ ʜᴇᴀᴘ :- %s\n"+
+			"✦ ɢᴏʀᴏᴜᴛɪɴᴇs :- %d</pre>\n\n"+
 			"%s",
 		header,
 		res.TempFiles, formatMB(res.TempBytes),
@@ -663,10 +663,10 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 		initialHTML := fmt.Sprintf(
 			"🚀 <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n"+
-				"<blockquote><code>%s</code> <code>0%%</code>\n\n"+
-				"✦ <b>ᴘʀᴏᴄᴇssᴇᴅ :-</b> <code>0 / %d</code>\n"+
-				"✦ <b>ᴅᴇʟɪᴠᴇʀᴇᴅ :-</b> <code>0</code>\n"+
-				"✦ <b>ʙʟᴏᴄᴋᴇᴅ / ꜰᴀɪʟᴇᴅ :-</b> <code>0</code></blockquote>",
+				"<pre>%s 0%%\n"+
+				"✦ ᴘʀᴏᴄᴇssᴇᴅ :- 0 / %d\n"+
+				"✦ ᴅᴇʟɪᴠᴇʀᴇᴅ :- 0\n"+
+				"✦ ʙʟᴏᴄᴋᴇᴅ / ꜰᴀɪʟᴇᴅ :- 0</pre>",
 			buildBroadcastProgressBar(0, len(p.Targets), 10),
 			len(p.Targets),
 		)
@@ -689,7 +689,7 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		deletePendingBroadcast(token)
 		_ = cb.Answer(c, "Broadcast cancelled.", nil)
 		_ = editAdminCard(c, cb.ChatId, cb.MessageId,
-			"❎ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ᴄᴀɴᴄᴇʟʟᴇᴅ</b>\n\n<blockquote>Delivery was aborted before sending any messages.</blockquote>",
+			"❎ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ᴄᴀɴᴄᴇʟʟᴇᴅ</b>\n\n<pre>Delivery was aborted before sending any messages.</pre>",
 			sudoPanelBackKeyboard(),
 		)
 		return nil
@@ -729,7 +729,7 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		_ = cb.Answer(c, "Confirm Stop All", nil)
 		warnHTML := fmt.Sprintf(
 			"⚠️ <b>ᴄᴏɴꜰɪʀᴍ sᴛᴏᴘ ᴀʟʟ ʀᴏᴏᴍs</b>\n\n"+
-				"<blockquote>This will immediately terminate playback and clear queues across all <code>%d</code> active voice rooms.</blockquote>",
+				"<pre>This will immediately terminate playback and clear queues across all %d active voice rooms.</pre>",
 			len(activeChats),
 		)
 		confirmKB := &td.ReplyMarkupInlineKeyboard{
@@ -758,7 +758,7 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		_ = cb.Answer(c, fmt.Sprintf("Stopped %d room(s).", stopped), nil)
 		doneHTML := fmt.Sprintf(
 			"⏹ <b>ᴀʟʟ ʀᴏᴏᴍs sᴛᴏᴘᴘᴇᴅ</b>\n\n"+
-				"<blockquote>Terminated playback in <code>%d</code> active voice room(s).</blockquote>",
+				"<pre>Terminated playback in %d active voice room(s).</pre>",
 			stopped,
 		)
 		_ = editAdminCard(c, cb.ChatId, cb.MessageId, doneHTML, adminBackCloseKeyboard(""))

@@ -39,7 +39,7 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			_, _ = c.SendMessage(
 				chatID,
 				fmt.Sprintf(
-					"⏳ <b>ᴄᴏᴏʟᴅᴏᴡɴ ᴀᴄᴛɪᴠᴇ</b>\n\n<blockquote>Please wait <code>%s</code> before refreshing the admin cache again.</blockquote>",
+					"⏳ <b>ᴄᴏᴏʟᴅᴏᴡɴ ᴀᴄᴛɪᴠᴇ</b>\n\n<pre>Please wait %s before refreshing the admin cache again.</pre>",
 					secondsToMinutes(remaining),
 				),
 				&gotdbot.SendMessageOpts{
@@ -56,7 +56,7 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	reply, err := c.SendMessage(
 		chatID,
-		"⏳ <b>ʀᴇꜰʀᴇsʜɪɴɢ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ…</b>\n\n<blockquote>Syncing group administrator permissions…</blockquote>",
+		"⏳ <b>ʀᴇꜰʀᴇsʜɪɴɢ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ…</b>\n\n<pre>Syncing group administrator permissions…</pre>",
 		&gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
@@ -72,7 +72,7 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	admins, err := room.GetAdmins(c, chatID, true)
 	if err != nil {
 		c.Logger.Warn("Failed to reload administrator cache", "chat_id", chatID, "error", err)
-		failText := "✕ <b>ʀᴇꜰʀᴇsʜ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to reload the group administrator cache right now.</blockquote>"
+		failText := "✕ <b>ʀᴇꜰʀᴇsʜ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to reload the group administrator cache right now.</pre>"
 		if reply != nil && reply.Id != 0 {
 			_, _ = reply.EditText(c, failText, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
@@ -108,9 +108,9 @@ func reloadAdminCacheHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	c.Logger.Info("Reloaded administrator cache", "chat_id", chatID, "count", len(admins), "assistants_cleared", recheckReport.Cleared)
 	successText := fmt.Sprintf(
 		"✓ <b>ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ ʀᴇꜰʀᴇsʜᴇᴅ</b>\n\n"+
-			"<blockquote>✦ <b>ɢʀᴏᴜᴘ :-</b> %s\n"+
-			"✦ <b>ᴀᴅᴍɪɴs sʏɴᴄᴇᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>ᴛʀɪɢɢᴇʀᴇᴅ ʙʏ :-</b> %s%s</blockquote>",
+			"<pre>✦ ɢʀᴏᴜᴘ :- %s\n"+
+			"✦ ᴀᴅᴍɪɴs sʏɴᴄᴇᴅ :- %d\n"+
+			"✦ ᴛʀɪɢɢᴇʀᴇᴅ ʙʏ :- %s%s</pre>",
 		groupName,
 		len(admins),
 		callerMention,

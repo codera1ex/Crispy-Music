@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	mafiaGroupOnlyMsg   = "🎭 <b>Mafia</b> can only be played in group chats. Add me to a group and send <code>/mafia</code>!"
+	mafiaGroupOnlyMsg   = "🎭 <b>ᴍᴀꜰɪᴀ · ɢʀᴏᴜᴘ ᴏɴʟʏ</b>\n\n<pre>┌ Scope : Groups only\n└ Run /mafia in a group</pre>"
 	mafiaAnonSenderMsg  = "ℹ️ Anonymous admins or channel senders cannot play Mafia. Please send commands as your personal account."
 	mafiaWinRewardCoins = int64(25)
 	mafiaBannersDir     = "internal/web/static/mafia"
@@ -254,7 +254,7 @@ func (d *tdMafiaDispatcher) OnNotifyMePrompt(chatID int64, userIDs []int64) {
 		title, groupLink := getMafiaGroupTitleAndLink(d.client, chatID)
 		text := fmt.Sprintf(
 			"🔔 <b>Mafia — %s</b>\n\n"+
-				"<blockquote>Want to be notified when the next Mafia game opens in this group?</blockquote>",
+				"<pre>Want to be notified when the next Mafia game opens in this group?</pre>",
 			html.EscapeString(title),
 		)
 		rows := [][]gotdbot.InlineKeyboardButton{
@@ -758,7 +758,7 @@ func buildMafiaRolesBrowserCard(prefix, backCallback string) (string, *gotdbot.R
 	roles := mafia.AllRoles()
 	text := fmt.Sprintf(
 		"🎭 <b>Mafia Roles (%d)</b>\n\n"+
-			"<blockquote>Select any role below to inspect its faction, ability, and win condition.</blockquote>",
+			"<pre>Select any role below to inspect its faction, ability, and win condition.</pre>",
 		len(roles),
 	)
 
@@ -801,8 +801,8 @@ func buildMafiaRoleDetailCard(role mafia.Role, backCallback string) (string, *go
 	}
 	text := fmt.Sprintf(
 		"<b>%s</b> · <i>%s</i>\n\n"+
-			"<b>Ability</b>\n<blockquote>%s</blockquote>\n\n"+
-			"<b>Win Condition</b>\n<blockquote>%s</blockquote>",
+			"<b>Ability</b>\n<pre>%s</pre>\n\n"+
+			"<b>Win Condition</b>\n<pre>%s</pre>",
 		html.EscapeString(string(info.Role)),
 		html.EscapeString(teamLabel),
 		html.EscapeString(info.Description),
@@ -856,13 +856,13 @@ func buildMafiaProfileCard(c *gotdbot.Client, userID int64, userName, prefix, ba
 		"🎭 <b>Mafia Profile — %s</b>\n\n"+
 			"<b>Balance:</b> %s\n\n"+
 			"<b>Match Stats</b>\n"+
-			"<blockquote>• Games Played: <code>%d</code>\n"+
-			"• Wins: <code>%d</code>  |  Losses: <code>%d</code>\n"+
-			"• Survived: <code>%d</code>  |  Best Streak: <code>%d</code></blockquote>\n\n"+
+			"<pre>• Games Played: %d\n"+
+			"• Wins: %d  |  Losses: %d\n"+
+			"• Survived: %d  |  Best Streak: %d</pre>\n\n"+
 			"<b>Buff Inventory</b>\n"+
-			"<blockquote>• Protection: <code>%d</code>\n"+
-			"• Fake ID: <code>%d</code>\n"+
-			"• Active role: <code>%d</code></blockquote>",
+			"<pre>• Protection: %d\n"+
+			"• Fake ID: %d\n"+
+			"• Active role: %d</pre>",
 		html.EscapeString(userName),
 		balanceLine,
 		stats.GamesPlayed,
@@ -922,9 +922,9 @@ func buildMafiaStoreCard(userID int64, prefix, backCallback string) (string, *go
 	text := fmt.Sprintf(
 		"🪙 <b>Mafia Buff Store</b>\n\n"+
 			"<b>Balance:</b> %s\n\n"+
-			"<blockquote>• <b>Protection</b> — <code>%d</code> coins (Owned: <code>%d</code>)\n"+
-			"• <b>Fake ID</b> — <code>%d</code> coins (Owned: <code>%d</code>)\n"+
-			"• <b>Active role</b> — <code>%d</code> coins (Owned: <code>%d</code>)</blockquote>\n\n"+
+			"<pre>• Protection — %d coins (Owned: %d)\n"+
+			"• Fake ID — %d coins (Owned: %d)\n"+
+			"• Active role — %d coins (Owned: %d)</pre>\n\n"+
 			"<i>Select an item below to view details and buy.</i>",
 		balanceLine,
 		mafia.PriceProtection, inv.Protection,
@@ -1005,10 +1005,10 @@ func buildMafiaStoreItemCard(userID int64, itemKey, prefix, backCallback string)
 
 	text := fmt.Sprintf(
 		"🪙 <b>%s</b>\n\n"+
-			"<blockquote>%s\n\n"+
-			"• Price: <code>%d</code> coins\n"+
-			"• Owned: <code>%d</code>\n"+
-			"• Balance: %s</blockquote>",
+			"<pre>%s\n"+
+			"• Price: %d coins\n"+
+			"• Owned: %d\n"+
+			"• Balance: %s</pre>",
 		html.EscapeString(title),
 		html.EscapeString(desc),
 		price,
@@ -1237,6 +1237,22 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			return nil
 		}
 		_ = cb.Answer(c, msg, nil)
+		if room.Snapshot().Phase == mafia.PhaseRegistration {
+			lobbyText := room.RegistrationText()
+			_, lobbyKB, _ := formatMafiaGroupMessage("Registration Open", nil)
+			tdKB := toMafiaTDKeyboard(lobbyKB)
+			go func() {
+				if _, capErr := c.EditMessageCaption(chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageCaptionOpts{
+					ParseMode:   "HTML",
+					ReplyMarkup: tdKB,
+				}); capErr != nil {
+					_, _ = c.EditMessageText(chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
+						ParseMode:   "HTML",
+						ReplyMarkup: tdKB,
+					})
+				}
+			}()
+		}
 		return nil
 
 	case data == "mafia:settings" || data == "mafia:settings:back" || strings.HasPrefix(data, "mafia:set:"):
@@ -1255,7 +1271,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			snap := room.Snapshot()
 			lobbyText := fmt.Sprintf(
 				"🎭 <b>Mafia — Registration Open</b>\n\n"+
-					"<blockquote>Players: <code>%d / %d</code> (Min: <code>%d</code>)</blockquote>",
+					"<pre>Players: %d / %d (Min: %d)</pre>",
 				len(snap.Players), snap.MaxPlayers, snap.MinPlayers,
 			)
 			_, lobbyKB, _ := formatMafiaGroupMessage("Registration Open", nil)
@@ -1433,13 +1449,13 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			_ = ns.Subscribe(ctx, targetChatID, uid)
 			_ = cb.Answer(c, "Subscribed! We'll DM you when the next game opens.", nil)
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔔 <b>Notification Enabled</b>\n\n<blockquote>You will be notified when the next Mafia game opens in this group.</blockquote>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔔 <b>Notification Enabled</b>\n\n<pre>You will be notified when the next Mafia game opens in this group.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		} else {
 			_ = ns.Unsubscribe(ctx, targetChatID, uid)
 			_ = cb.Answer(c, "Okay, we won't notify you.", nil)
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔕 <b>No Problem</b>\n\n<blockquote>You won't be notified for the next game.</blockquote>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔕 <b>No Problem</b>\n\n<pre>You won't be notified for the next game.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		}
 		return nil
@@ -1648,10 +1664,10 @@ func buildMafiaGroupSettingsCard(gs mafia.GroupSettings) (string, *gotdbot.Reply
 	speedLabel := toSmallCaps(mafia.NormalizePhaseSpeed(gs.PhaseSpeed))
 	text := fmt.Sprintf(
 		"⚙️ <b>Mafia Group Settings</b>\n\n"+
-			"<blockquote>• <b>Buffs Enabled:</b> <code>%v</code>\n"+
-			"• <b>Night Chat Mute:</b> <code>%v</code>\n"+
-			"• <b>Detective Shoot Mode:</b> <code>%v</code>\n"+
-			"• <b>Phase Speed:</b> <code>%s</code></blockquote>\n\n"+
+			"<pre>• Buffs Enabled: %v\n"+
+			"• Night Chat Mute: %v\n"+
+			"• Detective Shoot Mode: %v\n"+
+			"• Phase Speed: %s</pre>\n\n"+
 			"<i>Only group admins or the game host can adjust these settings.</i>",
 		gs.BuffsEnabled,
 		gs.NightMuteEnabled,
@@ -1787,7 +1803,7 @@ func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload stri
 
 	room, count, joinErr := mafia.DefaultManager.JoinRoom(targetChatID, uid, name, username)
 	if joinErr != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ <b>Could not join Mafia:</b>\n<blockquote>%s.</blockquote>", html.EscapeString(joinErr.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ <b>Could not join Mafia:</b>\n<pre>%s.</pre>", html.EscapeString(joinErr.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 
@@ -1795,7 +1811,7 @@ func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload stri
 	snap := room.Snapshot()
 	text := fmt.Sprintf(
 		"✅ <b>Joined Mafia in %s</b>\n\n"+
-			"<blockquote>You're in the lobby (<code>%d / %d</code> players). Stay tuned here for your secret role!</blockquote>",
+			"<pre>You're in the lobby (%d / %d players). Stay tuned here for your secret role!</pre>",
 		html.EscapeString(title),
 		count,
 		snap.MaxPlayers,
@@ -1848,7 +1864,7 @@ func notifyOptedInMafiaPlayers(c *gotdbot.Client, chatID int64, botUsername stri
 		cleanUser := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
 		text := fmt.Sprintf(
 			"🎭 <b>New Mafia Game Open in %s!</b>\n\n"+
-				"<blockquote>A new lobby just opened. Tap below to join via DM!</blockquote>",
+				"<pre>A new lobby just opened. Tap below to join via DM!</pre>",
 			html.EscapeString(title),
 		)
 		var kb *gotdbot.ReplyMarkupInlineKeyboard

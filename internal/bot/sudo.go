@@ -190,12 +190,12 @@ func totalDevCount() int {
 
 func ownerOnlyCardHTML() string {
 	return "⛔ <b>ᴏᴡɴᴇʀ ᴏɴʟʏ</b>\n\n" +
-		"<blockquote>This command is restricted strictly to the configured bot owner.</blockquote>"
+		"<pre>This command is restricted strictly to the configured bot owner.</pre>"
 }
 
 func restrictedAccessCardHTML() string {
 	return "⛔ <b>ʀᴇsᴛʀɪᴄᴛᴇᴅ ᴀᴄᴄᴇss</b>\n\n" +
-		"<blockquote>This panel is restricted to the bot owner and authorized sudo developers.</blockquote>"
+		"<pre>This panel is restricted to the bot owner and authorized sudo developers.</pre>"
 }
 
 func addSudoHandler(c *td.Client, m *td.Message) error {
@@ -212,9 +212,9 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 	targetID, targetName, err := resolveTargetUserAllowSelf(c, m)
 	if err != nil {
 		text := "🛡️ <b>ᴀᴅᴅ sᴜᴅᴏᴇʀ</b>\n\n" +
-			"<blockquote>Reply to a user or provide a user ID, mention, or username to grant sudo access.\n\n" +
-			"✦ <code>/addsudo 123456789</code>\n" +
-			"✦ <code>/addsudo @username</code></blockquote>"
+			"<pre>Reply to a user or provide a user ID, mention, or username to grant sudo access.\n" +
+			"✦ /addsudo 123456789\n" +
+			"✦ /addsudo @username</pre>"
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
@@ -229,7 +229,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 	if isOwnerUserID(targetID) {
 		text := fmt.Sprintf(
 			"👑 <b>ᴏᴡɴᴇʀ ᴘʀɪᴠɪʟᴇɢᴇs</b>\n\n"+
-				"<blockquote>%s is already the configured bot owner and holds full system access.</blockquote>",
+				"<pre>%s is already the configured bot owner and holds full system access.</pre>",
 			targetMention,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -243,10 +243,10 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 	if isEnvLockedDev(targetID) {
 		text := fmt.Sprintf(
 			"🛡️ <b>ᴀʟʀᴇᴀᴅʏ sᴜᴅᴏ</b>\n\n"+
-				"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%d</code>\n"+
-				"✦ <b>sᴏᴜʀᴄᴇ :-</b> <code>[ENV]</code>\n\n"+
-				"This user is already configured as a permanent sudo developer.</blockquote>",
+				"<pre>✦ ᴜsᴇʀ :- %s\n"+
+				"✦ ɪᴅ :- %d\n"+
+				"✦ sᴏᴜʀᴄᴇ :- [ENV]\n"+
+				"This user is already configured as a permanent sudo developer.</pre>",
 			targetMention, targetID,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -271,10 +271,10 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 	if already {
 		text := fmt.Sprintf(
 			"🛡️ <b>ᴀʟʀᴇᴀᴅʏ sᴜᴅᴏ</b>\n\n"+
-				"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%d</code>\n"+
-				"✦ <b>sᴏᴜʀᴄᴇ :-</b> <code>[DB/ADDED]</code>\n\n"+
-				"This user already has sudo access.</blockquote>",
+				"<pre>✦ ᴜsᴇʀ :- %s\n"+
+				"✦ ɪᴅ :- %d\n"+
+				"✦ sᴏᴜʀᴄᴇ :- [DB/ADDED]\n"+
+				"This user already has sudo access.</pre>",
 			targetMention, targetID,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -288,7 +288,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 	if err != nil {
 		text := fmt.Sprintf(
 			"⚠️ <b>sᴜᴅᴏ sᴀᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n"+
-				"<blockquote>Could not persist sudoer to <code>%s</code>.</blockquote>",
+				"<pre>Could not persist sudoer to %s.</pre>",
 			sudoStorePath,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -301,11 +301,11 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 
 	text := fmt.Sprintf(
 		"✅ <b>sᴜᴅᴏ ɢʀᴀɴᴛᴇᴅ</b>\n\n"+
-			"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-			"✦ <b>ɪᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>sᴏᴜʀᴄᴇ :-</b> <code>[DB/ADDED]</code>\n"+
-			"✦ <b>ɢʀᴀɴᴛᴇᴅ ʙʏ :-</b> %s\n\n"+
-			"User now has access to admin telemetry, room controls, and broadcast tools.</blockquote>",
+			"<pre>✦ ᴜsᴇʀ :- %s\n"+
+			"✦ ɪᴅ :- %d\n"+
+			"✦ sᴏᴜʀᴄᴇ :- [DB/ADDED]\n"+
+			"✦ ɢʀᴀɴᴛᴇᴅ ʙʏ :- %s\n"+
+			"User now has access to admin telemetry, room controls, and broadcast tools.</pre>",
 		targetMention, targetID, actorMention,
 	)
 	_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -330,9 +330,9 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 	targetID, targetName, err := resolveTargetUserAllowSelf(c, m)
 	if err != nil {
 		text := "🛡️ <b>ʀᴇᴍᴏᴠᴇ sᴜᴅᴏᴇʀ</b>\n\n" +
-			"<blockquote>Reply to a user or provide a user ID, mention, or username to revoke sudo access.\n\n" +
-			"✦ <code>/rmsudo 123456789</code>\n" +
-			"✦ <code>/delsudo @username</code></blockquote>"
+			"<pre>Reply to a user or provide a user ID, mention, or username to revoke sudo access.\n" +
+			"✦ /rmsudo 123456789\n" +
+			"✦ /delsudo @username</pre>"
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
@@ -347,7 +347,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 	if isOwnerUserID(targetID) {
 		text := fmt.Sprintf(
 			"🔒 <b>ᴘʀᴏᴛᴇᴄᴛᴇᴅ ᴀᴄᴄᴏᴜɴᴛ</b>\n\n"+
-				"<blockquote>%s is the configured bot owner and cannot be removed from sudo access.</blockquote>",
+				"<pre>%s is the configured bot owner and cannot be removed from sudo access.</pre>",
 			targetMention,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -361,10 +361,10 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 	if isEnvLockedDev(targetID) {
 		text := fmt.Sprintf(
 			"🔒 <b>ᴇɴᴠ-ʟᴏᴄᴋᴇᴅ sᴜᴅᴏᴇʀ</b>\n\n"+
-				"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%d</code>\n"+
-				"✦ <b>sᴏᴜʀᴄᴇ :-</b> <code>[ENV]</code>\n\n"+
-				"Remove this ID from <code>DEVS</code> in environment configuration to revoke access.</blockquote>",
+				"<pre>✦ ᴜsᴇʀ :- %s\n"+
+				"✦ ɪᴅ :- %d\n"+
+				"✦ sᴏᴜʀᴄᴇ :- [ENV]\n"+
+				"Remove this ID from DEVS in environment configuration to revoke access.</pre>",
 			targetMention, targetID,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -389,7 +389,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 	if !exists {
 		text := fmt.Sprintf(
 			"ℹ️ <b>ɴᴏᴛ ɪɴ sᴜᴅᴏ ʟɪsᴛ</b>\n\n"+
-				"<blockquote>%s (<code>%d</code>) is not currently a sudo user.</blockquote>",
+				"<pre>%s (%d) is not currently a sudo user.</pre>",
 			targetMention, targetID,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -403,7 +403,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 	if err != nil {
 		text := fmt.Sprintf(
 			"⚠️ <b>sᴜᴅᴏ sᴀᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n"+
-				"<blockquote>Could not update <code>%s</code> while removing %s.</blockquote>",
+				"<pre>Could not update %s while removing %s.</pre>",
 			sudoStorePath, targetMention,
 		)
 		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -416,10 +416,10 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 
 	text := fmt.Sprintf(
 		"🗑️ <b>sᴜᴅᴏ ʀᴇᴠᴏᴋᴇᴅ</b>\n\n"+
-			"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-			"✦ <b>ɪᴅ :-</b> <code>%d</code>\n"+
-			"✦ <b>ʀᴇᴠᴏᴋᴇᴅ ʙʏ :-</b> %s\n\n"+
-			"Sudo privileges have been removed.</blockquote>",
+			"<pre>✦ ᴜsᴇʀ :- %s\n"+
+			"✦ ɪᴅ :- %d\n"+
+			"✦ ʀᴇᴠᴏᴋᴇᴅ ʙʏ :- %s\n"+
+			"Sudo privileges have been removed.</pre>",
 		targetMention, targetID, actorMention,
 	)
 	_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
@@ -435,20 +435,20 @@ func buildSudoManagerHTML(c *td.Client, includeUsage bool) string {
 
 	var sb strings.Builder
 	sb.WriteString("🛡️ <b>sᴜᴅᴏ ᴀɴᴅ ᴏᴡɴᴇʀ ʀᴏsᴛᴇʀ</b>\n\n")
-	sb.WriteString("<blockquote>")
+	sb.WriteString("<pre>")
 
 	if config.OwnerId != 0 {
 		ownerName := resolveUserDisplayName(c, config.OwnerId)
-		sb.WriteString(fmt.Sprintf("👑 <b>ᴏᴡɴᴇʀ :-</b> %s · <code>%d</code>\n", formatUserMention(config.OwnerId, ownerName), config.OwnerId))
+		sb.WriteString(fmt.Sprintf("👑 ᴏᴡɴᴇʀ :- %s · %d\n", formatUserMention(config.OwnerId, ownerName), config.OwnerId))
 	} else {
-		sb.WriteString("👑 <b>ᴏᴡɴᴇʀ :-</b> Not configured\n")
+		sb.WriteString("👑 ᴏᴡɴᴇʀ :- Not configured\n")
 	}
 
 	if len(envDevs) == 0 && len(dbSudos) == 0 {
 		sb.WriteString("\nNo additional sudoers configured.")
 	} else {
 		totalSudos := len(envDevs) + len(dbSudos)
-		sb.WriteString(fmt.Sprintf("\n✦ <b>sᴜᴅᴏᴇʀs (%d) :-</b>\n", totalSudos))
+		sb.WriteString(fmt.Sprintf("\n✦ sᴜᴅᴏᴇʀs (%d) :-\n", totalSudos))
 		type rosterEntry struct {
 			id  int64
 			tag string
@@ -466,18 +466,18 @@ func buildSudoManagerHTML(c *td.Client, includeUsage bool) string {
 		}
 		for i := 0; i < maxShow; i++ {
 			name := resolveUserDisplayName(c, all[i].id)
-			sb.WriteString(fmt.Sprintf("<b>%d.</b> %s · <code>%s</code>\n", i+1, formatUserMention(all[i].id, name), all[i].tag))
+			sb.WriteString(fmt.Sprintf("%d. %s · %s\n", i+1, formatUserMention(all[i].id, name), all[i].tag))
 		}
 		if len(all) > maxShow {
 			sb.WriteString(fmt.Sprintf("...and %d more sudoers.\n", len(all)-maxShow))
 		}
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 
 	if includeUsage {
-		sb.WriteString("\n\n<blockquote><b>✦ ǫᴜɪᴄᴋ ᴄᴏᴍᴍᴀɴᴅs</b>\n")
-		sb.WriteString("• <code>/addsudo [reply | id | @user]</code>\n")
-		sb.WriteString("• <code>/rmsudo [reply | id | @user]</code></blockquote>")
+		sb.WriteString("\n\n<pre>✦ ǫᴜɪᴄᴋ ᴄᴏᴍᴍᴀɴᴅs\n")
+		sb.WriteString("• /addsudo [reply | id | @user]\n")
+		sb.WriteString("• /rmsudo [reply | id | @user]</pre>")
 	}
 
 	return strings.TrimSpace(sb.String())
