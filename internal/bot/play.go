@@ -167,7 +167,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 			return td.EndGroups
 		}
 
-		if trackInfo.Results == nil || len(trackInfo.Results) == 0 {
+		if len(trackInfo.Results) == 0 {
 			_, _ = replyOrEditHTML(c, m, updater, "✕ <b>No Tracks Found</b> · Try another link or search query.", nil)
 			return td.EndGroups
 		}
@@ -344,7 +344,7 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 		return err
 	}
 
-	if searchResult.Results == nil || len(searchResult.Results) == 0 {
+	if len(searchResult.Results) == 0 {
 		_, err = replyOrEditHTML(c, m, updater, "✕ <b>No Results</b> · Try a different song title or link.", nil)
 		return err
 	}
