@@ -26,12 +26,16 @@ type helpCommandItem struct {
 
 type helpCategoryDef struct {
 	Title string
+	Desc  string
+	Emoji string
 	Items []helpCommandItem
 }
 
 var helpCategories = map[string]helpCategoryDef{
 	"help_user": {
 		Title: "User Commands",
+		Desc:  "Play music, manage the queue, and view room status.",
+		Emoji: "🎵",
 		Items: []helpCommandItem{
 			{Usage: "/play [song or link]", Desc: "Play a song or queue a track in voice chat."},
 			{Usage: "/fplay [song or link]", Desc: "Play a track immediately ahead of the queue."},
@@ -43,6 +47,8 @@ var helpCategories = map[string]helpCategoryDef{
 	},
 	"help_admin": {
 		Title: "Admin Commands",
+		Desc:  "Control room playback, DJs, and group settings.",
+		Emoji: "🛡️",
 		Items: []helpCommandItem{
 			{Usage: "/pause", Desc: "Pause current room playback."},
 			{Usage: "/resume", Desc: "Resume paused room playback."},
@@ -59,6 +65,8 @@ var helpCategories = map[string]helpCategoryDef{
 	},
 	"help_playlist": {
 		Title: "Playlist Commands",
+		Desc:  "Create and manage your personal saved playlists.",
+		Emoji: "📀",
 		Items: []helpCommandItem{
 			{Usage: "/createplaylist [name]", Desc: "Create a new personal playlist."},
 			{Usage: "/deleteplaylist [id]", Desc: "Delete one of your saved playlists."},
@@ -70,14 +78,70 @@ var helpCategories = map[string]helpCategoryDef{
 	},
 }
 
+const helpBotName = "Crispy Music"
+
+func formatHelpTreePanel(emoji, panelName, desc string, items []helpCommandItem) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s <b>—— %s ——</b> %s\n", emoji, html.EscapeString(helpBotName), emoji))
+	sb.WriteString(fmt.Sprintf("<b>%s</b>\n\n", html.EscapeString(panelName)))
+	sb.WriteString(fmt.Sprintf("<i>%s</i>\n\n", html.EscapeString(desc)))
+	sb.WriteString(`<pre><code class="language-copy">`)
+
+	maxUsage := 0
+	for _, it := range items {
+		if len(it.Usage) > maxUsage {
+			maxUsage = len(it.Usage)
+		}
+	}
+	if maxUsage > 28 {
+		maxUsage = 28
+	}
+
+	for i, it := range items {
+		prefix := "├"
+		if i == 0 {
+			prefix = "┌"
+		} else if i == len(items)-1 {
+			prefix = "└"
+		}
+		if len(items) == 1 {
+			prefix = "└"
+		}
+		pad := maxUsage - len(it.Usage) + 3
+		if pad < 2 {
+			pad = 2
+		}
+		sb.WriteString(fmt.Sprintf(
+			"%s %s%s%s",
+			prefix,
+			html.EscapeString(it.Usage),
+			strings.Repeat(" ", pad),
+			html.EscapeString(it.Desc),
+		))
+		if i < len(items)-1 {
+			sb.WriteByte('\n')
+		}
+	}
+	sb.WriteString("</code></pre>")
+	return sb.String()
+}
+
 func helpMainCaption() string {
-	return "✦ <b>ᴄᴏᴍᴍᴀɴᴅ ɢᴜɪᴅᴇ</b>\n\n" +
-		"Select a category below to view available commands and usage."
+	return formatHelpTreePanel(
+		"✦",
+		"Command Guide",
+		"Select a category below to explore commands and group games.",
+		[]helpCommandItem{
+			{Usage: "Users", Desc: "Play music, queue & room player"},
+			{Usage: "Admins", Desc: "Playback controls, DJs & settings"},
+			{Usage: "Playlist", Desc: "Personal saved playlists"},
+			{Usage: "Games", Desc: "Word Grid & Mafia in group chat"},
+		},
+	)
 }
 
 func helpMainRichHTML() string {
-	return "<p>✦ <b>ᴄᴏᴍᴍᴀɴᴅ ɢᴜɪᴅᴇ</b></p>\n" +
-		"<p>Select a category below to view available commands and usage.</p>"
+	return helpMainCaption()
 }
 
 func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
@@ -253,29 +317,21 @@ func renderCategoryPage(def helpCategoryDef, requestedPage int) (captionHTML, ri
 		endIdx = total
 	}
 
-	header := fmt.Sprintf("<b>%s</b>", html.EscapeString(def.Title))
+	panelTitle := def.Title
 	if totalPages > 1 {
-		header = fmt.Sprintf("<b>%s</b> (%d/%d)", html.EscapeString(def.Title), page, totalPages)
+		panelTitle = fmt.Sprintf("%s (%d/%d)", def.Title, page, totalPages)
+	}
+	emoji := def.Emoji
+	if emoji == "" {
+		emoji = "🎵"
+	}
+	desc := def.Desc
+	if desc == "" {
+		desc = "Available commands and usage."
 	}
 
-	var capB, richB strings.Builder
-	capB.WriteString(header)
-	richB.WriteString("<p>")
-	richB.WriteString(header)
-	richB.WriteString("</p>")
-
-	for _, item := range def.Items[startIdx:endIdx] {
-		escUsage := html.EscapeString(item.Usage)
-		escDesc := html.EscapeString(item.Desc)
-		capBlock := fmt.Sprintf("<blockquote><code>%s</code>\n%s</blockquote>", escUsage, escDesc)
-		richBlock := fmt.Sprintf("<blockquote><code>%s</code><br/>%s</blockquote>", escUsage, escDesc)
-		capB.WriteString("\n\n")
-		capB.WriteString(capBlock)
-		richB.WriteString("\n")
-		richB.WriteString(richBlock)
-	}
-
-	return capB.String(), richB.String(), page, totalPages
+	out := formatHelpTreePanel(emoji, panelTitle, desc, def.Items[startIdx:endIdx])
+	return out, out, page, totalPages
 }
 
 func parseHelpCategoryPayload(data string) (key string, page int) {
@@ -505,25 +561,29 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 }
 
 func buildWordGridHelpCard() (captionHTML, richHTML string) {
-	capHTML := "🎮 <b>Word Grid &amp; Coin Economy</b>\n\n" +
-		"<b>Group Round Commands</b>\n" +
-		"<blockquote><code>/new</code> — Start an 8×8 Word Grid round\n" +
-		"<code>/grid</code> — Re-post the active board image\n" +
-		"<code>/hint</code> — Unlock a private letter + coordinate hint\n" +
-		"<code>/define &lt;word&gt;</code> — Look up a Word Grid word definition\n" +
-		"<code>/scorecard</code> — Show the last completed round scorecard\n" +
-		"<code>/endgame</code> — Stop the active round (admins/starter)\n" +
-		"<code>/wgsettings</code> — Configure duration, difficulty, hints &amp; categories\n" +
-		"<code>/gridquiet</code> — Toggle invalid-guess alerts</blockquote>\n\n" +
-		"<b>Daily, Duels &amp; Progression</b>\n" +
-		"<blockquote><code>/daily</code> — Play today's shared Daily Challenge (IST)\n" +
-		"<code>/enddaily</code> — Pause your active Daily Challenge session\n" +
-		"<code>/duel [wager]</code> — Challenge a player to a 60s 1v1 Blitz Duel\n" +
-		"<code>/accept</code> — Accept a pending 1v1 duel challenge\n" +
-		"<code>/leaderboard</code> — View Group, Global &amp; Daily Top 10\n" +
-		"<code>/badges</code> — View unlocked badges &amp; progress\n" +
-		"<code>/mystats</code> — View your personal Word Grid stats\n" +
-		"<code>/balance</code> (<code>/coins</code>) · <code>/topcoins</code> — Coin wallet &amp; rankings</blockquote>"
+	capHTML := formatHelpTreePanel(
+		"🎮",
+		"Word Grid & Coin Economy",
+		"8x8 word-hunt rounds, Daily Challenges, 1v1 Blitz Duels & coin rewards.",
+		[]helpCommandItem{
+			{Usage: "/new", Desc: "Start an 8x8 Word Grid round"},
+			{Usage: "/grid", Desc: "Re-post the active board image"},
+			{Usage: "/hint", Desc: "Unlock a private letter + coordinate hint"},
+			{Usage: "/define <word>", Desc: "Look up a Word Grid word definition"},
+			{Usage: "/scorecard", Desc: "Show the last completed round scorecard"},
+			{Usage: "/endgame", Desc: "Stop the active round (admins/starter)"},
+			{Usage: "/wgsettings", Desc: "Configure duration, difficulty, hints & categories"},
+			{Usage: "/gridquiet", Desc: "Toggle invalid-guess alerts"},
+			{Usage: "/daily", Desc: "Play today's shared Daily Challenge (IST)"},
+			{Usage: "/enddaily", Desc: "Pause your active Daily Challenge session"},
+			{Usage: "/duel [wager]", Desc: "Challenge a player to a 60s 1v1 Blitz Duel"},
+			{Usage: "/accept", Desc: "Accept a pending 1v1 duel challenge"},
+			{Usage: "/leaderboard", Desc: "View Group, Global & Daily Top 10"},
+			{Usage: "/badges", Desc: "View unlocked badges & progress"},
+			{Usage: "/mystats", Desc: "View your personal Word Grid stats"},
+			{Usage: "/balance (/coins) · /topcoins", Desc: "Coin wallet & rankings"},
+		},
+	)
 	return capHTML, capHTML
 }
 
@@ -549,10 +609,15 @@ func helpWordGridKeyboard(_ string) *td.ReplyMarkupInlineKeyboard {
 }
 
 func buildGamesHelpCard() (captionHTML, richHTML string) {
-	capHTML := "🎮 <b>Games Hub</b>\n\n" +
-		"<blockquote>Choose how you want to play:\n" +
-		"• <b>On Chat Games</b> — Play interactive multiplayer games directly inside your Telegram group chat.\n" +
-		"• <b>On Web Games</b> — Interactive Mini App games (coming soon).</blockquote>"
+	capHTML := formatHelpTreePanel(
+		"🎮",
+		"Games Hub",
+		"Choose how you want to play with your group or solo.",
+		[]helpCommandItem{
+			{Usage: "On Chat Games", Desc: "Play interactive multiplayer games in group chat"},
+			{Usage: "On Web Games", Desc: "Interactive Mini App games (coming soon)"},
+		},
+	)
 	return capHTML, capHTML
 }
 
@@ -583,10 +648,15 @@ func helpGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 }
 
 func buildChatGamesHelpCard() (captionHTML, richHTML string) {
-	capHTML := "💬 <b>On Chat Games</b>\n\n" +
-		"<blockquote>Pick a group game below to view its rules and commands:\n" +
-		"• <b>Word Grid</b> — 8×8 word-hunt puzzle, daily challenges &amp; 1v1 Blitz Duels.\n" +
-		"• <b>Mafia</b> — Social deduction with hidden roles, night actions &amp; day voting.</blockquote>"
+	capHTML := formatHelpTreePanel(
+		"💬",
+		"On Chat Games",
+		"Pick a group game below to view its rules and commands.",
+		[]helpCommandItem{
+			{Usage: "Word Grid", Desc: "8x8 word-hunt puzzle, daily challenges & 1v1 Duels"},
+			{Usage: "Mafia", Desc: "Social deduction with hidden roles & voting"},
+		},
+	)
 	return capHTML, capHTML
 }
 
@@ -617,19 +687,20 @@ func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 }
 
 func buildMafiaHelpCard() (captionHTML, richHTML string) {
-	capHTML := "🎭 <b>Mafia (Group Social Deduction)</b>\n\n" +
-		"<b>Lobby &amp; Match Commands</b>\n" +
-		"<blockquote><code>/mafia</code> — Open a new Mafia lobby in the group\n" +
-		"<code>/join</code> — Join the open Mafia lobby\n" +
-		"<code>/leave</code> — Leave the active lobby or match\n" +
-		"<code>/startgame</code> — Start the match early (4+ players)\n" +
-		"<code>/status</code> — View alive players and current phase\n" +
-		"<code>/profile</code> — View your Mafia coin balance &amp; buffs\n" +
-		"<code>/cancel</code> — Cancel the active lobby or match</blockquote>\n\n" +
-		"<b>How to Play</b>\n" +
-		"<blockquote>• Secret roles (Mafia, Doctor, Detective, Villagers) are sent via bot DM.\n" +
-		"• Night actions happen in DM; Day discussion &amp; elimination voting happen in group chat.\n" +
-		"• Winning team members earn coins when Economy is enabled.</blockquote>"
+	capHTML := formatHelpTreePanel(
+		"🎭",
+		"Mafia (Group Social Deduction)",
+		"Secret roles & night actions in DM; discussion & voting in group chat.",
+		[]helpCommandItem{
+			{Usage: "/mafia", Desc: "Open a new Mafia lobby in the group"},
+			{Usage: "/join", Desc: "Join the open Mafia lobby"},
+			{Usage: "/leave", Desc: "Leave the active lobby or match"},
+			{Usage: "/startgame", Desc: "Start the match early (4+ players)"},
+			{Usage: "/status", Desc: "View alive players and current phase"},
+			{Usage: "/profile", Desc: "View your Mafia coin balance & buffs"},
+			{Usage: "/cancel", Desc: "Cancel the active lobby or match"},
+		},
+	)
 	return capHTML, capHTML
 }
 
@@ -667,18 +738,30 @@ func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 }
 
 func buildWordGridHelpRulesCard() string {
-	return "<b>Word Grid — Rules &amp; Scoring</b>\n\n" +
-		"<blockquote>• <b>8×8 Grid:</b> Find hidden words placed across all 8 directions (horizontal, vertical, diagonal, forward &amp; reverse).\n" +
-		"• <b>Scoring:</b> Longer words and faster finds earn more points; bonus words grant extra points.\n" +
-		"• <b>Hints:</b> Use <code>/hint</code> (max 2 per round) to reveal a private starter clue.\n" +
-		"• <b>Anti-Farming:</b> Coin payouts require 2+ active players, minimum points, and group cooldowns (<code>easy</code> mode gives no coins).</blockquote>"
+	return formatHelpTreePanel(
+		"🧩",
+		"Word Grid — Rules & Scoring",
+		"Find hidden words across all 8 directions before the timer ends.",
+		[]helpCommandItem{
+			{Usage: "8x8 Grid", Desc: "Words placed horizontally, vertically & diagonally"},
+			{Usage: "Scoring", Desc: "Longer & faster finds earn more; bonus words add extra"},
+			{Usage: "/hint", Desc: "Max 2 per round for a private starter clue"},
+			{Usage: "Anti-Farming", Desc: "2+ active players, min points & cooldown (no easy coins)"},
+		},
+	)
 }
 
 func buildMafiaRulesCard() string {
-	return "<b>Mafia — Rules &amp; Phases</b>\n\n" +
-		"<blockquote>• <b>Phases:</b> Night (DM actions) → Morning (results) → Day (discussion) → Vote (nominate) → Defense → Judgement (<code>Guilty</code> / <code>Innocent</code>).\n" +
-		"• <b>Balanced 16 Roles:</b> Town (<code>Town</code>, <code>Detective</code>, <code>Sergeant</code>, <code>Doctor</code>, <code>Escort</code>, <code>Bodyguard</code>, <code>Lawyer</code>, <code>Mayor</code>, <code>Journalist</code>, <code>Lucky</code>, <code>Kamikaze</code>, <code>Witness</code>), Mafia (<code>Mafia</code>, <code>Don</code>), and Neutral (<code>Maniac</code>, <code>Suicide</code>).\n" +
-		"• <b>Special Mechanics:</b> <code>Mayor</code> has a 2x vote; <code>Journalist</code> compares 2 players each night; <code>Kamikaze</code> drags 1 player on lynch; <code>Suicide</code> wins solo on lynch.\n" +
-		"• <b>Group Settings &amp; Buffs:</b> Admins/hosts can configure <code>ꜱᴇᴛᴛɪɴɢꜱ</code> (Buffs, Night Mute, Detective Shoot mode, Phase Speed) in the lobby, and players can buy match Buffs in <code>/profile</code>.\n" +
-		"• <b>Rewards:</b> Matches with 4+ players award coins to winning team members when Economy is enabled.</blockquote>"
+	return formatHelpTreePanel(
+		"🎭",
+		"Mafia — Rules & Phases",
+		"Outsmart rivals across Night DM actions and Day group trials.",
+		[]helpCommandItem{
+			{Usage: "Phases", Desc: "Night (DM) -> Morning -> Day -> Vote -> Judgement"},
+			{Usage: "16 Roles", Desc: "Town (12), Mafia (Mafia, Don) & Neutral (Maniac, Suicide)"},
+			{Usage: "Specials", Desc: "Mayor 2x vote, Journalist compare, Kamikaze drag, Suicide"},
+			{Usage: "Settings", Desc: "Buffs, Night Mute, Detective Shoot & Phase Speed in lobby"},
+			{Usage: "Rewards", Desc: "4+ player matches award coins to winners when enabled"},
+		},
+	)
 }

@@ -499,15 +499,16 @@ func buildAdminCmdsCard(page int) (string, td.ReplyMarkup) {
 		end = total
 	}
 
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("📚 <b>ᴏᴡɴᴇʀ &amp; sᴜᴅᴏ ᴄᴏᴍᴍᴀɴᴅs</b> (%d/%d)", page, totalPages))
+	items := make([]helpCommandItem, 0, end-start)
 	for _, item := range adminCommandDocs[start:end] {
-		sb.WriteString(fmt.Sprintf(
-			"\n\n<blockquote><code>%s</code>\n%s</blockquote>",
-			html.EscapeString(item.Usage),
-			html.EscapeString(item.Desc),
-		))
+		items = append(items, helpCommandItem{Usage: item.Usage, Desc: item.Desc})
 	}
+	caption := formatHelpTreePanel(
+		"📚",
+		fmt.Sprintf("Owner & Sudo Commands (%d/%d)", page, totalPages),
+		"Restricted administrative and diagnostic commands.",
+		items,
+	)
 
 	var rows [][]td.InlineKeyboardButton
 	if totalPages > 1 {
@@ -545,7 +546,7 @@ func buildAdminCmdsCard(page int) (string, td.ReplyMarkup) {
 		},
 	})
 
-	return sb.String(), &td.ReplyMarkupInlineKeyboard{Rows: rows}
+	return caption, &td.ReplyMarkupInlineKeyboard{Rows: rows}
 }
 
 func resolveAdminBannerFile() string {
