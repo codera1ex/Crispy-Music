@@ -154,5 +154,6 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 
 	initEconomy(c)
 	initWordGridPersistenceAndNotify(c)
+	startGameEconomyRecovery()
 	c.Logger.Debug("Handlers loaded successfully")
 }

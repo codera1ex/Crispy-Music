@@ -297,7 +297,7 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 	return "ℹ️ Daily/chat coin cap reached"
 }
 
-func spendWordGridHintCoins(chatID, userID int64, gameID string, hintNum int) (int64, error) {
+func spendWordGridHintCoins(chatID, userID int64, gameID, attemptID string, hintNum int) (int64, error) {
 	s, cfg := getEconomyStoreAndCfg()
 	cost := cfg.HintCost
 	if cost <= 0 {
@@ -310,7 +310,7 @@ func spendWordGridHintCoins(chatID, userID int64, gameID string, hintNum int) (i
 	defer cancel()
 
 	res, err := s.Spend(ctx, economy.SpendRequest{
-		RewardID: fmt.Sprintf("hint:%s:%d:%d", gameID, userID, hintNum),
+		RewardID: "hint:" + attemptID,
 		UserID:   userID,
 		ChatID:   chatID,
 		Amount:   cost,
@@ -687,105 +687,16 @@ func mintWordGridDailyReward(chatID, userID int64, dateIST string, coins int64) 
 }
 
 func escrowDuelWager(duel *games.DuelSession) error {
-	if duel == nil || duel.Wager <= 0 {
-		return nil
-	}
-	if duel.EscrowID == "" {
-		return fmt.Errorf("duel escrow attempt ID is required")
-	}
-	s, cfg := getEconomyStoreAndCfg()
-	if !cfg.CoinsEnabled {
-		return economy.ErrCoinsDisabled
-	}
-	if s == nil {
-		return fmt.Errorf("economy store unavailable for wagered duels")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
-	defer cancel()
-
-	w1, err := s.GetWallet(ctx, duel.ChallengerID)
-	if err != nil || w1.Balance < duel.Wager {
-		return fmt.Errorf("challenger lacks %d coins for wager", duel.Wager)
-	}
-	if w1.Frozen {
-		return economy.ErrWalletFrozen
-	}
-	w2, err := s.GetWallet(ctx, duel.OpponentID)
-	if err != nil || w2.Balance < duel.Wager {
-		return fmt.Errorf("opponent lacks %d coins for wager", duel.Wager)
-	}
-	if w2.Frozen {
-		return economy.ErrWalletFrozen
-	}
-
-	if _, err := s.Spend(ctx, economy.SpendRequest{
-		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.EscrowID, duel.ChallengerID),
-		UserID:   duel.ChallengerID,
-		ChatID:   duel.ChatID,
-		Amount:   duel.Wager,
-		Reason:   "duel_wager",
-	}); err != nil {
-		return err
-	}
-	if _, err := s.Spend(ctx, economy.SpendRequest{
-		RewardID: fmt.Sprintf("duel_wager:%s:%d", duel.EscrowID, duel.OpponentID),
-		UserID:   duel.OpponentID,
-		ChatID:   duel.ChatID,
-		Amount:   duel.Wager,
-		Reason:   "duel_wager",
-	}); err != nil {
-		// Roll back challenger escrow cleanly bypassing daily caps, queuing retry on transient failure.
-		rbReq := economy.CreditRequest{
-			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.EscrowID, duel.ChallengerID),
-			UserID:         duel.ChallengerID,
-			ChatID:         duel.ChatID,
-			GameID:         duel.ID,
-			RequestedCoins: duel.Wager,
-			Reason:         "duel_escrow_rollback",
-			BypassCaps:     true,
-		}
-		if res, rbErr := s.CreditRoundReward(ctx, rbReq); rbErr != nil || res.Frozen {
-			enqueueEconomyRetry(rbReq)
-		}
-		return err
-	}
-	if tel := games.DefaultManager.Telemetry(); tel != nil {
-		tel.Emit(games.EventCoinsSpent, duel.ChatID, duel.ChallengerID, duel.Wager)
-		tel.Emit(games.EventCoinsSpent, duel.ChatID, duel.OpponentID, duel.Wager)
-	}
-	return nil
+	return beginDuelEscrow(duel)
 }
 
 func rollbackDuelWager(duel *games.DuelSession) {
-	if duel == nil || duel.Wager <= 0 || duel.EscrowID == "" {
-		return
-	}
-	s, _ := getEconomyStoreAndCfg()
-	if s == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
-	defer cancel()
-	for _, uid := range []int64{duel.ChallengerID, duel.OpponentID} {
-		if uid <= 0 {
-			continue
-		}
-		req := economy.CreditRequest{
-			RewardID:       fmt.Sprintf("duel_escrow_rollback:%s:%d", duel.EscrowID, uid),
-			UserID:         uid,
-			ChatID:         duel.ChatID,
-			GameID:         duel.ID,
-			RequestedCoins: duel.Wager,
-			Reason:         "duel_escrow_rollback",
-			BypassCaps:     true,
-		}
-		if res, err := s.CreditRoundReward(ctx, req); err != nil || res.Frozen {
-			enqueueEconomyRetry(req)
-		}
+	if err := requestDuelRefund(duel); err != nil {
+		slog.Warn("[Duel] Escrow refund deferred", "error", err)
 	}
 }
 
-func refundWordGridHintCoins(chatID, userID int64, gameID string, hintNum int, amount int64) {
+func refundWordGridHintCoins(chatID, userID int64, gameID, attemptID string, hintNum int, amount int64) {
 	if userID <= 0 || amount <= 0 || gameID == "" {
 		return
 	}
@@ -796,7 +707,7 @@ func refundWordGridHintCoins(chatID, userID int64, gameID string, hintNum int, a
 	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
 	defer cancel()
 	req := economy.CreditRequest{
-		RewardID:       fmt.Sprintf("hint_refund:%s:%d:%d", gameID, userID, hintNum),
+		RewardID:       "hint_refund:" + attemptID,
 		UserID:         userID,
 		ChatID:         chatID,
 		GameID:         gameID,
@@ -827,7 +738,7 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 				continue
 			}
 			req := economy.CreditRequest{
-				RewardID:       fmt.Sprintf("duel_refund:%s:%d", summary.DuelID, uid),
+				RewardID:       fmt.Sprintf("duel_refund:%s:%d", summary.EscrowID, uid),
 				UserID:         uid,
 				ChatID:         summary.ChatID,
 				GameID:         summary.DuelID,
@@ -849,7 +760,7 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 	}
 
 	req := economy.CreditRequest{
-		RewardID:       fmt.Sprintf("duel_payout:%s:%d", summary.DuelID, summary.WinnerID),
+		RewardID:       fmt.Sprintf("duel_payout:%s:%d", summary.EscrowID, summary.WinnerID),
 		UserID:         summary.WinnerID,
 		ChatID:         summary.ChatID,
 		GameID:         summary.DuelID,

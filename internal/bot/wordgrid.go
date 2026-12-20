@@ -580,12 +580,12 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 	if data == "wg_hint" {
 		var cost int64
-		pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(cb.ChatId, cb.SenderUserId, func(gameID string, num int) error {
+		purchase, err := games.DefaultManager.AcquireHintPurchase(cb.ChatId, cb.SenderUserId, func(p games.HintPurchase) error {
 			var spendErr error
-			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num)
+			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, p.GameID, p.AttemptID, p.Slot)
 			return spendErr
-		}, func(gameID string, num int) {
-			refundWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num, cost)
+		}, func(p games.HintPurchase) {
+			refundWordGridHintCoins(cb.ChatId, cb.SenderUserId, p.GameID, p.AttemptID, p.Slot, cost)
 		})
 		if err != nil {
 			switch {
@@ -602,6 +602,7 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 			}
 			return nil
 		}
+		pw, hintNum := purchase.Word, purchase.Slot
 		firstChar := '?'
 		if len(pw.Word) > 0 {
 			firstChar = rune(pw.Word[0])
@@ -1024,12 +1025,12 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return err
 	}
 	var cost int64
-	pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(m.ChatId, uid, func(gameID string, num int) error {
+	purchase, err := games.DefaultManager.AcquireHintPurchase(m.ChatId, uid, func(p games.HintPurchase) error {
 		var spendErr error
-		cost, spendErr = spendWordGridHintCoins(m.ChatId, uid, gameID, num)
+		cost, spendErr = spendWordGridHintCoins(m.ChatId, uid, p.GameID, p.AttemptID, p.Slot)
 		return spendErr
-	}, func(gameID string, num int) {
-		refundWordGridHintCoins(m.ChatId, uid, gameID, num, cost)
+	}, func(p games.HintPurchase) {
+		refundWordGridHintCoins(m.ChatId, uid, p.GameID, p.AttemptID, p.Slot, cost)
 	})
 	if err != nil {
 		var msg string
@@ -1051,6 +1052,7 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		})
 		return sendErr
 	}
+	pw, hintNum := purchase.Word, purchase.Slot
 
 	firstChar := '?'
 	if len(pw.Word) > 0 {
@@ -1062,10 +1064,8 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		hintNum, cost, firstChar, pw.StartRow+1, pw.StartCol+1, len(pw.Word),
 	)
 	if _, dmErr := c.SendMessage(uid, dmText, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); dmErr != nil {
-		games.DefaultManager.RollbackHintSlot(m.ChatId, uid)
-		if gid := games.DefaultManager.GetActiveGameID(m.ChatId); gid != "" {
-			refundWordGridHintCoins(m.ChatId, uid, gid, hintNum, cost)
-		}
+		games.DefaultManager.RollbackHintPurchase(m.ChatId, uid, purchase)
+		refundWordGridHintCoins(m.ChatId, uid, purchase.GameID, purchase.AttemptID, hintNum, cost)
 		startHint := "Start me in DM first so I can send private hints without spoilers (no coins were charged)."
 		_, botUsername := botIdentity(c)
 		if botUsername != "" {

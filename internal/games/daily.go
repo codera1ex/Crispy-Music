@@ -39,16 +39,17 @@ var (
 
 // DailyAttempt persists a user's single daily puzzle attempt per IST date.
 type DailyAttempt struct {
-	DateIST      string    `bson:"date_ist" json:"date_ist"`
-	UserID       int64     `bson:"user_id" json:"user_id"`
-	UserName     string    `bson:"user_name" json:"user_name"`
-	ChatID       int64     `bson:"chat_id" json:"chat_id"`
-	Score        int       `bson:"score" json:"score"`
-	TargetsFound int       `bson:"targets_found" json:"targets_found"`
-	BonusFound   int       `bson:"bonus_found" json:"bonus_found"`
-	SolveSeconds int       `bson:"solve_seconds" json:"solve_seconds"`
-	Completed    bool      `bson:"completed" json:"completed"`
-	CompletedAt  time.Time `bson:"completed_at" json:"completed_at"`
+	DateIST        string    `bson:"date_ist" json:"date_ist"`
+	UserID         int64     `bson:"user_id" json:"user_id"`
+	UserName       string    `bson:"user_name" json:"user_name"`
+	ChatID         int64     `bson:"chat_id" json:"chat_id"`
+	Score          int       `bson:"score" json:"score"`
+	TargetsFound   int       `bson:"targets_found" json:"targets_found"`
+	BonusFound     int       `bson:"bonus_found" json:"bonus_found"`
+	SolveSeconds   int       `bson:"solve_seconds" json:"solve_seconds"`
+	Completed      bool      `bson:"completed" json:"completed"`
+	CompletedAt    time.Time `bson:"completed_at" json:"completed_at"`
+	EffectsPending bool      `bson:"effects_pending,omitempty" json:"effects_pending,omitempty"`
 }
 
 // DailySession holds an active in-progress personal Daily Challenge puzzle.
@@ -152,22 +153,25 @@ type DailyGuessResult struct {
 	NewBadges        []BadgeDefinition
 	Attempt          *DailyAttempt
 	RenderState      *DailyBoardRenderState
+	PersistError     error
 }
 
 // DailyManager manages deterministic daily grids, single-attempt persistence, and active personal sessions.
 type DailyManager struct {
-	mu             sync.Mutex
-	db             *mongo.Database
-	coll           *mongo.Collection
-	salt           string
-	nowFn          func() time.Time
-	sessions       map[string]*DailySession // key: dateIST:userID
-	completedToday map[string]DailyAttempt  // key: dateIST:userID
-	firstStartedAt map[string]time.Time     // key: dateIST:userID
-	memStore       map[string]*DailyAttempt // fallback when db == nil, key: dateIST:userID
-	stats          *StatsStore
-	tel            *TelemetryTracker
-	fileStore      *FileStateStore
+	mu              sync.Mutex
+	db              *mongo.Database
+	coll            *mongo.Collection
+	salt            string
+	nowFn           func() time.Time
+	sessions        map[string]*DailySession // key: dateIST:userID
+	completedToday  map[string]DailyAttempt  // key: dateIST:userID
+	firstStartedAt  map[string]time.Time     // key: dateIST:userID
+	memStore        map[string]*DailyAttempt // fallback when db == nil, key: dateIST:userID
+	stats           *StatsStore
+	tel             *TelemetryTracker
+	fileStore       *FileStateStore
+	indexReady      bool
+	saveAttemptHook func(*DailyAttempt) error
 }
 
 // AttachStateStore configures FileStateStore persistence for offline /daily attempts and streaks.
@@ -225,6 +229,17 @@ func (m *DailyManager) EnsureIndexes(ctx context.Context) error {
 		},
 		Options: options.Index().SetUnique(true),
 	})
+	if err == nil {
+		_, err = m.coll.Indexes().CreateOne(ctx, mongo.IndexModel{
+			Keys:    bson.D{{Key: "effects_pending", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"effects_pending": true}),
+		})
+	}
+	if err == nil {
+		m.mu.Lock()
+		m.indexReady = true
+		m.mu.Unlock()
+	}
 	return err
 }
 
@@ -329,6 +344,21 @@ func (m *DailyManager) saveCompletedAttempt(ctx context.Context, att *DailyAttem
 	if att == nil {
 		return nil
 	}
+	if m.saveAttemptHook != nil {
+		if err := m.saveAttemptHook(att); err != nil {
+			return err
+		}
+	}
+	if m.coll != nil {
+		m.mu.Lock()
+		ready := m.indexReady
+		m.mu.Unlock()
+		if !ready {
+			if err := m.EnsureIndexes(ctx); err != nil {
+				return fmt.Errorf("daily completion index not ready: %w", err)
+			}
+		}
+	}
 	if m.coll == nil {
 		key := dailyAttemptKey(att.DateIST, att.UserID)
 		m.mu.Lock()
@@ -342,13 +372,14 @@ func (m *DailyManager) saveCompletedAttempt(ctx context.Context, att *DailyAttem
 				m.mu.Unlock()
 				return ErrDailyAlreadyCompleted
 			}
+			if err := fs.SaveDailyRecordChecked(key, *att); err != nil {
+				m.mu.Unlock()
+				return err
+			}
 		}
 		cp := *att
 		m.memStore[key] = &cp
 		m.mu.Unlock()
-		if fs != nil {
-			fs.SaveDailyRecord(key, cp)
-		}
 		return nil
 	}
 	_, err := m.coll.InsertOne(ctx, att)
@@ -405,6 +436,10 @@ func (m *DailyManager) StartOrResumeDaily(ctx context.Context, userID int64, use
 	}
 
 	m.mu.Lock()
+	if sess := m.sessions[key]; sess != nil && sess.Completed {
+		m.mu.Unlock()
+		return nil, errors.New("daily completion is being saved")
+	}
 	if sess := m.sessions[key]; sess != nil && !sess.Completed {
 		last := sess.LastActivityAt
 		if last.IsZero() {
@@ -765,6 +800,7 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 		}, true
 	}
 
+	oldScore, oldStreak, oldTargets, oldBonus := sess.Score, sess.Streak, sess.TargetsFound, sess.BonusFound
 	sess.FoundWords[norm] = true
 	isBonus := pwBonus != nil
 	sess.Streak++
@@ -789,20 +825,19 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 	var att *DailyAttempt
 	if completed {
 		sess.Completed = true
-		delete(m.sessions, key)
 		att = &DailyAttempt{
-			DateIST:      dateIST,
-			UserID:       userID,
-			UserName:     sess.UserName,
-			ChatID:       sess.ChatID,
-			Score:        sess.Score,
-			TargetsFound: sess.TargetsFound,
-			BonusFound:   sess.BonusFound,
-			SolveSeconds: solveSec,
-			Completed:    true,
-			CompletedAt:  now.UTC(),
+			DateIST:        dateIST,
+			UserID:         userID,
+			UserName:       sess.UserName,
+			ChatID:         sess.ChatID,
+			Score:          sess.Score,
+			TargetsFound:   sess.TargetsFound,
+			BonusFound:     sess.BonusFound,
+			SolveSeconds:   solveSec,
+			Completed:      true,
+			CompletedAt:    now.UTC(),
+			EffectsPending: true,
 		}
-		m.completedToday[key] = *att
 	}
 	m.mu.Unlock()
 
@@ -821,15 +856,39 @@ func (m *DailyManager) ProcessDailyGuess(ctx context.Context, userID int64, user
 	}
 
 	if completed && att != nil {
-		if err := m.saveCompletedAttempt(ctx, att); err != nil {
-			if errors.Is(err, ErrDailyAlreadyCompleted) {
-				slog.Warn("[WordGrid][Daily] Duplicate daily completion prevented", "user_id", userID, "date_ist", dateIST)
-			} else {
-				slog.Warn("[WordGrid][Daily] Failed to save daily attempt", "user_id", userID, "date_ist", dateIST, "error", err)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		err := m.saveCompletedAttempt(saveCtx, att)
+		cancel()
+		if errors.Is(err, ErrDailyAlreadyCompleted) {
+			readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			existing, readErr := m.getCompletedAttempt(readCtx, dateIST, userID)
+			cancel()
+			if readErr == nil && existing != nil {
+				att = existing
+				res.Attempt = existing
+				err = nil
 			}
 		}
+		if err != nil {
+			m.mu.Lock()
+			delete(sess.FoundWords, norm)
+			sess.Score, sess.Streak, sess.TargetsFound, sess.BonusFound = oldScore, oldStreak, oldTargets, oldBonus
+			sess.Completed = false
+			m.mu.Unlock()
+			return DailyGuessResult{PersistError: err}, true
+		}
+		m.mu.Lock()
+		delete(m.sessions, key)
+		m.completedToday[key] = *att
+		m.mu.Unlock()
 		if m.stats != nil {
-			streak, badges := m.stats.RecordDailyCompletion(ctx, att)
+			streak, badges, statsErr := m.stats.RecordDailyCompletionOnce(ctx, att)
+			if statsErr != nil {
+				slog.Warn("[Daily] Stats deferred", "error", statsErr)
+			}
 			res.DailyStreak = streak
 			res.NewBadges = badges
 		}

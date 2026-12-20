@@ -8,6 +8,7 @@ package games
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -107,11 +108,23 @@ func (s *FileStateStore) GetDailyRecord(key string) (DailyAttempt, bool) {
 
 // SaveDailyRecord persists a completed DailyAttempt to FileStateStore (pruning records older than 14 days).
 func (s *FileStateStore) SaveDailyRecord(key string, att DailyAttempt) {
+	_ = s.SaveDailyRecordChecked(key, att)
+}
+
+// SaveDailyRecordChecked rolls back the in-memory change if persistence fails.
+func (s *FileStateStore) SaveDailyRecordChecked(key string, att DailyAttempt) error {
 	if s == nil || key == "" {
-		return
+		return errors.New("invalid daily state store or key")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.path == "" {
+		return errors.New("daily state path is empty")
+	}
+	previous := make(map[string]DailyAttempt, len(s.state.DailyRecords))
+	for k, v := range s.state.DailyRecords {
+		previous[k] = v
+	}
 	if s.state.DailyRecords == nil {
 		s.state.DailyRecords = make(map[string]DailyAttempt)
 	}
@@ -119,12 +132,31 @@ func (s *FileStateStore) SaveDailyRecord(key string, att DailyAttempt) {
 	if len(s.state.DailyRecords) > 2048 {
 		cutoff := time.Now().AddDate(0, 0, -14).UTC()
 		for k, v := range s.state.DailyRecords {
-			if !v.CompletedAt.IsZero() && v.CompletedAt.Before(cutoff) {
+			if !v.EffectsPending && !v.CompletedAt.IsZero() && v.CompletedAt.Before(cutoff) {
 				delete(s.state.DailyRecords, k)
 			}
 		}
 	}
-	s.saveLocked()
+	if err := s.saveLockedChecked(); err != nil {
+		s.state.DailyRecords = previous
+		return err
+	}
+	return nil
+}
+
+func (s *FileStateStore) PendingDailyRecords() []DailyAttempt {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []DailyAttempt
+	for _, att := range s.state.DailyRecords {
+		if att.EffectsPending {
+			out = append(out, att)
+		}
+	}
+	return out
 }
 
 // ListDailyRecordsByDate returns all persisted DailyAttempts for dateIST.
@@ -179,38 +211,44 @@ func (s *FileStateStore) UpdateDailyStreak(userID int64, dateIST, prevDateIST st
 }
 
 func (s *FileStateStore) saveLocked() {
+	_ = s.saveLockedChecked()
+}
+
+func (s *FileStateStore) saveLockedChecked() error {
 	if s == nil || s.path == "" {
-		return
+		return errors.New("state path is empty")
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		slog.Warn("[WordGrid] Failed to create state dir", "path", s.path, "error", err)
-		return
+		return err
 	}
 	data, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		slog.Warn("[WordGrid] Failed to marshal state store", "error", err)
-		return
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(s.path), "wordgrid-state-*.tmp")
 	if err != nil {
 		slog.Warn("[WordGrid] Failed to create temp state file", "error", err)
-		return
+		return err
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		slog.Warn("[WordGrid] Failed to write temp state file", "error", err)
-		return
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return
+		return err
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		_ = os.Remove(tmpPath)
 		slog.Warn("[WordGrid] Failed to rename state file", "error", err)
+		return err
 	}
+	return nil
 }
 
 func (s *FileStateStore) AddActiveChat(chatID int64) {

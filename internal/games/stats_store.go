@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -68,11 +69,13 @@ type StatsStore struct {
 	coll     *mongo.Collection
 	chatColl *mongo.Collection
 
-	nowFn        func() time.Time
-	memMu        sync.Mutex
-	memStats     map[int64]*PlayerStats
-	memChatStats map[int64]map[int64]*ChatPlayerStats
-	scorecards   map[int64]*RoundSummary
+	nowFn           func() time.Time
+	memMu           sync.Mutex
+	memStats        map[int64]*PlayerStats
+	memChatStats    map[int64]map[int64]*ChatPlayerStats
+	scorecards      map[int64]*RoundSummary
+	dailyApplied    map[string]bool
+	dailyIndexReady atomic.Bool
 }
 
 // NewStatsStore creates a StatsStore backed by db (or in-memory if db == nil).
@@ -83,6 +86,7 @@ func NewStatsStore(db *mongo.Database) *StatsStore {
 		memStats:     make(map[int64]*PlayerStats),
 		memChatStats: make(map[int64]map[int64]*ChatPlayerStats),
 		scorecards:   make(map[int64]*RoundSummary),
+		dailyApplied: make(map[string]bool),
 	}
 	if db != nil {
 		s.coll = db.Collection(playerStatsCollectionName)

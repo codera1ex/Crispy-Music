@@ -20,8 +20,49 @@ type failingGrantStore struct {
 	BuffStore
 }
 
+type uncertainGrantStore struct {
+	BuffStore
+	fail bool
+}
+
+func (s *uncertainGrantStore) ApplyBuffPurchase(ctx context.Context, uid int64, buff BuffType, id string, grant bool) (Inventory, bool, error) {
+	inv, granted, err := s.BuffStore.ApplyBuffPurchase(ctx, uid, buff, id, grant)
+	if err == nil && grant && s.fail {
+		s.fail = false
+		return Inventory{}, false, context.DeadlineExceeded
+	}
+	return inv, granted, err
+}
+
+func TestBuffPurchaseRecoversUncertainGrant(t *testing.T) {
+	ctx := context.Background()
+	eco := economy.NewStore(nil, economy.DefaultConfig())
+	if _, err := eco.CreditRoundReward(ctx, economy.CreditRequest{RewardID: "seed", UserID: 42, RequestedCoins: 100, BypassCaps: true}); err != nil {
+		t.Fatal(err)
+	}
+	store := &uncertainGrantStore{BuffStore: NewBuffStore(nil), fail: true}
+	if _, err := PurchaseBuff(ctx, eco, store, 42, BuffProtection, "purchase"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected uncertain grant, got %v", err)
+	}
+	res, err := ResumeBuffPurchase(ctx, eco, store, "purchase")
+	if err != nil || res.Inventory.Protection != 1 || res.Balance != 60 {
+		t.Fatalf("recovery: %+v %v", res, err)
+	}
+	res, err = ResumeBuffPurchase(ctx, eco, store, "purchase")
+	if err != nil || !res.AlreadyApplied || res.Inventory.Protection != 1 {
+		t.Fatalf("duplicate: %+v %v", res, err)
+	}
+}
+
 func (f *failingGrantStore) GrantBuff(ctx context.Context, userID int64, buff BuffType, qty int) (Inventory, error) {
 	return Inventory{}, errors.New("simulated db write error")
+}
+
+func (f *failingGrantStore) ApplyBuffPurchase(ctx context.Context, userID int64, buff BuffType, id string, grant bool) (Inventory, bool, error) {
+	if grant {
+		return Inventory{}, false, ErrGrantRejected
+	}
+	return f.BuffStore.ApplyBuffPurchase(ctx, userID, buff, id, false)
 }
 
 func TestPurchaseBuffAtomicAndRollback(t *testing.T) {

@@ -8,14 +8,13 @@ package mafia
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/codera1ex/crispy-music/internal/economy"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -42,6 +41,7 @@ var (
 	ErrUnknownBuff    = errors.New("mafia: unknown buff type")
 	ErrStoreNil       = errors.New("mafia: store is nil")
 	ErrEconomyOffline = errors.New("mafia: economy store is unavailable")
+	ErrGrantRejected  = errors.New("mafia: buff grant permanently rejected")
 )
 
 // BuffPrice returns the configured coin price for a buff.
@@ -74,11 +74,12 @@ func BuffDisplayName(b BuffType) string {
 
 // Inventory stores owned Mafia buffs for a user.
 type Inventory struct {
-	UserID     int64     `bson:"user_id" json:"user_id"`
-	Protection int       `bson:"protection" json:"protection"`
-	FakeID     int       `bson:"fake_id" json:"fake_id"`
-	ActiveRole int       `bson:"active_role" json:"active_role"`
-	UpdatedAt  time.Time `bson:"updated_at" json:"updated_at"`
+	UserID           int64             `bson:"user_id" json:"user_id"`
+	Protection       int               `bson:"protection" json:"protection"`
+	FakeID           int               `bson:"fake_id" json:"fake_id"`
+	ActiveRole       int               `bson:"active_role" json:"active_role"`
+	UpdatedAt        time.Time         `bson:"updated_at" json:"updated_at"`
+	PurchaseReceipts map[string]string `bson:"purchase_receipts,omitempty" json:"-"`
 }
 
 // Count returns the owned quantity of a specific buff.
@@ -120,6 +121,7 @@ type BuffStore interface {
 	GetInventory(ctx context.Context, userID int64) (Inventory, error)
 	ConsumeBuff(ctx context.Context, userID int64, buff BuffType) (bool, error)
 	GrantBuff(ctx context.Context, userID int64, buff BuffType, qty int) (Inventory, error)
+	ApplyBuffPurchase(ctx context.Context, userID int64, buff BuffType, purchaseID string, grant bool) (Inventory, bool, error)
 	GetStats(ctx context.Context, userID int64) (PlayerStats, error)
 	RecordMatchOutcome(ctx context.Context, gameID string, outcomes []PlayerMatchOutcome) error
 }
@@ -262,6 +264,68 @@ func (s *MongoBuffStore) GrantBuff(ctx context.Context, userID int64, buff BuffT
 		opts,
 	).Decode(&updated)
 	return updated, err
+}
+
+// ApplyBuffPurchase records a grant or cancellation in the same document as
+// the inventory change. A cancellation tombstone fences concurrent grants.
+func (s *MongoBuffStore) ApplyBuffPurchase(ctx context.Context, userID int64, buff BuffType, purchaseID string, grant bool) (Inventory, bool, error) {
+	field, ok := buffFieldName(buff)
+	if s == nil {
+		return Inventory{}, false, ErrStoreNil
+	}
+	if !ok || userID <= 0 || purchaseID == "" {
+		return Inventory{}, false, ErrUnknownBuff
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(purchaseID)))
+	outcome := "cancelled"
+	if grant {
+		outcome = "granted"
+	}
+	if s.db == nil {
+		s.memMu.Lock()
+		defer s.memMu.Unlock()
+		inv := s.memInv[userID]
+		inv.UserID = userID
+		if inv.PurchaseReceipts == nil {
+			inv.PurchaseReceipts = make(map[string]string)
+		}
+		if old, exists := inv.PurchaseReceipts[key]; exists {
+			return inv, old == "granted", nil
+		}
+		if grant && s.injectFail != nil {
+			return inv, false, s.injectFail
+		}
+		if grant {
+			switch buff {
+			case BuffProtection:
+				inv.Protection++
+			case BuffFakeID:
+				inv.FakeID++
+			case BuffActiveRole:
+				inv.ActiveRole++
+			}
+		}
+		inv.PurchaseReceipts[key] = outcome
+		inv.UpdatedAt = time.Now().UTC()
+		s.memInv[userID] = inv
+		return inv, grant, nil
+	}
+	path := "purchase_receipts." + key
+	update := bson.M{"$setOnInsert": bson.M{"user_id": userID},
+		"$set": bson.M{path: outcome, "updated_at": time.Now().UTC()}}
+	if grant {
+		update["$inc"] = bson.M{field: 1}
+	}
+	var inv Inventory
+	err := s.invColl.FindOneAndUpdate(ctx, bson.M{"user_id": userID, path: bson.M{"$exists": false}},
+		update, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&inv)
+	if mongo.IsDuplicateKeyError(err) {
+		err = s.invColl.FindOne(ctx, bson.M{"user_id": userID}).Decode(&inv)
+	}
+	if err != nil {
+		return Inventory{}, false, err
+	}
+	return inv, inv.PurchaseReceipts[key] == "granted", nil
 }
 
 func (s *MongoBuffStore) ConsumeBuff(ctx context.Context, userID int64, buff BuffType) (bool, error) {
@@ -466,74 +530,4 @@ type PurchaseResult struct {
 	Balance        int64
 	AlreadyApplied bool
 	Price          int64
-}
-
-// PurchaseBuff atomically debits coins via economy.Store and credits 1 buff unit.
-// If inventory credit fails after debit, it rolls back the coin debit safely.
-func PurchaseBuff(ctx context.Context, eco *economy.Store, store BuffStore, userID int64, buff BuffType, purchaseID string) (PurchaseResult, error) {
-	if eco == nil {
-		return PurchaseResult{}, ErrEconomyOffline
-	}
-	if store == nil {
-		return PurchaseResult{}, ErrStoreNil
-	}
-	price, ok := BuffPrice(buff)
-	if !ok {
-		return PurchaseResult{}, ErrUnknownBuff
-	}
-	if strings.TrimSpace(purchaseID) == "" {
-		purchaseID = fmt.Sprintf("mafia_buy:%d:%s:%d", userID, buff, time.Now().UTC().UnixNano())
-	}
-
-	spendRes, err := eco.Spend(ctx, economy.SpendRequest{
-		RewardID: purchaseID,
-		UserID:   userID,
-		Amount:   price,
-		Reason:   "mafia_buff_" + string(buff),
-		Meta: map[string]any{
-			"buff":  string(buff),
-			"price": price,
-		},
-	})
-	if err != nil {
-		return PurchaseResult{}, err
-	}
-
-	if spendRes.AlreadyApplied {
-		inv, _ := store.GetInventory(ctx, userID)
-		return PurchaseResult{
-			Inventory:      inv,
-			Balance:        spendRes.Balance,
-			AlreadyApplied: true,
-			Price:          price,
-		}, nil
-	}
-
-	inv, grantErr := store.GrantBuff(ctx, userID, buff, 1)
-	if grantErr != nil {
-		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, rbErr := eco.CreditRoundReward(rbCtx, economy.CreditRequest{
-			RewardID:       purchaseID + ":rollback",
-			UserID:         userID,
-			RequestedCoins: price,
-			Reason:         "mafia_buff_refund",
-			BypassCaps:     true,
-		}); rbErr != nil {
-			slog.Error("[Mafia][Economy] Buff purchase rollback failed",
-				"user_id", userID,
-				"buff", buff,
-				"purchase_id", purchaseID,
-				"grant_error", grantErr,
-				"rollback_error", rbErr,
-			)
-		}
-		return PurchaseResult{}, grantErr
-	}
-
-	return PurchaseResult{
-		Inventory: inv,
-		Balance:   spendRes.Balance,
-		Price:     price,
-	}, nil
 }

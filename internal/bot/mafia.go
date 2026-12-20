@@ -49,8 +49,6 @@ var (
 	mafiaMuteMu            sync.Mutex
 	mafiaSavedPerms        = make(map[int64]*gotdbot.ChatPermissions)
 	mafiaMuteWarned        = make(map[int64]bool)
-	mafiaBuyAttemptMu      sync.Mutex
-	mafiaBuyAttempts       = make(map[string]int)
 	mafiaJudgeMsgMu        sync.Mutex
 	mafiaJudgeMsgs         = make(map[int64]int64)
 )
@@ -1061,31 +1059,9 @@ func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	bs := getMafiaBuffStore()
-	inv, _ := bs.GetInventory(ctx, uid)
-	owned := 0
-	switch buff {
-	case mafia.BuffProtection:
-		owned = inv.Protection
-	case mafia.BuffFakeID:
-		owned = inv.FakeID
-	case mafia.BuffActiveRole:
-		owned = inv.ActiveRole
-	}
-
-	attemptKey := fmt.Sprintf("%d:%s:%d", uid, itemKey, cb.MessageId)
-	mafiaBuyAttemptMu.Lock()
-	attempt := mafiaBuyAttempts[attemptKey]
-	mafiaBuyAttemptMu.Unlock()
-
-	purchaseID := fmt.Sprintf("mafia_buy:%d:%s:%d:%d:%d", uid, itemKey, cb.MessageId, owned, attempt)
+	purchaseID := fmt.Sprintf("mafia_buy:%d:%d", uid, cb.Id)
 	res, err := mafia.PurchaseBuff(ctx, ecoStore, bs, uid, buff, purchaseID)
 	if err != nil {
-		mafiaBuyAttemptMu.Lock()
-		if len(mafiaBuyAttempts) > 1000 {
-			clear(mafiaBuyAttempts)
-		}
-		mafiaBuyAttempts[attemptKey] = attempt + 1
-		mafiaBuyAttemptMu.Unlock()
 		switch {
 		case errors.Is(err, economy.ErrInsufficientBalance):
 			_ = cb.Answer(c, fmt.Sprintf("Not enough coins! Need %d coins.", price), &gotdbot.CallbackAnswerOpts{ShowAlert: true})
@@ -1100,9 +1076,6 @@ func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 		return nil
 	}
 
-	mafiaBuyAttemptMu.Lock()
-	delete(mafiaBuyAttempts, attemptKey)
-	mafiaBuyAttemptMu.Unlock()
 	_ = cb.Answer(c, fmt.Sprintf("Purchased %s for %d coins! (Owned: %d)", mafia.BuffDisplayName(buff), res.Price, res.Inventory.Count(buff)), nil)
 	text, kb := buildMafiaStoreItemCard(uid, itemKey, prefix, backCallback)
 	go func() {

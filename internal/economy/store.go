@@ -155,6 +155,8 @@ type Store struct {
 	ledger         *mongo.Collection
 	chatDaily      *mongo.Collection
 	pendingRetries *mongo.Collection
+	workflows      *mongo.Collection
+	memWorkflows   map[string]Workflow
 
 	memMu                 sync.Mutex
 	memWallets            map[int64]*Wallet
@@ -180,12 +182,14 @@ func NewStore(db *mongo.Database, cfg Config) *Store {
 		memLedgerIdx: make(map[string]int),
 		memRewardSet: make(map[string]struct{}),
 		memChatDaily: make(map[int64]*ChatDaily),
+		memWorkflows: make(map[string]Workflow),
 	}
 	if db != nil {
 		s.wallets = db.Collection(walletsCollectionName)
 		s.ledger = db.Collection(ledgerCollectionName)
 		s.chatDaily = db.Collection(chatDailyCollectionName)
 		s.pendingRetries = db.Collection(pendingRetriesCollectionName)
+		s.workflows = db.Collection("economy_workflows")
 	}
 	return s
 }
@@ -240,6 +244,11 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+	}
+	if _, err := s.workflows.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "kind", Value: 1}, {Key: "done", Value: 1}, {Key: "created_at", Value: 1}},
+	}); err != nil {
+		return err
 	}
 	for _, spec := range []struct {
 		collection *mongo.Collection

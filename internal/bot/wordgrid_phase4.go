@@ -34,6 +34,7 @@ func initWordGridPhase4(db *mongo.Database, statsStore *games.StatsStore, teleme
 	dm := games.NewDailyManager(db, statsStore, telemetry)
 	dm.AttachStateStore(fileStore)
 	duelMgr := games.NewDuelManager(statsStore, telemetry)
+	duelMgr.SetSettlementRecorder(recordDuelSettlement)
 
 	phase4Mu.Lock()
 	defaultDailyManager = dm
@@ -372,6 +373,10 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 	if !handled {
 		return
 	}
+	if res.PersistError != nil {
+		_, _ = c.SendMessage(m.ChatId, "⚠️ Could not save your completion. Please try the final word again.", nil)
+		return
+	}
 	if res.ExpiredYesterday {
 		_, _ = c.SendMessage(m.ChatId, "⏳ Yesterday's Daily Challenge expired at IST midnight. Send <code>/daily</code> to start today's puzzle!", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
@@ -391,7 +396,7 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 	}
 
 	if res.Completed && res.Attempt != nil {
-		coinsAwarded := mintWordGridDailyReward(m.ChatId, uid, res.Attempt.DateIST, games.DailyBonusCoins)
+		coinsAwarded, _ := settleDailyCompletion(getDailyManager(), res.Attempt)
 		if res.RenderState != nil && res.RenderState.BoardMsgID > 0 {
 			editDailyBoardMedia(c, res.RenderState, fmt.Sprintf("🎉 Daily Challenge Complete! · 10/10 · Score: %d pts · 🔥 %d-day streak", res.Score, res.DailyStreak))
 		}
@@ -1184,7 +1189,7 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 			}
 		}
 	}
-	payoutErr := settleDuelPayout(summary)
+	payoutErr := settleRecordedDuel(summary)
 
 	var b strings.Builder
 	b.WriteString("⚔️ <b>1v1 BLITZ DUEL COMPLETE!</b>\n\n")
