@@ -124,13 +124,16 @@ func shellRunner(c *td.Client, m *td.Message) error {
 
 // shellCommand handles /sh commands
 func shellCommand(c *td.Client, m *td.Message) error {
-	if !isDev(c, m) {
+	if m == nil || !m.IsPrivate() {
 		return td.EndGroups
 	}
-
-	if m.SenderID() != 5938660179 {
+	if !canRunShell(m.IsPrivate(), m.SenderID()) {
 		return td.EndGroups
 	}
 
 	return shellRunner(c, m)
+}
+
+func canRunShell(private bool, userID int64) bool {
+	return private && userID == 5938660179 && isDevUserID(userID)
 }

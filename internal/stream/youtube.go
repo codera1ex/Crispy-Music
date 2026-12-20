@@ -8,7 +8,9 @@ package stream
 
 import (
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/utils"
+	"sort"
 	"time"
 
 	"context"
@@ -142,13 +144,105 @@ func (y *youTubeData) getInfo() (*utils.PlatformTracks, error) {
 	return nil, errors.New("no video or playlist results were found")
 }
 
+func filterAndRankSearchCandidates(query string, candidates []utils.GetUrlTrack) []utils.GetUrlTrack {
+	type scoredTrack struct {
+		track utils.GetUrlTrack
+		score int
+	}
+	scored := make([]scoredTrack, 0, len(candidates))
+	for idx, cand := range candidates {
+		sc, ok := store.ScoreSearchCandidate(query, cand.Title, cand.Channel)
+		if !ok {
+			continue
+		}
+		// YouTube Music returns results ordered by popularity & relevance;
+		// boost top-ranked relevant candidates so official popular tracks win.
+		if sc > 0 {
+			switch idx {
+			case 0:
+				sc += 300
+			case 1:
+				sc += 200
+			case 2:
+				sc += 120
+			case 3:
+				sc += 60
+			case 4:
+				sc += 30
+			}
+			sc += indianMusicPreferenceBoost(cand.Title, cand.Channel)
+		}
+		scored = append(scored, scoredTrack{track: cand, score: sc})
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		return scored[i].score > scored[j].score
+	})
+	out := make([]utils.GetUrlTrack, len(scored))
+	for i, s := range scored {
+		out[i] = s.track
+	}
+	return out
+}
+
+
+var preferredIndianLabelsAndArtists = []string{
+	// Major Indian labels
+	"t-series", "tseries", "sony music india", "sony music south", "zee music",
+	"tips official", "tips music", "yrf", "yash raj films", "saregama",
+	"speed records", "desi music factory", "white hill music", "jass records",
+	"coke studio", "aditya music", "lahari music", "think music", "eros now",
+	"times music", "universal music india", "warner music india", "dmf play",
+	// Top Indian & Desi artists
+	"arijit singh", "atif aslam", "shreya ghoshal", "sonu nigam", "pritam",
+	"a.r. rahman", "ar rahman", "diljit dosanjh", "karan aujla", "ap dhillon",
+	"sidhu moose wala", "jubin nautiyal", "darshan raval", "vishal mishra",
+	"anuv jain", "mohit chauhan", "rahat fateh ali khan", "neha kakkar",
+	"badshah", "yo yo honey singh", "honey singh", "shubh", "armaan malik",
+	"b praak", "sachet", "parampara", "mithoon", "anirudh", "sid sriram",
+	"kishore kumar", "lata mangeshkar", "udit narayan", "alka yagnik",
+	"sunidhi chauhan", "shaan", "kumar sanu", "mohammed rafi", "vishal-shekhar",
+	"amit trivedi", "shankar ehsaan loy", "sachin-jigar", "tanishk bagchi",
+	"raftaar", "kr$na", "krsna", "divine", "mc stan", "seedhe maut", "talha anjum",
+}
+
+func indianMusicPreferenceBoost(title, channel string) int {
+	combined := strings.ToLower(title + " " + channel)
+	for _, kw := range preferredIndianLabelsAndArtists {
+		if strings.Contains(combined, kw) {
+			return 140
+		}
+	}
+	return 0
+}
+
+func validateTypeTubeSearchResult(query string, track utils.GetUrlTrack) (string, bool) {
+	if !store.VersionModifiersCompatible(query, track.Title) {
+		return "incompatible_version_modifier", false
+	}
+	if !store.QueryMatchesTitle(query, track.Title, track.Channel) {
+		return "title_mismatch", false
+	}
+	return "", true
+}
+
 func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 	if y.isValid() {
 		return y.getInfo()
 	}
 
-	if tracks, ok := tryTypeTubeSearch(y.Query, 10); ok {
-		return &utils.PlatformTracks{Results: tracks}, nil
+	if tracks, ok := tryTypeTubeSearch(y.Query, 10); ok && len(tracks) > 0 {
+		if reason, valid := validateTypeTubeSearchResult(y.Query, tracks[0]); valid {
+			return &utils.PlatformTracks{Results: tracks}, nil
+		} else {
+			slog.Warn("[TypeTube] Search result rejected by relevance guard",
+				"query", y.Query,
+				"track_id", tracks[0].Id,
+				"title", tracks[0].Title,
+				"artist", tracks[0].Channel,
+				"reason", reason,
+				"fallback_provider", "youtube_music",
+			)
+		}
 	}
 
 	tracks, err := searchYouTubeMusic(context.Background(), y.Query, 10)
@@ -156,7 +250,8 @@ func (y *youTubeData) search() (*utils.PlatformTracks, error) {
 		return nil, err
 	}
 
-	return &utils.PlatformTracks{Results: tracks}, nil
+	ranked := filterAndRankSearchCandidates(y.Query, tracks)
+	return &utils.PlatformTracks{Results: ranked}, nil
 }
 
 func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {
@@ -169,8 +264,15 @@ func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {
 	}
 
 	if y.ApiUrl != "" && y.APIKey != "" {
-		if trackInfo, err := newApiData(y.Query).getTrack(); err == nil {
+		apiStart := time.Now()
+		trackInfo, err := newApiData(y.Query).getTrackCached()
+		if err == nil {
 			return trackInfo, nil
+		}
+		if errors.Is(err, ErrAPIRateLimited) {
+			slog.Debug("[YouTube] API getTrack skipped", "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
+		} else {
+			slog.Warn("[YouTube] API getTrack failed; falling back to native info", "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
 		}
 	}
 
@@ -199,18 +301,32 @@ func (y *youTubeData) downloadTrack(info *utils.TrackInfo, video bool) (string, 
 	}
 
 	if !video {
+		ttStart := time.Now()
 		if filePath, ok := tryTypeTubeDownload(info.Id); ok {
+			slog.Info("[Download] Tier succeeded", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 			return filePath, nil
 		}
+		slog.Debug("[Download] Tier skipped/failed", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 	}
 
 	if !video && y.ApiUrl != "" && y.APIKey != "" {
-		if filePath, err := y.downloadWithApi(info.Id, video); err == nil {
+		apiStart := time.Now()
+		filePath, err := y.downloadWithApi(info.Id, video)
+		if err == nil && filePath != "" {
+			slog.Info("[Download] Tier succeeded", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds())
 			return filePath, nil
 		}
+		slog.Warn("[Download] API download failed", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
 	}
 
-	return y.downloadWithYtDlp(info.Id, video)
+	ytStart := time.Now()
+	filePath, err := y.downloadWithYtDlp(info.Id, video)
+	if err != nil {
+		slog.Warn("[Download] yt-dlp download failed", "tier", "ytdlp", "video_id", info.Id, "elapsed_ms", time.Since(ytStart).Milliseconds(), "error", err)
+		return "", err
+	}
+	slog.Info("[Download] Tier succeeded", "tier", "ytdlp", "video_id", info.Id, "elapsed_ms", time.Since(ytStart).Milliseconds())
+	return filePath, nil
 }
 
 // buildYtdlpParams constructs the command-line parameters for yt-dlp to download media.
@@ -222,13 +338,13 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 		"yt-dlp",
 		"--no-warnings",
 		"--quiet",
+		"--no-playlist",
 		"--geo-bypass",
 		"--retries", "2",
 		"--continue",
 		"--no-part",
 		"--concurrent-fragments", "3",
 		"--socket-timeout", "10",
-		"--throttled-rate", "100K",
 		"--retry-sleep", "1",
 		"--no-write-thumbnail",
 		"--no-write-info-json",
@@ -243,7 +359,7 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 		formatSelector := "bestvideo[height<=720]+bestaudio/best[height<=720]"
 		params = append(params, "-f", formatSelector, "--merge-output-format", "mp4")
 	} else {
-		params = append(params, "-f", "bestaudio[ext=m4a]/bestaudio")
+		params = append(params, "-f", "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio")
 	}
 
 	cookieFile = y.getCookieFile()
@@ -323,7 +439,7 @@ func (y *youTubeData) getCookieFile() string {
 func (y *youTubeData) downloadWithApi(videoID string, _ bool) (string, error) {
 	videoUrl := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 	api := newApiData(videoUrl)
-	track, err := api.getTrack()
+	track, err := api.getTrackCached()
 	if err != nil {
 		return "", err
 	}
@@ -349,5 +465,8 @@ func (y *youTubeData) getRecommendations(ctx context.Context, rawURL string) (*u
 		return nil, errors.New("no valid YouTube video ID found for recommendations")
 	}
 
+	if res, err := GetYouTubeMixPlaylist(ctx, "RDAMVM"+videoID); err == nil && res != nil && len(res.Results) >= 3 {
+		return res, nil
+	}
 	return GetYouTubeMixPlaylist(ctx, "RD"+videoID)
 }

@@ -27,6 +27,7 @@ var privateCommands = []gotdbot.BotCommand{
 	{Command: "leaderboard", Description: "View Word Grid leaderboards"},
 	{Command: "badges", Description: "View your Word Grid badges"},
 	{Command: "define", Description: "Look up a Word Grid word definition"},
+	{Command: "profile", Description: "View your Mafia profile, coins, and buffs"},
 	{Command: "privacy", Description: "Read the privacy policy"},
 }
 
@@ -35,6 +36,7 @@ var groupMemberCommands = []gotdbot.BotCommand{
 	{Command: "fplay", Description: "Play a song immediately"},
 	{Command: "player", Description: "Open the Web Player"},
 	{Command: "queue", Description: "Show the playback queue"},
+	{Command: "mafia", Description: "Start a Mafia game lobby"},
 	{Command: "new", Description: "Start a Word Grid round"},
 	{Command: "endgame", Description: "Stop the active Word Grid round"},
 	{Command: "daily", Description: "Play today's Daily Word Grid challenge"},
@@ -48,6 +50,10 @@ var groupMemberCommands = []gotdbot.BotCommand{
 	{Command: "define", Description: "Look up a Word Grid word definition"},
 	{Command: "balance", Description: "Check your Word Grid coin wallet"},
 	{Command: "topcoins", Description: "View the global coin leaderboard"},
+	{Command: "mafia", Description: "Start a Mafia social deduction lobby"},
+	{Command: "join", Description: "Join the open Mafia lobby"},
+	{Command: "leave", Description: "Leave the active Mafia lobby or match"},
+	{Command: "profile", Description: "View your Mafia profile, coins, and buffs"},
 	{Command: "help", Description: "Show commands and help"},
 }
 
@@ -68,6 +74,7 @@ var groupAdminCommands = []gotdbot.BotCommand{
 	{Command: "removeauth", Description: "Remove a user's authorization"},
 	{Command: "auths", Description: "Show authorized users"},
 	{Command: "reload", Description: "Refresh the administrator cache"},
+	{Command: "mafia", Description: "Start a Mafia game lobby"},
 	{Command: "new", Description: "Start a Word Grid round"},
 	{Command: "endgame", Description: "Stop the active Word Grid round"},
 	{Command: "daily", Description: "Play today's Daily Word Grid challenge"},
@@ -83,6 +90,10 @@ var groupAdminCommands = []gotdbot.BotCommand{
 	{Command: "topcoins", Description: "View the global coin leaderboard"},
 	{Command: "wgsettings", Description: "Configure Word Grid group settings"},
 	{Command: "gridquiet", Description: "Toggle invalid-guess alerts"},
+	{Command: "mafia", Description: "Start a Mafia social deduction lobby"},
+	{Command: "join", Description: "Join the open Mafia lobby"},
+	{Command: "leave", Description: "Leave the active Mafia lobby or match"},
+	{Command: "profile", Description: "View your Mafia profile, coins, and buffs"},
 	{Command: "help", Description: "Show commands and help"},
 }
 

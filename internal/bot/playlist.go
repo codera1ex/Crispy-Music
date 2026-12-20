@@ -150,26 +150,26 @@ func buildMyPlaylistsView(c *td.Client, userID, chatID int64) (string, *td.Reply
 
 	if len(playlists) == 0 {
 		text := "📁 <b>ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛs</b> (<code>0/10</code>)\n\n" +
-			"<blockquote>You have no saved playlists yet.\n\n" +
-			"Create one with <code>/createplaylist My Favorites</code> — it syncs automatically with your Mini App library.</blockquote>"
+			"<pre>You have no saved playlists yet.\n" +
+			"Create one with /createplaylist My Favorites — it syncs automatically with your Mini App library.</pre>"
 		return text, &td.ReplyMarkupInlineKeyboard{Rows: [][]td.InlineKeyboardButton{playlistRoomAndCloseRow(botUsername, chatID)}}, nil
 	}
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("📁 <b>ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛs</b> (<code>%d/10</code>)\n\n<blockquote>", len(playlists)))
+	b.WriteString(fmt.Sprintf("📁 <b>ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛs</b> (<code>%d/10</code>)\n\n<pre>", len(playlists)))
 	for i, p := range playlists {
 		if i > 0 {
-			b.WriteString("\n\n")
+			b.WriteString("\n")
 		}
 		b.WriteString(fmt.Sprintf(
-			"<b>%d.</b> <b>%s</b>\n└ <code>%s</code> · <code>%d</code> track(s)",
+			"%d. %s\n└ %s · %d track(s)",
 			i+1,
 			html.EscapeString(p.Name),
 			html.EscapeString(p.ID),
 			len(p.Songs),
 		))
 	}
-	b.WriteString("</blockquote>\n\nTap a playlist below to inspect its tracks. Syncs automatically with your Mini App library.")
+	b.WriteString("</pre>\n\nTap a playlist below to inspect its tracks. Syncs automatically with your Mini App library.")
 
 	return b.String(), myPlaylistsKeyboard(playlists, userID, botUsername, chatID), nil
 }
@@ -181,13 +181,13 @@ func buildPlaylistInfoView(c *td.Client, playlist *store.Playlist, chatID int64)
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("🎵 <b>%s</b>\n\n", html.EscapeString(playlist.Name)))
-	b.WriteString("<blockquote>")
-	b.WriteString(fmt.Sprintf("✦ <b>ᴘʟᴀʏʟɪsᴛ ɪᴅ :-</b> <code>%s</code>\n", html.EscapeString(playlist.ID)))
-	b.WriteString(fmt.Sprintf("✦ <b>ᴏᴡɴᴇʀ :-</b> %s\n", ownerMention))
-	b.WriteString(fmt.Sprintf("✦ <b>ᴛʀᴀᴄᴋs :-</b> <code>%d</code>", len(playlist.Songs)))
+	b.WriteString("<pre>")
+	b.WriteString(fmt.Sprintf("✦ ᴘʟᴀʏʟɪsᴛ ɪᴅ :- %s\n", html.EscapeString(playlist.ID)))
+	b.WriteString(fmt.Sprintf("✦ ᴏᴡɴᴇʀ :- %s\n", ownerMention))
+	b.WriteString(fmt.Sprintf("✦ ᴛʀᴀᴄᴋs :- %d", len(playlist.Songs)))
 
 	if len(playlist.Songs) == 0 {
-		b.WriteString("\n\nNo tracks added yet. Use <code>/addtoplaylist " + html.EscapeString(playlist.ID) + " [url]</code>.")
+		b.WriteString("\nNo tracks added yet. Use /addtoplaylist " + html.EscapeString(playlist.ID) + " [url].")
 	} else {
 		b.WriteString("\n")
 		const maxPlaylistMessageLen = 3850
@@ -200,16 +200,16 @@ func buildPlaylistInfoView(c *td.Client, playlist *store.Playlist, chatID int64)
 			if song.Duration > 0 {
 				dur = utils.SecToMin(song.Duration)
 			}
-			entry := fmt.Sprintf("\n<b>%d.</b> %s — <code>%s</code>", i+1, title, dur)
+			entry := fmt.Sprintf("\n%d. %s — %s", i+1, title, dur)
 			if b.Len()+len(entry)+64 > maxPlaylistMessageLen {
-				b.WriteString(fmt.Sprintf("\n\n...and %d more track(s)", len(playlist.Songs)-i))
+				b.WriteString(fmt.Sprintf("\n...and %d more track(s)", len(playlist.Songs)-i))
 				break
 			}
 			b.WriteString(entry)
 		}
 	}
 
-	b.WriteString("</blockquote>\n\nSyncs automatically with your Mini App library.")
+	b.WriteString("</pre>\n\nSyncs automatically with your Mini App library.")
 	return b.String(), playlistInfoKeyboard(playlist.UserID, botUsername, chatID)
 }
 
@@ -269,6 +269,10 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 			_ = cb.Answer(c, "Playlist not found.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
+		if !playlistOwnedBy(playlist, cb.SenderUserId) {
+			_ = cb.Answer(c, "You do not own this playlist.", &td.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
 		text, markup := buildPlaylistInfoView(c, playlist, cb.ChatId)
 		_ = cb.Answer(c, playlist.Name, nil)
 		_, _ = cb.EditMessageText(c, text, &td.EditMessageTextOpts{
@@ -284,6 +288,10 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 	}
 }
 
+func playlistOwnedBy(playlist *store.Playlist, userID int64) bool {
+	return playlist != nil && userID > 0 && playlist.UserID == userID
+}
+
 func createPlaylistHandler(c *td.Client, m *td.Message) error {
 	if !ensureForceSub(c, m) {
 		return td.EndGroups
@@ -297,8 +305,8 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"📁 <b>ᴄʀᴇᴀᴛᴇ ᴘʟᴀʏʟɪsᴛ</b>\n\n"+
-				"<blockquote>Provide a name to create a playlist synced with the Mini App.\n\n"+
-				"• <code>/createplaylist Late Night Mix</code></blockquote>",
+				"<pre>Provide a name to create a playlist synced with the Mini App.\n"+
+				"• /createplaylist Late Night Mix</pre>",
 			nil,
 		)
 	}
@@ -308,7 +316,7 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⚠ <b>ᴘʟᴀʏʟɪsᴛs ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<blockquote>Unable to fetch your playlists right now. Please try again later.</blockquote>",
+			"⚠ <b>ᴘʟᴀʏʟɪsᴛs ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<pre>Unable to fetch your playlists right now. Please try again later.</pre>",
 			nil,
 		)
 	}
@@ -317,7 +325,7 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⚠ <b>ᴘʟᴀʏʟɪsᴛ ʟɪᴍɪᴛ ʀᴇᴀᴄʜᴇᴅ</b>\n\n<blockquote>You can store up to <code>10</code> personal playlists. Delete an existing one with <code>/deleteplaylist [id]</code>.</blockquote>",
+			"⚠ <b>ᴘʟᴀʏʟɪsᴛ ʟɪᴍɪᴛ ʀᴇᴀᴄʜᴇᴅ</b>\n\n<pre>You can store up to 10 personal playlists. Delete an existing one with /deleteplaylist [id].</pre>",
 			nil,
 		)
 	}
@@ -331,7 +339,7 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴄʀᴇᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to create your playlist right now. Please try again later.</blockquote>",
+			"✕ <b>ᴄʀᴇᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to create your playlist right now. Please try again later.</pre>",
 			nil,
 		)
 	}
@@ -342,9 +350,9 @@ func createPlaylistHandler(c *td.Client, m *td.Message) error {
 		m.ChatId,
 		fmt.Sprintf(
 			"✓ <b>ᴘʟᴀʏʟɪsᴛ ᴄʀᴇᴀᴛᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ɴᴀᴍᴇ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%s</code>\n\n"+
-				"Add tracks with <code>/addtoplaylist %s [url]</code>. Syncs automatically with your Mini App library.</blockquote>",
+				"<pre>✦ ɴᴀᴍᴇ :- %s\n"+
+				"✦ ɪᴅ :- %s\n"+
+				"Add tracks with /addtoplaylist %s [url]. Syncs automatically with your Mini App library.</pre>",
 			html.EscapeString(args),
 			html.EscapeString(playlistID),
 			html.EscapeString(playlistID),
@@ -366,8 +374,8 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"🗑 <b>ᴅᴇʟᴇᴛᴇ ᴘʟᴀʏʟɪsᴛ</b>\n\n"+
-				"<blockquote>Provide a playlist ID or exact name to delete.\n\n"+
-				"• <code>/deleteplaylist tgpl_xxxxx</code></blockquote>",
+				"<pre>Provide a playlist ID or exact name to delete.\n"+
+				"• /deleteplaylist tgpl_xxxxx</pre>",
 			nil,
 		)
 	}
@@ -377,7 +385,7 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<blockquote>Check the playlist ID or name with <code>/myplaylists</code> and try again.</blockquote>",
+			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<pre>Check the playlist ID or name with /myplaylists and try again.</pre>",
 			nil,
 		)
 	}
@@ -386,7 +394,7 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<blockquote>You can only delete playlists that you created.</blockquote>",
+			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<pre>You can only delete playlists that you created.</pre>",
 			nil,
 		)
 	}
@@ -395,7 +403,7 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴅᴇʟᴇᴛᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to delete the playlist right now. Please try again later.</blockquote>",
+			"✕ <b>ᴅᴇʟᴇᴛᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to delete the playlist right now. Please try again later.</pre>",
 			nil,
 		)
 	}
@@ -405,9 +413,9 @@ func deletePlaylistHandler(c *td.Client, m *td.Message) error {
 		m.ChatId,
 		fmt.Sprintf(
 			"🗑 <b>ᴘʟᴀʏʟɪsᴛ ᴅᴇʟᴇᴛᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ɴᴀᴍᴇ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%s</code>\n\n"+
-				"Removed from your Mini App library automatically.</blockquote>",
+				"<pre>✦ ɴᴀᴍᴇ :- %s\n"+
+				"✦ ɪᴅ :- %s\n"+
+				"Removed from your Mini App library automatically.</pre>",
 			html.EscapeString(playlist.Name),
 			html.EscapeString(playlist.ID),
 		),
@@ -428,8 +436,8 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"📁 <b>ᴀᴅᴅ ᴛᴏ ᴘʟᴀʏʟɪsᴛ</b>\n\n"+
-				"<blockquote>Save a song link directly into your playlist.\n\n"+
-				"• <code>/addtoplaylist tgpl_xxxxx https://youtu.be/...</code></blockquote>",
+				"<pre>Save a song link directly into your playlist.\n"+
+				"• /addtoplaylist tgpl_xxxxx https://youtu.be/...</pre>",
 			nil,
 		)
 	}
@@ -442,7 +450,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<blockquote>Check the playlist ID with <code>/myplaylists</code> and try again.</blockquote>",
+			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<pre>Check the playlist ID with /myplaylists and try again.</pre>",
 			nil,
 		)
 	}
@@ -451,7 +459,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<blockquote>You can only modify playlists that you created.</blockquote>",
+			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<pre>You can only modify playlists that you created.</pre>",
 			nil,
 		)
 	}
@@ -461,7 +469,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴜɴsᴜᴘᴘᴏʀᴛᴇᴅ ʟɪɴᴋ</b>\n\n<blockquote>Provide a valid YouTube, Spotify, Apple Music, SoundCloud, or JioSaavn link.</blockquote>",
+			"✕ <b>ᴜɴsᴜᴘᴘᴏʀᴛᴇᴅ ʟɪɴᴋ</b>\n\n<pre>Provide a valid YouTube, Spotify, Apple Music, SoundCloud, or JioSaavn link.</pre>",
 			nil,
 		)
 	}
@@ -471,7 +479,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⚠ <b>ʟᴏᴏᴋᴜᴘ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to retrieve track information right now. Please try again later.</blockquote>",
+			"⚠ <b>ʟᴏᴏᴋᴜᴘ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to retrieve track information right now. Please try again later.</pre>",
 			nil,
 		)
 	}
@@ -480,7 +488,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ɴᴏ ᴛʀᴀᴄᴋs ꜰᴏᴜɴᴅ</b>\n\n<blockquote>No playable tracks were found for the provided link.</blockquote>",
+			"✕ <b>ɴᴏ ᴛʀᴀᴄᴋs ꜰᴏᴜɴᴅ</b>\n\n<pre>No playable tracks were found for the provided link.</pre>",
 			nil,
 		)
 	}
@@ -497,7 +505,7 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>sᴀᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to add that track to your playlist right now.</blockquote>",
+			"✕ <b>sᴀᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to add that track to your playlist right now.</pre>",
 			nil,
 		)
 	}
@@ -508,10 +516,10 @@ func addToPlaylistHandler(c *td.Client, m *td.Message) error {
 		m.ChatId,
 		fmt.Sprintf(
 			"✓ <b>ᴛʀᴀᴄᴋ sᴀᴠᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴛʀᴀᴄᴋ :-</b> %s\n"+
-				"✦ <b>ᴘʟᴀʏʟɪsᴛ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%s</code>\n\n"+
-				"Syncs automatically with your Mini App library.</blockquote>",
+				"<pre>✦ ᴛʀᴀᴄᴋ :- %s\n"+
+				"✦ ᴘʟᴀʏʟɪsᴛ :- %s\n"+
+				"✦ ɪᴅ :- %s\n"+
+				"Syncs automatically with your Mini App library.</pre>",
 			html.EscapeString(song.Name),
 			html.EscapeString(playlist.Name),
 			html.EscapeString(playlist.ID),
@@ -533,8 +541,8 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"🗑 <b>ʀᴇᴍᴏᴠᴇ ꜰʀᴏᴍ ᴘʟᴀʏʟɪsᴛ</b>\n\n"+
-				"<blockquote>Remove a track by its position number or link.\n\n"+
-				"• <code>/removefromplaylist tgpl_xxxxx 1</code></blockquote>",
+				"<pre>Remove a track by its position number or link.\n"+
+				"• /removefromplaylist tgpl_xxxxx 1</pre>",
 			nil,
 		)
 	}
@@ -547,7 +555,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<blockquote>Check the playlist ID with <code>/myplaylists</code> and try again.</blockquote>",
+			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<pre>Check the playlist ID with /myplaylists and try again.</pre>",
 			nil,
 		)
 	}
@@ -556,7 +564,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<blockquote>You can only modify playlists that you created.</blockquote>",
+			"⛔ <b>ɴᴏᴛ ʏᴏᴜʀ ᴘʟᴀʏʟɪsᴛ</b>\n\n<pre>You can only modify playlists that you created.</pre>",
 			nil,
 		)
 	}
@@ -571,7 +579,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 				c,
 				m.ChatId,
 				fmt.Sprintf(
-					"⚠ <b>ɪɴᴠᴀʟɪᴅ ᴘᴏsɪᴛɪᴏɴ</b>\n\n<blockquote>Choose a track number between <code>1</code> and <code>%d</code>.</blockquote>",
+					"⚠ <b>ɪɴᴠᴀʟɪᴅ ᴘᴏsɪᴛɪᴏɴ</b>\n\n<pre>Choose a track number between 1 and %d.</pre>",
 					len(playlist.Songs),
 				),
 				nil,
@@ -593,7 +601,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴛʀᴀᴄᴋ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<blockquote>That track was not found inside this playlist.</blockquote>",
+			"✕ <b>ᴛʀᴀᴄᴋ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<pre>That track was not found inside this playlist.</pre>",
 			nil,
 		)
 	}
@@ -602,7 +610,7 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ʀᴇᴍᴏᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to remove the track right now. Please try again later.</blockquote>",
+			"✕ <b>ʀᴇᴍᴏᴠᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to remove the track right now. Please try again later.</pre>",
 			nil,
 		)
 	}
@@ -613,10 +621,10 @@ func removeFromPlaylistHandler(c *td.Client, m *td.Message) error {
 		m.ChatId,
 		fmt.Sprintf(
 			"🗑 <b>ᴛʀᴀᴄᴋ ʀᴇᴍᴏᴠᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴛʀᴀᴄᴋ :-</b> %s\n"+
-				"✦ <b>ᴘʟᴀʏʟɪsᴛ :-</b> %s\n"+
-				"✦ <b>ɪᴅ :-</b> <code>%s</code>\n\n"+
-				"Syncs automatically with your Mini App library.</blockquote>",
+				"<pre>✦ ᴛʀᴀᴄᴋ :- %s\n"+
+				"✦ ᴘʟᴀʏʟɪsᴛ :- %s\n"+
+				"✦ ɪᴅ :- %s\n"+
+				"Syncs automatically with your Mini App library.</pre>",
 			html.EscapeString(removedName),
 			html.EscapeString(playlist.Name),
 			html.EscapeString(playlist.ID),
@@ -637,8 +645,8 @@ func playlistInfoHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"🎵 <b>ᴘʟᴀʏʟɪsᴛ ɪɴꜰᴏ</b>\n\n"+
-				"<blockquote>View all tracks saved inside a playlist.\n\n"+
-				"• <code>/playlistinfo tgpl_xxxxx</code></blockquote>",
+				"<pre>View all tracks saved inside a playlist.\n"+
+				"• /playlistinfo tgpl_xxxxx</pre>",
 			nil,
 		)
 	}
@@ -648,7 +656,7 @@ func playlistInfoHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<blockquote>Check the playlist ID or exact name with <code>/myplaylists</code>.</blockquote>",
+			"✕ <b>ᴘʟᴀʏʟɪsᴛ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n\n<pre>Check the playlist ID or exact name with /myplaylists.</pre>",
 			nil,
 		)
 	}
@@ -668,7 +676,7 @@ func myPlaylistsHandler(c *td.Client, m *td.Message) error {
 		return sendPlaylistCard(
 			c,
 			m.ChatId,
-			"⚠ <b>ᴘʟᴀʏʟɪsᴛs ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<blockquote>Unable to fetch your playlists right now. Please try again later.</blockquote>",
+			"⚠ <b>ᴘʟᴀʏʟɪsᴛs ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<pre>Unable to fetch your playlists right now. Please try again later.</pre>",
 			nil,
 		)
 	}

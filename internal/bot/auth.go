@@ -8,6 +8,7 @@ package bot
 
 import (
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"strings"
 
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -39,7 +40,7 @@ func requireGroupAuthAdmin(c *td.Client, m *td.Message) bool {
 		c,
 		m.ChatId,
 		"⛔ <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n"+
-			"<blockquote>Only group administrators or the bot owner can manage authorized DJs in this group.</blockquote>",
+			"<pre>Only group administrators or the bot owner can manage authorized DJs in this group.</pre>",
 	)
 	return false
 }
@@ -55,21 +56,21 @@ func authListHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"▸ <b>ᴀᴜᴛʜᴏʀɪᴢᴇᴅ ᴜsᴇʀs</b>\n\n"+
-				"<blockquote>No authorized DJs have been added in this group yet.\n\n"+
-				"Admins can authorize a member with <code>/auth</code> by reply, mention, or user ID.</blockquote>",
+				"<pre>No authorized DJs have been added in this group yet.\n"+
+				"Admins can authorize a member with /auth by reply, mention, or user ID.</pre>",
 		)
 	}
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("✦ <b>ᴀᴜᴛʜᴏʀɪᴢᴇᴅ ᴜsᴇʀs</b> (<code>%d</code>)\n\n<blockquote>", len(authUsers)))
+	b.WriteString(fmt.Sprintf("✦ <b>ᴀᴜᴛʜᴏʀɪᴢᴇᴅ ᴜsᴇʀs</b> (<code>%d</code>)\n\n<pre>", len(authUsers)))
 	for i, userID := range authUsers {
 		if i > 0 {
 			b.WriteString("\n")
 		}
 		name := resolveUserDisplayName(c, userID)
-		b.WriteString(fmt.Sprintf("<b>%d.</b> %s (<code>%d</code>)", i+1, formatUserMention(userID, name), userID))
+		b.WriteString(fmt.Sprintf("%d. %s (%d)", i+1, formatUserMention(userID, name), userID))
 	}
-	b.WriteString("</blockquote>")
+	b.WriteString("</pre>")
 
 	return sendAuthCard(c, m.ChatId, b.String())
 }
@@ -85,9 +86,9 @@ func addAuthHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ ʀᴇsᴏʟᴠᴇ ᴜsᴇʀ</b>\n\n"+
-				"<blockquote>Reply to a user message, mention a member, or provide a user ID or @username.\n\n"+
-				"• <code>/auth @username</code>\n"+
-				"• <code>/auth 123456789</code></blockquote>",
+				"<pre>Reply to a user message, mention a member, or provide a user ID or @username.\n"+
+				"• /auth @username\n"+
+				"• /auth 123456789</pre>",
 		)
 	}
 
@@ -101,8 +102,8 @@ func addAuthHandler(c *td.Client, m *td.Message) error {
 			chatID,
 			fmt.Sprintf(
 				"▸ <b>ᴀʟʀᴇᴀᴅʏ ᴀᴜᴛʜᴏʀɪᴢᴇᴅ</b>\n\n"+
-					"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n\n"+
-					"This user already has authorized DJ permissions in this group.</blockquote>",
+					"<pre>✦ ᴜsᴇʀ :- %s\n"+
+					"This user already has authorized DJ permissions in this group.</pre>",
 				targetMention,
 			),
 		)
@@ -113,18 +114,19 @@ func addAuthHandler(c *td.Client, m *td.Message) error {
 		return sendAuthCard(
 			c,
 			chatID,
-			"✕ <b>ᴀᴜᴛʜᴏʀɪᴢᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to save authorization right now. Please try again.</blockquote>",
+			"✕ <b>ᴀᴜᴛʜᴏʀɪᴢᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to save authorization right now. Please try again.</pre>",
 		)
 	}
+	web.HubInstance.BroadcastChatSettings(c, chatID)
 
 	return sendAuthCard(
 		c,
 		chatID,
 		fmt.Sprintf(
 			"✓ <b>ᴜsᴇʀ ᴀᴜᴛʜᴏʀɪᴢᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-				"✦ <b>ɢʀᴀɴᴛᴇᴅ ʙʏ :-</b> %s\n\n"+
-				"This user can now use playback, skip, pause, and queue controls in this group.</blockquote>",
+				"<pre>✦ ᴜsᴇʀ :- %s\n"+
+				"✦ ɢʀᴀɴᴛᴇᴅ ʙʏ :- %s\n"+
+				"This user can now use playback, skip, pause, and queue controls in this group.</pre>",
 			targetMention,
 			adminMention,
 		),
@@ -142,9 +144,9 @@ func removeAuthHandler(c *td.Client, m *td.Message) error {
 			c,
 			m.ChatId,
 			"⚠ <b>ᴜɴᴀʙʟᴇ ᴛᴏ ʀᴇsᴏʟᴠᴇ ᴜsᴇʀ</b>\n\n"+
-				"<blockquote>Reply to a user message, mention a member, or provide a user ID or @username.\n\n"+
-				"• <code>/removeauth @username</code>\n"+
-				"• <code>/removeauth 123456789</code></blockquote>",
+				"<pre>Reply to a user message, mention a member, or provide a user ID or @username.\n"+
+				"• /removeauth @username\n"+
+				"• /removeauth 123456789</pre>",
 		)
 	}
 
@@ -158,8 +160,8 @@ func removeAuthHandler(c *td.Client, m *td.Message) error {
 			chatID,
 			fmt.Sprintf(
 				"▸ <b>ɴᴏᴛ ᴀᴜᴛʜᴏʀɪᴢᴇᴅ</b>\n\n"+
-					"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n\n"+
-					"This user is not currently on this group's authorized list.</blockquote>",
+					"<pre>✦ ᴜsᴇʀ :- %s\n"+
+					"This user is not currently on this group's authorized list.</pre>",
 				targetMention,
 			),
 		)
@@ -170,18 +172,19 @@ func removeAuthHandler(c *td.Client, m *td.Message) error {
 		return sendAuthCard(
 			c,
 			chatID,
-			"✕ <b>ʀᴇᴠᴏᴋᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to remove authorized access right now. Please try again.</blockquote>",
+			"✕ <b>ʀᴇᴠᴏᴋᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to remove authorized access right now. Please try again.</pre>",
 		)
 	}
+	web.HubInstance.BroadcastChatSettings(c, chatID)
 
 	return sendAuthCard(
 		c,
 		chatID,
 		fmt.Sprintf(
 			"🗑 <b>ᴀᴜᴛʜᴏʀɪᴢᴀᴛɪᴏɴ ʀᴇᴠᴏᴋᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴜsᴇʀ :-</b> %s\n"+
-				"✦ <b>ʀᴇᴠᴏᴋᴇᴅ ʙʏ :-</b> %s\n\n"+
-				"Authorized playback permissions have been removed from this user.</blockquote>",
+				"<pre>✦ ᴜsᴇʀ :- %s\n"+
+				"✦ ʀᴇᴠᴏᴋᴇᴅ ʙʏ :- %s\n"+
+				"Authorized playback permissions have been removed from this user.</pre>",
 			targetMention,
 			adminMention,
 		),

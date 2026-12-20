@@ -44,7 +44,7 @@ func TestWordGridBoardKeyboardRulesDeepLinkAndHTML(t *testing.T) {
 		}
 	}
 
-	helpCap, _ := buildWordGridHelpCard()
+	helpCap, _ := buildWordGridHelpCard("Melody Music")
 	for _, want := range []string{"/new", "/endgame", "/wgsettings", "/gridquiet", "/balance", "/topcoins"} {
 		if !strings.Contains(helpCap, want) {
 			t.Fatalf("Word Grid help card missing %q", want)

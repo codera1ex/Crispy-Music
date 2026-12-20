@@ -21,11 +21,12 @@ func skipHandler(c *td.Client, m *td.Message) error {
 
 	chatID := m.ChatId
 
-	if !room.ChatCache.IsActive(chatID) {
+	if !room.ChatCache.IsActive(chatID) && !web.IsRoomPlaybackActiveOrTransitioning(chatID) {
 		_, _ = m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return nil
 	}
 
+	clearNowPlayingMessageID(chatID, 0)
 	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "⏭ <b>ᴛʀᴀᴄᴋ sᴋɪᴘᴘᴇᴅ</b>")
 	return web.PlayNext(c, chatID)
 }

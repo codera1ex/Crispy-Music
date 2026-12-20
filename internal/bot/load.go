@@ -107,6 +107,13 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	register("eco_freeze", ecoFreezeHandler)
 	register("eco_unfreeze", ecoUnfreezeHandler)
 	register("eco_adjust", ecoAdjustHandler)
+	register("mafia", mafiaHandler)
+	register("join", mafiaJoinHandler)
+	register("startgame", mafiaStartGameHandler)
+	register("status", mafiaStatusHandler)
+	register("cancel", mafiaCancelHandler)
+	register("leave", mafiaLeaveHandler)
+	register("profile", mafiaProfileHandler)
 
 	web.RegisterNowPlayingNotifier(func(client *gotdbot.Client, reply *gotdbot.Message, chatID int64, song *utils.PlayerCache) error {
 		admin.DefaultMetrics.RecordSongPlayed()
@@ -128,6 +135,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	c.OnUpdateNewCallbackQuery(helpCallbackHandler, callbackquery.Prefix("help_"))
 	c.OnUpdateNewCallbackQuery(wordGridCallbackHandler, callbackquery.Prefix("wg_"))
 	c.OnUpdateNewCallbackQuery(wgSettingsCallbackHandler, callbackquery.Prefix("wgs:"))
+	c.OnUpdateNewCallbackQuery(mafiaCallbackHandler, callbackquery.Prefix("mafia:"))
 	c.OnUpdateNewCallbackQuery(playingTimelineCallbackHandler, callbackquery.Prefix("playing_"))
 	c.OnUpdateNewCallbackQuery(playCallbackHandler, callbackquery.Prefix("play_"))
 	c.OnUpdateNewCallbackQuery(playlistCallbackHandler, callbackquery.Prefix("playlist_"))
@@ -146,5 +154,6 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 
 	initEconomy(c)
 	initWordGridPersistenceAndNotify(c)
+	startGameEconomyRecovery()
 	c.Logger.Debug("Handlers loaded successfully")
 }

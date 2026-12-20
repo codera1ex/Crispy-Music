@@ -10,6 +10,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 const (
@@ -179,18 +181,41 @@ func (m *GameManager) AcquireHintWithRefund(
 	debitFn func(gameID string, hintNum int) error,
 	refundFn func(gameID string, hintNum int),
 ) (PlacedWord, int, error) {
+	p, err := m.AcquireHintPurchase(chatID, userID, func(p HintPurchase) error {
+		if debitFn != nil {
+			return debitFn(p.GameID, p.Slot)
+		}
+		return nil
+	}, func(p HintPurchase) {
+		if refundFn != nil {
+			refundFn(p.GameID, p.Slot)
+		}
+	})
+	return p.Word, p.Slot, err
+}
+
+// HintPurchase identifies one attempt, independently of its reusable logical slot.
+type HintPurchase struct {
+	GameID    string
+	AttemptID string
+	Slot      int
+	Word      PlacedWord
+}
+
+func (m *GameManager) AcquireHintPurchase(chatID, userID int64,
+	debitFn func(HintPurchase) error, refundFn func(HintPurchase)) (HintPurchase, error) {
 	if userID <= 0 {
-		return PlacedWord{}, 0, ErrGameAlreadyActive
+		return HintPurchase{}, ErrGameAlreadyActive
 	}
 	g := m.getGame(chatID)
 	if g == nil {
-		return PlacedWord{}, 0, ErrNoUnfoundWords
+		return HintPurchase{}, ErrNoUnfoundWords
 	}
 
 	g.mu.Lock()
 	if g.Ended || !g.Ready {
 		g.mu.Unlock()
-		return PlacedWord{}, 0, ErrNoUnfoundWords
+		return HintPurchase{}, ErrNoUnfoundWords
 	}
 	if g.PlayerHints == nil {
 		g.PlayerHints = make(map[int64]int)
@@ -198,7 +223,7 @@ func (m *GameManager) AcquireHintWithRefund(
 	used := g.PlayerHints[userID]
 	if used >= MaxHintsPerPlayer {
 		g.mu.Unlock()
-		return PlacedWord{}, 0, ErrMaxHintsReached
+		return HintPurchase{}, ErrMaxHintsReached
 	}
 
 	var chosen *PlacedWord
@@ -211,22 +236,33 @@ func (m *GameManager) AcquireHintWithRefund(
 	}
 	if chosen == nil {
 		g.mu.Unlock()
-		return PlacedWord{}, 0, ErrNoUnfoundWords
+		return HintPurchase{}, ErrNoUnfoundWords
 	}
 
-	hintNum := used + 1
-	g.PlayerHints[userID] = hintNum
-	gameID := g.GameID
+	if g.hintReservations == nil {
+		g.hintReservations = make(map[int64]map[int]string)
+	}
+	slots := g.hintReservations[userID]
+	if slots == nil {
+		slots = make(map[int]string)
+		for i := 1; i <= used; i++ {
+			slots[i] = "restored"
+		}
+		g.hintReservations[userID] = slots
+	}
+	hintNum := 1
+	for slots[hintNum] != "" {
+		hintNum++
+	}
+	p := HintPurchase{GameID: g.GameID, AttemptID: bson.NewObjectID().Hex(), Slot: hintNum, Word: *chosen}
+	slots[hintNum] = p.AttemptID
+	g.PlayerHints[userID] = len(slots)
 	g.mu.Unlock()
 
 	if debitFn != nil {
-		if err := debitFn(gameID, hintNum); err != nil {
-			g.mu.Lock()
-			if !g.Ended && g.PlayerHints[userID] == hintNum {
-				g.PlayerHints[userID] = used
-			}
-			g.mu.Unlock()
-			return PlacedWord{}, 0, err
+		if err := debitFn(p); err != nil {
+			m.RollbackHintPurchase(chatID, userID, p)
+			return HintPurchase{}, err
 		}
 
 		// Re-verify under g.mu that round didn't end and word wasn't solved while debitFn was in flight.
@@ -234,18 +270,36 @@ func (m *GameManager) AcquireHintWithRefund(
 		pwNow := g.TargetWords[chosen.Word]
 		stillValid := !g.Ended && g.Ready && pwNow != nil && !pwNow.Found
 		if !stillValid {
-			if g.PlayerHints[userID] == hintNum {
-				g.PlayerHints[userID] = used
-			}
 			g.mu.Unlock()
+			m.RollbackHintPurchase(chatID, userID, p)
 			if refundFn != nil {
-				refundFn(gameID, hintNum)
+				refundFn(p)
 			}
-			return PlacedWord{}, 0, ErrNoUnfoundWords
+			return HintPurchase{}, ErrNoUnfoundWords
 		}
 		g.mu.Unlock()
 	}
-	return *chosen, hintNum, nil
+	return p, nil
+}
+
+// RollbackHintPurchase only releases the slot owned by this attempt.
+func (m *GameManager) RollbackHintPurchase(chatID, userID int64, p HintPurchase) bool {
+	g := m.getGame(chatID)
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.Ended || g.GameID != p.GameID || p.AttemptID == "" {
+		return false
+	}
+	slots := g.hintReservations[userID]
+	if slots[p.Slot] != p.AttemptID {
+		return false
+	}
+	delete(slots, p.Slot)
+	g.PlayerHints[userID] = len(slots)
+	return true
 }
 
 // GetActiveGameID returns the active GameID for chatID, if any.
@@ -271,6 +325,16 @@ func (m *GameManager) RollbackHintSlot(chatID, userID int64) {
 	}
 	g.mu.Lock()
 	if !g.Ended && g.PlayerHints != nil && g.PlayerHints[userID] > 0 {
+		slots := g.hintReservations[userID]
+		if len(slots) > 0 {
+			last := 0
+			for slot := range slots {
+				if slot > last {
+					last = slot
+				}
+			}
+			delete(slots, last)
+		}
 		g.PlayerHints[userID]--
 	}
 	g.mu.Unlock()

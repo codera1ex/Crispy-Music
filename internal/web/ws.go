@@ -7,18 +7,17 @@
 package web
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/session"
-	"github.com/codera1ex/crispy-music/internal/store"
-	"github.com/codera1ex/crispy-music/internal/stream"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/store"
+	"github.com/codera1ex/crispy-music/internal/stream"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"math"
 	"slices"
 	"strconv"
@@ -32,29 +31,32 @@ import (
 )
 
 type Client struct {
-	mu              sync.RWMutex
-	writeMu         sync.Mutex
-	Conn            *websocket.Conn
-	RoomID          int64
-	UserID          int64
-	IsAdmin         bool
-	IsAuth          bool
-	CanControl      bool
-	CanPlay         bool
-	AllowsWriteToPM bool
-	InitData        *tgwebapp.WebAppInitData
-	TelegramContext TelegramWebAppContext
-	outbox          chan string
-	done            chan struct{}
-	shutdown        chan struct{}
-	requestID       string
-	command         string
-	sessionActive   bool
-	sessionEnded    bool
-	streamToken     string
-	privateTalkOnly bool
-	lastHeartbeat   time.Time
-	cancelCleanup   func(int64)
+	mu               sync.RWMutex
+	writeMu          sync.Mutex
+	Conn             *websocket.Conn
+	RoomID           int64
+	UserID           int64
+	IsAdmin          bool
+	IsAuth           bool
+	CanControl       bool
+	CanPlay          bool
+	AllowsWriteToPM  bool
+	InitData         *tgwebapp.WebAppInitData
+	TelegramContext  TelegramWebAppContext
+	outbox           chan string
+	done             chan struct{}
+	shutdown         chan struct{}
+	requestID        string
+	command          string
+	sessionActive    bool
+	sessionEnded     bool
+	streamToken      string
+	inviteVersion    uint64
+	privateTalkOnly  bool
+	lastHeartbeat    time.Time
+	lastChatTyping   time.Time
+	lastChatReaction time.Time
+	cancelCleanup    func(int64)
 }
 
 // startWriter owns the connection's only writer. Bounded queues preserve event order
@@ -173,6 +175,20 @@ func (c *Client) touchHeartbeat() {
 	c.mu.Unlock()
 }
 
+func (c *Client) allowChatSignal(reaction bool, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	last, interval := &c.lastChatTyping, 500*time.Millisecond
+	if reaction {
+		last, interval = &c.lastChatReaction, time.Second
+	}
+	if !last.IsZero() && now.Sub(*last) < interval {
+		return false
+	}
+	*last = now
+	return true
+}
+
 func (c *Client) SetPrivateTalkOnly(only bool) {
 	c.mu.Lock()
 	c.privateTalkOnly = only
@@ -232,9 +248,12 @@ func (h *Hub) claimSession(c *Client, takeOver bool) ([]*Client, bool) {
 		h.streamSessions = make(map[string]*Client)
 	}
 	c.mu.RLock()
-	userID, ended := c.UserID, c.sessionEnded
+	userID, ended, inviteVersion := c.UserID, c.sessionEnded, c.inviteVersion
 	c.mu.RUnlock()
 	if userID == 0 || ended {
+		return nil, false
+	}
+	if c.RoomID > 0 && userID != c.RoomID && inviteVersion != partnerInvites.policyVersion(c.RoomID) {
 		return nil, false
 	}
 	if slices.Contains(h.clients[c.RoomID], c) {
@@ -272,6 +291,30 @@ func (h *Hub) claimSession(c *Client, takeOver bool) ([]*Client, bool) {
 	h.clients[c.RoomID] = append(h.clients[c.RoomID], c)
 	h.streamSessions[c.streamToken] = c
 	return replaced, true
+}
+
+// Disconnect guests when the owner changes the room's access policy. The
+// version check in claimSession also rejects joins racing with this change.
+func (h *Hub) revokePartnerSessions(bot *td.Client, roomID int64) {
+	h.mu.Lock()
+	var revoked []*Client
+	for _, c := range h.clients[roomID] {
+		c.mu.Lock()
+		if c.UserID != roomID {
+			c.sessionActive, c.sessionEnded = false, true
+			delete(h.streamSessions, c.streamToken)
+			c.streamToken = ""
+			revoked = append(revoked, c)
+		}
+		c.mu.Unlock()
+	}
+	h.mu.Unlock()
+	for _, c := range revoked {
+		if c.Conn != nil {
+			_ = c.Conn.Close()
+		}
+		h.Unregister(bot, c)
+	}
 }
 
 func (h *Hub) Register(bot *td.Client, c *Client, takeOver bool) bool {
@@ -521,7 +564,7 @@ type ClientMessage struct {
 	PlaylistID        string       `json:"playlistId,omitempty"`
 	PlaylistName      string       `json:"playlistName,omitempty"`
 	TrackID           string       `json:"trackId,omitempty"`
-	MessageID	string	`json:"messageId,omitempty"`
+	MessageID         string       `json:"messageId,omitempty"`
 	Text              string       `json:"text,omitempty"`
 	ChatEnabled       *bool        `json:"chatEnabled,omitempty"`
 	ChatCooldown      *int         `json:"chatCooldown,omitempty"`
@@ -680,6 +723,14 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 				return
 			}
 		}
+		// Resolve current authority before acting on privileged commands. Joined
+		// production clients always have verified Telegram initData.
+		_, _, _, _, _, identity := client.GetInfo()
+		if identity != nil && (isMusicControlWSCommand(msg.Type) || slices.Contains([]string{
+			"chat_settings", "chat_edit", "chat_delete", "vc_join", "vc_admin_mute", "vc_admin_set_join_muted",
+		}, msg.Type)) {
+			client.refreshPermissions(bot)
+		}
 	}
 	if err := validateClientMessage(msg); err != nil {
 		sendError(client, err.Error())
@@ -751,8 +802,11 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 				return
 			}
 		}
-		if msg.PublicAccess != nil {
+		if msg.Type == "set_partner_public_access" && msg.PublicAccess != nil {
 			partnerInvites.setPublicAccess(client.RoomID, *msg.PublicAccess)
+		}
+		if msg.Type == "set_partner_password" || (msg.Type == "set_partner_public_access" && msg.PublicAccess != nil) {
+			HubInstance.revokePartnerSessions(bot, client.RoomID)
 		}
 		settings := partnerInvites.details(client.RoomID)
 		settings["url"] = "https://t.me/" + username + "/web?startapp=" + strconv.FormatInt(client.RoomID, 10)
@@ -809,7 +863,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 
 	case "ping":
 		client.touchHeartbeat()
-		EnsureVCUnmutedForActiveListeners(bot, client.RoomID)
+		client.mu.RLock()
+		joined := client.sessionActive && !client.sessionEnded
+		client.mu.RUnlock()
+		if joined {
+			EnsureVCUnmutedForActiveListeners(bot, client.RoomID)
+		}
 		pong := map[string]any{
 			"event": "pong",
 			"data": map[string]any{
@@ -1067,22 +1126,6 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			return
 		}
 
-		if msg.Force || !room.ChatCache.IsActive(client.RoomID) {
-			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
-			h, needCommit, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, saveCache, userID)
-			cancelAcq()
-			if acqErr != nil {
-				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
-				HubInstance.BroadcastRoomState(bot, client.RoomID)
-				return
-			}
-			if needCommit && h != nil && !msg.Force && room.ChatCache.IsActive(client.RoomID) {
-				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = session.Default().Release(relCtx, h)
-				cancelRel()
-			}
-		}
-
 		if msg.Force {
 			var nextTracks []*utils.PlayerCache
 			if msg.Type == "play_collection" {
@@ -1100,6 +1143,8 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			qLen := room.ChatCache.AddSong(client.RoomID, saveCache)
 			if qLen == 1 {
 				go func() { _ = playTrack(bot, client.RoomID, saveCache) }()
+			} else {
+				PrewarmQueued(bot, client.RoomID)
 			}
 		}
 
@@ -1190,12 +1235,8 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		_ = PlayNext(bot, client.RoomID)
 
 	case "track_end":
-		userID, _, _, _, allowsWriteToPM, _ := client.GetInfo()
-		if userID == 0 || !allowsWriteToPM {
-			sendErrorCode(client, "Allow bot messages to control playback. Use Allow messages in the warning above.", "write_access_required")
-			return
-		}
-		_ = playNextForTrack(bot, client.RoomID, msg.TrackID)
+		// Track completion is owned by the server timer or authenticated bridge.
+		sendError(client, "Playback completion is managed by the server.")
 
 	case "stop":
 		userID, _, canControl, _, allowsWriteToPM, _ := client.GetInfo()
@@ -1619,16 +1660,6 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendError(client, "No playable tracks from this playlist could be added.")
 			return
 		}
-		if msg.Type == "play_playlist" || !room.ChatCache.IsActive(client.RoomID) {
-			acqCtx, cancelAcq := context.WithTimeout(context.Background(), 3*time.Second)
-			_, _, acqErr := AcquireWebAppLeaseForPlayback(acqCtx, client.RoomID, selected[0], userID)
-			cancelAcq()
-			if acqErr != nil {
-				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
-				HubInstance.BroadcastRoomState(bot, client.RoomID)
-				return
-			}
-		}
 		if msg.Type == "play_playlist" {
 			SetPlaybackSequence(bot, client.RoomID, selected[1:], true)
 			qLen := room.ChatCache.AddSongToFront(client.RoomID, selected[0])
@@ -1643,6 +1674,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 					go func() { _ = playTrack(bot, client.RoomID, track) }()
 				}
 			}
+			PrewarmQueued(bot, client.RoomID)
 		}
 		HubInstance.BroadcastRoomState(bot, client.RoomID)
 
@@ -1754,7 +1786,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		}
 		payload, _ := json.Marshal(bcMsg)
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
-	
+
 	case "chat_edit":
 		userID, isAdmin, _, _, _, _ := client.GetInfo()
 		if userID == 0 {
@@ -1782,10 +1814,11 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
 
 	case "chat_typing":
-		userID, _, senderName, _, _, _ := client.GetInfo()
-		if userID == 0 {
+		userID, _, _, _, _, _ := client.GetInfo()
+		if userID == 0 || store.Instance == nil || !store.Instance.GetChatEnabled(client.RoomID) || !client.allowChatSignal(false, time.Now()) {
 			return
 		}
+		senderName := getClientUserName(client)
 		payload, _ := json.Marshal(map[string]any{
 			"event": "chat_typing",
 			"data":  map[string]any{"userId": userID, "sender": senderName},
@@ -1793,15 +1826,16 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		HubInstance.BroadcastRoomMessage(client.RoomID, string(payload))
 
 	case "chat_reaction":
-		userID, _, senderName, _, _, _ := client.GetInfo()
-		if userID == 0 {
+		userID, _, _, _, _, _ := client.GetInfo()
+		if userID == 0 || store.Instance == nil || !store.Instance.GetChatEnabled(client.RoomID) {
 			return
 		}
 		emoji := strings.TrimSpace(msg.Text)
 		msgID := strings.TrimSpace(msg.MessageID)
-		if msgID == "" || emoji == "" {
+		if msgID == "" || len(msgID) > 128 || emoji == "" || len([]rune(emoji)) > 8 || !client.allowChatSignal(true, time.Now()) {
 			return
 		}
+		senderName := getClientUserName(client)
 		payload, _ := json.Marshal(map[string]any{
 			"event": "chat_reaction",
 			"data":  map[string]any{"id": msgID, "emoji": emoji, "userId": userID, "sender": senderName},

@@ -83,11 +83,11 @@ func buildWebAppCaption(c *td.Client, m *td.Message) string {
 			return fmt.Sprintf(
 				"🎧 <b>%s</b> · ᴡᴇʙ ʀᴏᴏᴍ\n"+
 					"👤 ᴏᴘᴇɴᴇᴅ ʙʏ :- %s\n\n"+
-					"<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n"+
-					"✦ <b>ᴛʀᴀᴄᴋ :-</b> %s\n"+
-					"✦ <b>ǫᴜᴇᴜᴇ :-</b> <code>%d</code> · <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n"+
-					"✦ <b>ʀᴏᴏᴍ :-</b> <code>%s</code>\n\n"+
-					"Tap below to launch the synced Mini App &amp; live voice room.</blockquote>",
+					"<pre>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ\n"+
+					"✦ ᴛʀᴀᴄᴋ :- %s\n"+
+					"✦ ǫᴜᴇᴜᴇ :- %d · ᴀᴜᴛᴏᴘʟᴀʏ :- %s\n"+
+					"✦ ʀᴏᴏᴍ :- %s\n"+
+					"Tap below to launch the synced Mini App &amp; live voice room.</pre>",
 				botName,
 				callerMention,
 				title,
@@ -101,10 +101,10 @@ func buildWebAppCaption(c *td.Client, m *td.Message) string {
 	return fmt.Sprintf(
 		"🎧 <b>%s</b> · ᴡᴇʙ ʀᴏᴏᴍ\n"+
 			"👤 ᴏᴘᴇɴᴇᴅ ʙʏ :- %s\n\n"+
-			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n"+
-			"✦ <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n"+
-			"✦ <b>ʀᴏᴏᴍ :-</b> <code>%s</code>\n\n"+
-			"Tap below to open the Mini App lounge, search tracks, and queue songs.</blockquote>",
+			"<pre>✦ sᴛᴀᴛᴜs :- ɪᴅʟᴇ\n"+
+			"✦ ᴀᴜᴛᴏᴘʟᴀʏ :- %s\n"+
+			"✦ ʀᴏᴏᴍ :- %s\n"+
+			"Tap below to open the Mini App lounge, search tracks, and queue songs.</pre>",
 		botName,
 		callerMention,
 		autoplayTag,

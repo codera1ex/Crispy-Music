@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultStartingTTL = 25 * time.Second
+	defaultStartingTTL = 90 * time.Second
 	defaultLeaseTTL    = 90 * time.Second
 )
 
@@ -39,7 +39,7 @@ type Manager struct {
 }
 
 var (
-	defaultMu sync.RWMutex
+	defaultMu  sync.RWMutex
 	defaultMgr *Manager
 )
 
@@ -125,6 +125,9 @@ func (m *Manager) BootID() string {
 	return m.bootID
 }
 
+// LeaseTTL is the maximum time an active lease survives without renewal.
+func (m *Manager) LeaseTTL() time.Duration { return m.leaseTTL }
+
 // RecoverStaleBootLocks resets any active/starting locks owned by previous process boots or past expiry.
 func (m *Manager) RecoverStaleBootLocks(ctx context.Context) (int64, error) {
 	return m.backend.RecoverStaleBootLocks(ctx, m.bootID, m.now())
@@ -158,11 +161,12 @@ func (m *Manager) TryAcquireStarting(ctx context.Context, req AcquireRequest) (*
 	}
 
 	handle := &LeaseHandle{
-		ChatID:     req.ChatID,
-		Engine:     req.Engine,
-		LeaseToken: token,
-		BootID:     m.bootID,
-		Version:    doc.Version,
+		ChatID:            req.ChatID,
+		Engine:            req.Engine,
+		LeaseToken:        token,
+		BootID:            m.bootID,
+		Version:           doc.Version,
+		StartingExpiresAt: doc.StartingExpiresAt,
 	}
 	return handle, doc, nil
 }
@@ -185,7 +189,6 @@ func (m *Manager) Commit(ctx context.Context, handle *LeaseHandle, assistantID s
 	if err != nil {
 		return nil, err
 	}
-	handle.Version = doc.Version
 	return doc, nil
 }
 
@@ -218,11 +221,12 @@ func (m *Manager) TakeoverFromWebApp(ctx context.Context, chatID int64, current 
 		return nil, nil, err
 	}
 	return &LeaseHandle{
-		ChatID:     chatID,
-		Engine:     EngineVCAssistant,
-		LeaseToken: token,
-		BootID:     m.bootID,
-		Version:    doc.Version,
+		ChatID:            chatID,
+		Engine:            EngineVCAssistant,
+		LeaseToken:        token,
+		BootID:            m.bootID,
+		Version:           doc.Version,
+		StartingExpiresAt: doc.StartingExpiresAt,
 	}, doc, nil
 }
 
@@ -243,7 +247,6 @@ func (m *Manager) RenewHeartbeat(ctx context.Context, handle *LeaseHandle, assis
 	if err != nil {
 		return nil, err
 	}
-	handle.Version = doc.Version
 	return doc, nil
 }
 

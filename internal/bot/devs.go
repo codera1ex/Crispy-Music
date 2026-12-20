@@ -51,10 +51,10 @@ func buildLoggerStatusHTML(loggerOn bool, heading string) string {
 
 	return fmt.Sprintf(
 		"%s\n\n"+
-			"<blockquote>✦ <b>sᴛᴀᴛᴇ :-</b> <code>%s</code>\n"+
-			"✦ <b>ʟᴏɢɢᴇʀ ᴄʜᴀᴛ :-</b> %s\n\n"+
-			"• <code>/logger on</code> · Enable event logging\n"+
-			"• <code>/logger off</code> · Disable event logging</blockquote>",
+			"<pre>✦ sᴛᴀᴛᴇ :- %s\n"+
+			"✦ ʟᴏɢɢᴇʀ ᴄʜᴀᴛ :- %s\n"+
+			"• /logger on · Enable event logging\n"+
+			"• /logger off · Disable event logging</pre>",
 		heading,
 		statusLabel,
 		chatLine,
@@ -75,7 +75,7 @@ func loggerHandler(c *td.Client, m *td.Message) error {
 
 	if config.LoggerId == 0 {
 		text := "📝 <b>ʟᴏɢɢᴇʀ ɴᴏᴛ ᴄᴏɴꜰɪɢᴜʀᴇᴅ</b>\n\n" +
-			"<blockquote>Set <code>LOGGER_ID</code> in your environment configuration to enable bot event logging.</blockquote>"
+			"<pre>Set LOGGER_ID in your environment configuration to enable bot event logging.</pre>"
 		_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,

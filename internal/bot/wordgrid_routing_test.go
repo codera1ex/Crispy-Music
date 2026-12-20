@@ -396,7 +396,7 @@ func TestCanCloseWordGridCardAuthorization(t *testing.T) {
 }
 
 func TestWordGridHelpCardAndAllTimeLeaderboardTab(t *testing.T) {
-	capHTML, _ := buildWordGridHelpCard()
+	capHTML, _ := buildWordGridHelpCard("Melody Music")
 	for _, cmd := range []string{"/new", "/grid", "/hint", "/define", "/scorecard", "/endgame", "/daily", "/enddaily", "/duel", "/accept", "/leaderboard", "/badges", "/mystats", "/wgsettings"} {
 		if !strings.Contains(capHTML, cmd) {
 			t.Fatalf("buildWordGridHelpCard missing command %q", cmd)
@@ -456,7 +456,7 @@ func TestRecoverWordGridPanicAndWagerValidationBounds(t *testing.T) {
 		t.Fatalf("expected DuelMaxWager=100, got %d", games.DuelMaxWager)
 	}
 	kb := helpWordGridKeyboard("testbot")
-	if kb == nil || len(kb.Rows) < 2 || kb.Rows[0][0].Text != "ꜰᴜʟʟ ʀᴜʟᴇs & sᴄᴏʀɪɴɢ" || kb.Rows[1][0].Text != "« ʙᴀᴄᴋ" {
+	if kb == nil || len(kb.Rows) < 2 || kb.Rows[0][0].Text != "ʀᴜʟᴇꜱ" || kb.Rows[1][0].Text != "« ʙᴀᴄᴋ" {
 		t.Fatalf("expected Small Caps labels on helpWordGridKeyboard, got %+v", kb)
 	}
 }

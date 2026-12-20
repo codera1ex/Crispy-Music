@@ -19,13 +19,13 @@ func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg s
 	if err != nil {
 		if strings.Contains(err.Error(), "is not an administrator in chat") {
 			replyErr(
-				fmt.Sprintf("🔒 <b>ᴀᴅᴍɪɴ ʀɪɢʜᴛs ɴᴇᴇᴅᴇᴅ</b>\n\n<blockquote>Promote <b>%s</b> with <b>Manage Chat</b> &amp; <b>Invite Users</b> permissions.</blockquote>", botName),
+				fmt.Sprintf("🔒 <b>ᴀᴅᴍɪɴ ʀɪɢʜᴛs ɴᴇᴇᴅᴇᴅ</b>\n\n<pre>Promote %s with Manage Chat &amp; Invite Users permissions.</pre>", botName),
 				fmt.Sprintf("Promote %s with Manage Chat & Invite Users rights.", plainName),
 			)
 		} else {
 			c.Logger.Warn("GetUserAdmin error", "error", err)
 			replyErr(
-				"⚠️ <b>ᴠᴇʀɪꜰɪᴄᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to verify bot admin status right now. Try <code>/reload</code>.</blockquote>",
+				"⚠️ <b>ᴠᴇʀɪꜰɪᴄᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to verify bot admin status right now. Try /reload.</pre>",
 				"Unable to verify bot admin status. Try /reload.",
 			)
 		}
@@ -37,7 +37,7 @@ func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg s
 	case *td.ChatMemberStatusAdministrator:
 		if s.Rights == nil || !s.Rights.CanManageChat {
 			replyErr(
-				fmt.Sprintf("🔒 <b>ᴍɪssɪɴɢ ᴘᴇʀᴍɪssɪᴏɴ</b>\n\n<blockquote>Grant <b>Manage Chat</b> rights to <b>%s</b> and try again.</blockquote>", botName),
+				fmt.Sprintf("🔒 <b>ᴍɪssɪɴɢ ᴘᴇʀᴍɪssɪᴏɴ</b>\n\n<pre>Grant Manage Chat rights to %s and try again.</pre>", botName),
 				fmt.Sprintf("Grant Manage Chat rights to %s and try again.", plainName),
 			)
 			return false
@@ -45,7 +45,7 @@ func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg s
 		return true
 	default:
 		replyErr(
-			fmt.Sprintf("🔒 <b>ʙᴏᴛ ɴᴏᴛ ᴀᴅᴍɪɴ</b>\n\n<blockquote>Promote <b>%s</b> as admin and run <code>/reload</code>.</blockquote>", botName),
+			fmt.Sprintf("🔒 <b>ʙᴏᴛ ɴᴏᴛ ᴀᴅᴍɪɴ</b>\n\n<pre>Promote %s as admin and run /reload.</pre>", botName),
 			fmt.Sprintf("Promote %s as admin and run /reload.", plainName),
 		)
 		return false
@@ -81,10 +81,10 @@ func adminMode(c *td.Client, m *td.Message) bool {
 		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) {
 			return true
 		}
-		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<blockquote>Only group admins or authorized DJs can use this control.</blockquote>", replyOpts)
+		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized DJs can use this control.</pre>", replyOpts)
 		return false
 	default:
-		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴄᴄᴇss ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<blockquote>You are not authorized to use this control.</blockquote>", replyOpts)
+		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴄᴄᴇss ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<pre>You are not authorized to use this control.</pre>", replyOpts)
 		return false
 	}
 }
@@ -137,7 +137,7 @@ func playMode(c *td.Client, m *td.Message) bool {
 		senderID := m.SenderID()
 		admin := slices.ContainsFunc(admins, func(a *td.ChatMember) bool { return SenderID(a.MemberId) == senderID })
 		if !admin && !store.Instance.IsAuthUser(chatID, senderID) {
-			_, _ = m.ReplyText(c, "🔒 <b>ᴘʟᴀʏ ᴍᴏᴅᴇ · ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<blockquote>Only group admins or authorized users can queue tracks here.</blockquote>", replyOpts)
+			_, _ = m.ReplyText(c, "🔒 <b>ᴘʟᴀʏ ᴍᴏᴅᴇ · ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized users can queue tracks here.</pre>", replyOpts)
 			return false
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -23,9 +24,11 @@ const (
 	DuelMinWager      = int64(0)
 	DuelMaxWager      = int64(100)
 
-	DuelStatusPending  = "pending"
-	DuelStatusActive   = "active"
-	DuelStatusFinished = "finished"
+	DuelStatusPending   = "pending"
+	DuelStatusAccepting = "accepting"
+	DuelStatusActive    = "active"
+	DuelStatusFinishing = "finishing"
+	DuelStatusFinished  = "finished"
 )
 
 var (
@@ -47,6 +50,7 @@ type DuelSession struct {
 	OpponentName     string
 	OpponentUsername string
 	Wager            int64
+	EscrowID         string
 	Status           string
 	Game             *WordGridGame
 	FoundByUser      map[int64]map[string]bool
@@ -60,11 +64,13 @@ type DuelSession struct {
 	StartedAt        time.Time
 	ExpiresAt        time.Time
 	timer            *time.Timer
+	acceptAttempt    uint64
 }
 
 // DuelSummary holds the final outcome of a completed 1v1 Blitz Duel.
 type DuelSummary struct {
 	DuelID            string
+	EscrowID          string
 	ChatID            int64
 	ChallengerID      int64
 	ChallengerName    string
@@ -101,12 +107,33 @@ type DuelGuessResult struct {
 
 // DuelManager coordinates 1v1 Blitz Duels (max 1 per group chat) safely across concurrent goroutines.
 type DuelManager struct {
-	mu           sync.Mutex
-	duels        map[int64]*DuelSession
-	challengeTTL time.Duration
-	roundDur     time.Duration
-	stats        *StatsStore
-	tel          *TelemetryTracker
+	mu               sync.Mutex
+	duels            map[int64]*DuelSession
+	challengeTTL     time.Duration
+	roundDur         time.Duration
+	stats            *StatsStore
+	tel              *TelemetryTracker
+	recordSettlement func(*DuelSummary) error
+}
+
+func (m *DuelManager) SetSettlementRecorder(fn func(*DuelSummary) error) {
+	m.mu.Lock()
+	m.recordSettlement = fn
+	m.mu.Unlock()
+}
+
+func (m *DuelManager) OwnsEscrow(id string) bool {
+	if m == nil || id == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.duels {
+		if d.EscrowID == id && (d.Status == DuelStatusAccepting || d.Status == DuelStatusActive || d.Status == DuelStatusFinishing) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewDuelManager creates a DuelManager with default 60s challenge TTL and 60s blitz duration.
@@ -199,7 +226,7 @@ func (m *DuelManager) CreateChallenge(
 	sess.timer = time.AfterFunc(ttl, func() {
 		m.mu.Lock()
 		cur := m.duels[chatID]
-		if cur != sess || cur.Status != DuelStatusPending {
+		if cur != sess || (cur.Status != DuelStatusPending && cur.Status != DuelStatusAccepting) {
 			m.mu.Unlock()
 			return
 		}
@@ -224,7 +251,7 @@ func (m *DuelManager) DeclineChallenge(chatID int64, duelID string, userID int64
 	defer m.mu.Unlock()
 
 	sess := m.duels[chatID]
-	if sess == nil || sess.Status != DuelStatusPending {
+	if sess == nil || (sess.Status != DuelStatusPending && sess.Status != DuelStatusAccepting) {
 		return nil, ErrDuelNotFound
 	}
 	if duelID != "" && sess.ID != duelID {
@@ -301,7 +328,13 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 		return nil, ErrDuelNotOpponent
 	}
 
+	// Reserve the challenge before releasing the lock for external escrow I/O.
+	// Each attempt has its own payment IDs, including after a failed attempt.
+	sess.Status = DuelStatusAccepting
+	sess.acceptAttempt++
 	sessCopy := *sess
+	sessCopy.EscrowID = fmt.Sprintf("%s:%d", sess.ID, sess.acceptAttempt)
+	sess.EscrowID = sessCopy.EscrowID
 	sessCopy.OpponentID = accepterID
 	if accepterName != "" {
 		sessCopy.OpponentName = accepterName
@@ -311,6 +344,7 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 	escrowed := false
 	if escrowFn != nil {
 		if err := escrowFn(&sessCopy); err != nil {
+			m.restoreDuelAfterAcceptFailure(chatID, sess)
 			return nil, err
 		}
 		escrowed = sessCopy.Wager > 0
@@ -321,12 +355,13 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 		if escrowed && rollbackFn != nil {
 			rollbackFn(&sessCopy)
 		}
+		m.restoreDuelAfterAcceptFailure(chatID, sess)
 		return nil, err
 	}
 
 	m.mu.Lock()
 	cur := m.duels[chatID]
-	if cur != sess || cur.Status != DuelStatusPending {
+	if cur != sess || cur.Status != DuelStatusAccepting || time.Now().After(cur.ExpiresAt) {
 		m.mu.Unlock()
 		if escrowed && rollbackFn != nil {
 			rollbackFn(&sessCopy)
@@ -337,6 +372,7 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 		cur.timer.Stop()
 	}
 	cur.OpponentID = accepterID
+	cur.EscrowID = sessCopy.EscrowID
 	if accepterName != "" {
 		cur.OpponentName = accepterName
 	}
@@ -359,6 +395,17 @@ func (m *DuelManager) AcceptChallengeWithRollback(
 	m.mu.Unlock()
 
 	return cur, nil
+}
+
+// Restore only the reservation owned by this acceptance. Expiry or a decline
+// may have removed it while escrow was running.
+func (m *DuelManager) restoreDuelAfterAcceptFailure(chatID int64, sess *DuelSession) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.duels[chatID] == sess && sess.Status == DuelStatusAccepting {
+		sess.Status = DuelStatusPending
+		sess.EscrowID = ""
+	}
 }
 
 // HasActiveDuelInChat returns true if chatID currently has a pending (unexpired) or active duel.
@@ -391,7 +438,7 @@ func (m *DuelManager) HasActiveParticipant(chatID, userID int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d := m.duels[chatID]
-	if d == nil || d.Status != DuelStatusActive {
+	if d == nil || (d.Status != DuelStatusActive && d.Status != DuelStatusFinishing) {
 		return false
 	}
 	return d.ChallengerID == userID || d.OpponentID == userID
@@ -524,7 +571,7 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 
 	m.mu.Lock()
 	d := m.duels[chatID]
-	if d == nil || d.Status == DuelStatusFinished {
+	if d == nil || (d.Status != DuelStatusActive && d.Status != DuelStatusFinishing) {
 		m.mu.Unlock()
 		return nil, false
 	}
@@ -532,13 +579,6 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		m.mu.Unlock()
 		return nil, false
 	}
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
-	}
-	d.Status = DuelStatusFinished
-	delete(m.duels, chatID)
-
 	sc := d.ScoreByUser[d.ChallengerID]
 	so := d.ScoreByUser[d.OpponentID]
 	tc := d.TargetsByUser[d.ChallengerID]
@@ -596,6 +636,7 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 
 	summary := &DuelSummary{
 		DuelID:            d.ID,
+		EscrowID:          d.EscrowID,
 		ChatID:            chatID,
 		ChallengerID:      d.ChallengerID,
 		ChallengerName:    d.ChallengerName,
@@ -614,6 +655,23 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		BoardIsText:       d.BoardIsText,
 		BoardSummary:      boardSummary,
 	}
+	if d.Wager > 0 && m.recordSettlement != nil {
+		if err := m.recordSettlement(summary); err != nil {
+			slog.Error("[Duel] Settlement intent not saved; retrying", "duel_id", d.ID, "error", err)
+			d.Status = DuelStatusFinishing
+			if d.timer != nil {
+				d.timer.Reset(3 * time.Second)
+			}
+			m.mu.Unlock()
+			return nil, false
+		}
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	d.Status = DuelStatusFinished
+	delete(m.duels, chatID)
 	stats := m.stats
 	tel := m.tel
 	m.mu.Unlock()

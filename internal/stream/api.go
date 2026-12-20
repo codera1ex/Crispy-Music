@@ -7,19 +7,77 @@
 package stream
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
+
+const (
+	api429DefaultCooldown = 2 * time.Minute
+	api429MaxCooldown     = 15 * time.Minute
+)
+
+var (
+	ErrAPIRateLimited    = errors.New("api: rate limited (HTTP 429)")
+	ErrAPIRequestTimeout = errors.New("onegrab: request timed out")
+	api429Now            = time.Now
+	api429Mu             sync.Mutex
+	api429Until          time.Time
+	api429Logged         bool
+)
+
+func isAPIRateLimited() (bool, time.Duration) {
+	api429Mu.Lock()
+	defer api429Mu.Unlock()
+	if api429Until.IsZero() {
+		return false, 0
+	}
+	rem := api429Until.Sub(api429Now())
+	if rem <= 0 {
+		api429Until = time.Time{}
+		api429Logged = false
+		return false, 0
+	}
+	return true, rem
+}
+
+func recordAPIRateLimit(retryAfterHeader string) time.Duration {
+	d := api429DefaultCooldown
+	if sec, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && sec > 0 {
+		d = time.Duration(sec) * time.Second
+		if d > api429MaxCooldown {
+			d = api429MaxCooldown
+		}
+	}
+	api429Mu.Lock()
+	api429Until = api429Now().Add(d)
+	shouldLog := !api429Logged
+	api429Logged = true
+	api429Mu.Unlock()
+	if shouldLog {
+		slog.Warn("[API] Rate limited (HTTP 429); entering cooldown", "cooldown", d)
+	}
+	return d
+}
+
+func resetAPIRateLimitForTest() {
+	api429Mu.Lock()
+	api429Until = time.Time{}
+	api429Logged = false
+	api429Mu.Unlock()
+}
 
 // apiData provides a unified interface for fetching track and playlist information from various music platforms via an API gateway.
 type apiData struct {
@@ -73,6 +131,43 @@ func (a *apiData) isValid() bool {
 	return false
 }
 
+func (a *apiData) doRequest(endpoint, fullURL string) (*http.Response, error) {
+	if oneGrabCooldown.active() {
+		return nil, fmt.Errorf("%w: provider cooldown", ErrAPIRequestTimeout)
+	}
+	if limited, rem := isAPIRateLimited(); limited {
+		slog.Debug("[OneGrab] Skipped due to active cooldown", "endpoint", endpoint, "remaining", rem.Round(time.Second))
+		return nil, fmt.Errorf("%w: cooldown active (%s remaining)", ErrAPIRateLimited, rem.Round(time.Second))
+	}
+
+	start := time.Now()
+	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		if errors.Is(err, ErrAPIRequestTimeout) {
+			oneGrabCooldown.record(true)
+		}
+		slog.Warn("[OneGrab]", "endpoint", endpoint, "status", 0, "elapsed_ms", elapsed, "error", err)
+		return nil, err
+	}
+	oneGrabCooldown.record(false)
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		retryAfter := resp.Header.Get("Retry-After")
+		_ = resp.Body.Close()
+		cooldown := recordAPIRateLimit(retryAfter)
+		slog.Warn("[OneGrab]", "endpoint", endpoint, "status", resp.StatusCode, "elapsed_ms", elapsed, "cooldown", cooldown)
+		return nil, fmt.Errorf("%w: retry after %s", ErrAPIRateLimited, cooldown)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		slog.Warn("[OneGrab]", "endpoint", endpoint, "status", resp.StatusCode, "elapsed_ms", elapsed)
+	} else {
+		slog.Info("[OneGrab]", "endpoint", endpoint, "status", resp.StatusCode, "elapsed_ms", elapsed)
+	}
+	return resp, nil
+}
+
 // getInfo retrieves metadata for a track or playlist from the API.
 func (a *apiData) getInfo() (*utils.PlatformTracks, error) {
 	if !a.isValid() {
@@ -80,8 +175,11 @@ func (a *apiData) getInfo() (*utils.PlatformTracks, error) {
 	}
 
 	fullURL := fmt.Sprintf("%s/api/get_url?%s", a.ApiUrl, url.Values{"url": {a.Query}}.Encode())
-	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
+	resp, err := a.doRequest("get_url", fullURL)
 	if err != nil {
+		if errors.Is(err, ErrAPIRateLimited) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the GetInfo request failed: %w", err)
 	}
 
@@ -111,8 +209,11 @@ func (a *apiData) search() (*utils.PlatformTracks, error) {
 		"limit": {"10"},
 	}.Encode())
 
-	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
+	resp, err := a.doRequest("search", fullURL)
 	if err != nil {
+		if errors.Is(err, ErrAPIRateLimited) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the search request failed: %w", err)
 	}
 	defer func(Body io.ReadCloser) {
@@ -135,9 +236,11 @@ func (a *apiData) search() (*utils.PlatformTracks, error) {
 // getTrack retrieves detailed information for a single track from the API.
 func (a *apiData) getTrack() (*utils.TrackInfo, error) {
 	fullURL := fmt.Sprintf("%s/api/track?%s", a.ApiUrl, url.Values{"url": {a.Query}}.Encode())
-	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
+	resp, err := a.doRequest("track", fullURL)
 	if err != nil {
-		slog.Warn("GetTrack request failed", "error", err)
+		if errors.Is(err, ErrAPIRateLimited) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the GetTrack request failed: %w", err)
 	}
 
@@ -156,6 +259,22 @@ func (a *apiData) getTrack() (*utils.TrackInfo, error) {
 	}
 
 	return &data, nil
+}
+
+// getTrackCached deduplicates /api/track lookups via lookupCache (TTL + singleflight; errors are never cached).
+func (a *apiData) getTrackCached() (*utils.TrackInfo, error) {
+	trimmed := strings.TrimSpace(a.Query)
+	keyTarget := trimmed
+	if vid := extractVideoID(strings.TrimPrefix(trimmed, "yt:")); vid != "" {
+		keyTarget = "https://www.youtube.com/watch?v=" + vid
+	}
+	val, err := lookupCache.doWithNegativeTTL("apitrack:"+keyTarget, 45*time.Second, func() (any, error) {
+		return a.getTrack()
+	})
+	if err != nil || val == nil {
+		return nil, err
+	}
+	return val.(*utils.TrackInfo), nil
 }
 
 // downloadTrack downloads a track using the API. If the track is a YouTube video and video format is requested,
@@ -200,8 +319,11 @@ func (a *apiData) getRecommendations(_ context.Context, rawURL string) (*utils.P
 	}
 
 	fullURL := fmt.Sprintf("%s/api/recommendations?%s", a.ApiUrl, url.Values{"url": {urlToUse}}.Encode())
-	resp, err := sendRequest(http.MethodGet, fullURL, nil, map[string]string{"X-API-Key": a.APIKey})
+	resp, err := a.doRequest("recommendations", fullURL)
 	if err != nil {
+		if errors.Is(err, ErrAPIRateLimited) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the GetRecommendations request failed: %w", err)
 	}
 

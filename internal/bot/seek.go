@@ -56,7 +56,7 @@ func seekHandler(c *td.Client, m *td.Message) error {
 		return sendSeekCard(
 			c,
 			chatID,
-			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<blockquote>Nothing is currently playing in this room to seek.</blockquote>",
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<pre>Nothing is currently playing in this room to seek.</pre>",
 		)
 	}
 
@@ -65,15 +65,15 @@ func seekHandler(c *td.Client, m *td.Message) error {
 		return sendSeekCard(
 			c,
 			chatID,
-			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<blockquote>Nothing is currently playing in this room to seek.</blockquote>",
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<pre>Nothing is currently playing in this room to seek.</pre>",
 		)
 	}
 
 	args := strings.TrimSpace(Args(m))
 	usageCard := "⏩ <b>sᴇᴇᴋ ᴄᴏɴᴛʀᴏʟ</b>\n\n" +
-		"<blockquote>Jump to a timestamp or skip forward in the current track.\n\n" +
-		"• <code>/seek 1:15</code>\n" +
-		"• <code>/seek 45</code></blockquote>"
+		"<pre>Jump to a timestamp or skip forward in the current track.\n" +
+		"• /seek 1:15\n" +
+		"• /seek 45</pre>"
 
 	if args == "" {
 		return sendSeekCard(c, chatID, usageCard)
@@ -95,7 +95,7 @@ func seekHandler(c *td.Client, m *td.Message) error {
 			return sendSeekCard(
 				c,
 				chatID,
-				"⚠ <b>ᴍɪɴɪᴍᴜᴍ sᴇᴇᴋ sᴛᴇᴘ</b>\n\n<blockquote>Relative seek offset must be at least <code>10</code> seconds, or use <code>/seek 1:15</code> for a timestamp.</blockquote>",
+				"⚠ <b>ᴍɪɴɪᴍᴜᴍ sᴇᴇᴋ sᴛᴇᴘ</b>\n\n<pre>Relative seek offset must be at least 10 seconds, or use /seek 1:15 for a timestamp.</pre>",
 			)
 		}
 
@@ -104,7 +104,7 @@ func seekHandler(c *td.Client, m *td.Message) error {
 			return sendSeekCard(
 				c,
 				chatID,
-				"⚠ <b>ᴛɪᴍᴇsᴛᴀᴍᴘ ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<blockquote>Unable to read the current playback timestamp.</blockquote>",
+				"⚠ <b>ᴛɪᴍᴇsᴛᴀᴍᴘ ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ</b>\n\n<pre>Unable to read the current playback timestamp.</pre>",
 			)
 		}
 		toSeek = int32(currDurInt) + int32(seekTime)
@@ -115,7 +115,7 @@ func seekHandler(c *td.Client, m *td.Message) error {
 			c,
 			chatID,
 			fmt.Sprintf(
-				"⚠ <b>ᴏᴜᴛ ᴏꜰ ʀᴀɴɢᴇ</b>\n\n<blockquote>Cannot seek past track end (<code>%s</code>).</blockquote>",
+				"⚠ <b>ᴏᴜᴛ ᴏꜰ ʀᴀɴɢᴇ</b>\n\n<pre>Cannot seek past track end (%s).</pre>",
 				utils.SecToMin(playingSong.Duration),
 			),
 		)
@@ -125,7 +125,7 @@ func seekHandler(c *td.Client, m *td.Message) error {
 		return sendSeekCard(
 			c,
 			chatID,
-			"⚠ <b>sᴇᴇᴋ ꜰᴀɪʟᴇᴅ</b>\n\n<blockquote>Unable to seek right now. Try again shortly.</blockquote>",
+			"⚠ <b>sᴇᴇᴋ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to seek right now. Try again shortly.</pre>",
 		)
 	}
 
@@ -144,9 +144,9 @@ func seekHandler(c *td.Client, m *td.Message) error {
 		chatID,
 		fmt.Sprintf(
 			"⏩ <b>sᴛʀᴇᴀᴍ sᴇᴇᴋᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
-				"✦ <b>ᴛɪᴍᴇsᴛᴀᴍᴘ :-</b> <code>%s / %s</code>\n"+
-				"✦ <b>sᴇᴇᴋᴇᴅ ʙʏ :-</b> %s</blockquote>",
+				"<pre>✦ ᴛɪᴛʟᴇ :- %s\n"+
+				"✦ ᴛɪᴍᴇsᴛᴀᴍᴘ :- %s / %s\n"+
+				"✦ sᴇᴇᴋᴇᴅ ʙʏ :- %s</pre>",
 			title,
 			utils.SecToMin(toSeek),
 			totalTag,

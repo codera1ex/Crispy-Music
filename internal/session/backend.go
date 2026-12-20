@@ -38,13 +38,13 @@ type acquireParams struct {
 }
 
 type commitParams struct {
-	ChatID          int64
-	LeaseToken      string
-	Engine          EngineType
-	AssistantID     string
-	Track           TrackSnapshot
-	Now             time.Time
-	LeaseExpiresAt  time.Time
+	ChatID         int64
+	LeaseToken     string
+	Engine         EngineType
+	AssistantID    string
+	Track          TrackSnapshot
+	Now            time.Time
+	LeaseExpiresAt time.Time
 }
 
 type takeoverParams struct {
@@ -93,13 +93,13 @@ func canAcquireDoc(doc *SessionDoc, p acquireParams) bool {
 	if doc == nil {
 		return true
 	}
-	if doc.State == StateIdle || doc.Engine == EngineNone || doc.Engine == "" {
+	if doc.State == StateIdle {
 		return true
 	}
 	if doc.IsExpired(p.Now) {
 		return true
 	}
-	if p.PreemptStartingWebApp && doc.State == StateStarting && (doc.PendingEngine == EngineWebApp || doc.Engine == EngineWebApp) {
+	if p.PreemptStartingWebApp && doc.State == StateStarting && doc.PendingEngine == EngineWebApp {
 		return true
 	}
 	return false

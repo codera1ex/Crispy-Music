@@ -34,6 +34,7 @@ func initWordGridPhase4(db *mongo.Database, statsStore *games.StatsStore, teleme
 	dm := games.NewDailyManager(db, statsStore, telemetry)
 	dm.AttachStateStore(fileStore)
 	duelMgr := games.NewDuelManager(statsStore, telemetry)
+	duelMgr.SetSettlementRecorder(recordDuelSettlement)
 
 	phase4Mu.Lock()
 	defaultDailyManager = dm
@@ -372,6 +373,10 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 	if !handled {
 		return
 	}
+	if res.PersistError != nil {
+		_, _ = c.SendMessage(m.ChatId, "⚠️ Could not save your completion. Please try the final word again.", nil)
+		return
+	}
 	if res.ExpiredYesterday {
 		_, _ = c.SendMessage(m.ChatId, "⏳ Yesterday's Daily Challenge expired at IST midnight. Send <code>/daily</code> to start today's puzzle!", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
@@ -391,7 +396,7 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 	}
 
 	if res.Completed && res.Attempt != nil {
-		coinsAwarded := mintWordGridDailyReward(m.ChatId, uid, res.Attempt.DateIST, games.DailyBonusCoins)
+		coinsAwarded, _ := settleDailyCompletion(getDailyManager(), res.Attempt)
 		if res.RenderState != nil && res.RenderState.BoardMsgID > 0 {
 			editDailyBoardMedia(c, res.RenderState, fmt.Sprintf("🎉 Daily Challenge Complete! · 10/10 · Score: %d pts · 🔥 %d-day streak", res.Score, res.DailyStreak))
 		}
@@ -591,26 +596,26 @@ func buildLeaderboardHTML(ctx context.Context, chatID int64, tab string) (string
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "<blockquote>%s</blockquote>\n\n", title)
+	fmt.Fprintf(&b, "<pre>%s</pre>\n\n", title)
 	if len(entries) == 0 {
-		b.WriteString("<blockquote><i>No entries recorded yet. Start a round with /new or /daily!</i></blockquote>")
+		b.WriteString("<pre>No entries recorded yet. Start a round with /new or /daily!</pre>")
 	} else {
-		b.WriteString("<blockquote>")
+		b.WriteString("<pre>")
 		for i, e := range entries {
 			displayName := html.EscapeString(e.Name)
 			if displayName == "" {
 				displayName = fmt.Sprintf("User %d", e.UserID)
 			}
 			if isDaily {
-				fmt.Fprintf(&b, "%d. %s - <b>%d</b> (%ds)", e.Rank, displayName, e.Points, e.SolveSeconds)
+				fmt.Fprintf(&b, "%d. %s - %d (%ds)", e.Rank, displayName, e.Points, e.SolveSeconds)
 			} else {
-				fmt.Fprintf(&b, "%d. %s - <b>%d</b>", e.Rank, displayName, e.Points)
+				fmt.Fprintf(&b, "%d. %s - %d", e.Rank, displayName, e.Points)
 			}
 			if i < len(entries)-1 {
 				b.WriteByte('\n')
 			}
 		}
-		b.WriteString("</blockquote>")
+		b.WriteString("</pre>")
 	}
 	return b.String(), norm, nil
 }
@@ -1184,7 +1189,7 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 			}
 		}
 	}
-	payoutErr := settleDuelPayout(summary)
+	payoutErr := settleRecordedDuel(summary)
 
 	var b strings.Builder
 	b.WriteString("⚔️ <b>1v1 BLITZ DUEL COMPLETE!</b>\n\n")
@@ -1280,10 +1285,10 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 		var b strings.Builder
 		b.WriteString("--- 🔓 <b>Unlocked Achievements</b> ---\n\n")
 		if len(unlockedList) == 0 {
-			b.WriteString("<blockquote>You haven't unlocked any achievements yet. Keep playing!</blockquote>")
+			b.WriteString("<pre>You haven't unlocked any achievements yet. Keep playing!</pre>")
 		} else {
 			for i, badge := range unlockedList {
-				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s</blockquote>",
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<pre>%s</pre>",
 					html.EscapeString(badge.Title),
 					badge.Emoji,
 					html.EscapeString(badge.Description),
@@ -1317,11 +1322,11 @@ func buildBadgesView(ctx context.Context, uid int64, name, mode string) (string,
 		var b strings.Builder
 		b.WriteString("--- 🔒 <b>Locked Achievements</b> ---\n\n")
 		if len(lockedList) == 0 {
-			b.WriteString("<blockquote>You have unlocked every Crispy Word Grid achievement!</blockquote>")
+			b.WriteString("<pre>You have unlocked every Crispy Word Grid achievement!</pre>")
 		} else {
 			for i, badge := range lockedList {
 				cur, target := games.BadgeProgress(st, badge.ID)
-				fmt.Fprintf(&b, "<b>%s</b> %s\n<blockquote>%s (<code>%d/%d</code>)</blockquote>",
+				fmt.Fprintf(&b, "<b>%s</b> %s\n<pre>%s (%d/%d)</pre>",
 					html.EscapeString(badge.Title),
 					badge.Emoji,
 					html.EscapeString(badge.Description),

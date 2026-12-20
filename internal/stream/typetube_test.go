@@ -14,8 +14,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -210,5 +213,250 @@ func TestTypeTubePreservesCacheFirstAndDedup(t *testing.T) {
 	}, &td.Client{}, nil)
 	if err != nil || got != cachedFile || upstreamCalls.Load() != 0 {
 		t.Fatalf("expected cache-first hit without upstream/typetube, got path=%q err=%v calls=%d", got, err, upstreamCalls.Load())
+	}
+}
+
+func TestNormalizeResolveTarget(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"_KvMXcl5Ano", "https://www.youtube.com/watch?v=_KvMXcl5Ano"},
+		{"  yt:_KvMXcl5Ano  ", "https://www.youtube.com/watch?v=_KvMXcl5Ano"},
+		{"YT:dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+		{"https://www.youtube.com/watch?v=_KvMXcl5Ano", "https://www.youtube.com/watch?v=_KvMXcl5Ano"},
+		{"https://youtu.be/_KvMXcl5Ano", "https://youtu.be/_KvMXcl5Ano"},
+		{"youtu.be/_KvMXcl5Ano", "https://www.youtube.com/watch?v=_KvMXcl5Ano"},
+		{"not-an-id", "not-an-id"},
+		{"   ", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeResolveTarget(tc.in); got != tc.want {
+			t.Fatalf("normalizeResolveTarget(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestTypeTubeDownloadAudioNormalizesBareID(t *testing.T) {
+	var seenURL atomic.Value
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/resolve":
+			seenURL.Store(r.URL.Query().Get("url"))
+			_ = json.NewEncoder(w).Encode(TypeTubeTrack{
+				ID:        "_KvMXcl5Ano",
+				StreamURL: srvURL + "/stream/audio.webm",
+				Ext:       "webm",
+			})
+		case "/stream/audio.webm":
+			_, _ = w.Write([]byte("webm-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	prevKey, prevBase := config.TypeTubeAPIKey, config.TypeTubeBaseURL
+	config.TypeTubeAPIKey = "tt-secret"
+	config.TypeTubeBaseURL = srv.URL
+	defer func() {
+		config.TypeTubeAPIKey, config.TypeTubeBaseURL = prevKey, prevBase
+	}()
+
+	dlPath, err := newHTTPTypeTubeClient().DownloadAudio(context.Background(), "_KvMXcl5Ano", t.TempDir())
+	if err != nil {
+		t.Fatalf("DownloadAudio failed: %v", err)
+	}
+	if got, _ := seenURL.Load().(string); got != "https://www.youtube.com/watch?v=_KvMXcl5Ano" {
+		t.Fatalf("expected /resolve?url=https://www.youtube.com/watch?v=_KvMXcl5Ano, got %q", got)
+	}
+	if filepath.Ext(dlPath) != ".webm" {
+		t.Fatalf("expected .webm extension, got %q", dlPath)
+	}
+}
+
+func TestTypeTubeDoJSONSurfacesErrorDetails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"UNSUPPORTED_PLATFORM","message":"url must be a valid watch URL"}}`))
+	}))
+	defer srv.Close()
+
+	prevKey, prevBase := config.TypeTubeAPIKey, config.TypeTubeBaseURL
+	config.TypeTubeAPIKey = "tt-secret"
+	config.TypeTubeBaseURL = srv.URL
+	defer func() {
+		config.TypeTubeAPIKey, config.TypeTubeBaseURL = prevKey, prevBase
+	}()
+
+	var out TypeTubeTrack
+	err := newHTTPTypeTubeClient().doJSON(context.Background(), "/resolve", nil, &out)
+	if err == nil {
+		t.Fatal("expected error on HTTP 400")
+	}
+	if !strings.Contains(err.Error(), "UNSUPPORTED_PLATFORM") || !strings.Contains(err.Error(), "url must be a valid watch URL") {
+		t.Fatalf("expected error code and message in error, got: %v", err)
+	}
+}
+
+func TestAPIRateLimit429Cooldown(t *testing.T) {
+	resetAPIRateLimitForTest()
+	defer resetAPIRateLimitForTest()
+
+	now := time.Unix(1700000000, 0)
+	prevNow := api429Now
+	api429Now = func() time.Time { return now }
+	defer func() { api429Now = prevNow }()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(utils.TrackInfo{Id: "_KvMXcl5Ano"})
+	}))
+	defer srv.Close()
+
+	prevURL, prevKey := config.ApiUrl, config.ApiKey
+	config.ApiUrl = srv.URL
+	config.ApiKey = "api-secret"
+	defer func() {
+		config.ApiUrl, config.ApiKey = prevURL, prevKey
+	}()
+
+	a := newApiData("https://www.youtube.com/watch?v=_KvMXcl5Ano")
+	if _, err := a.getTrack(); !errors.Is(err, ErrAPIRateLimited) {
+		t.Fatalf("expected ErrAPIRateLimited on 429, got %v", err)
+	}
+
+	// Second call during cooldown must NOT hit HTTP server.
+	if _, err := a.getTrack(); !errors.Is(err, ErrAPIRateLimited) {
+		t.Fatalf("expected ErrAPIRateLimited during cooldown, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected HTTP server called once during cooldown, got %d", calls.Load())
+	}
+
+	// Advance clock past 60s Retry-After -> retries and succeeds.
+	now = now.Add(61 * time.Second)
+	tr, err := a.getTrack()
+	if err != nil || tr == nil || tr.Id != "_KvMXcl5Ano" || calls.Load() != 2 {
+		t.Fatalf("expected recovery after cooldown, got tr=%+v err=%v calls=%d", tr, err, calls.Load())
+	}
+}
+
+func TestTypeTubeStream403Cooldown(t *testing.T) {
+	resetTypeTubeCooldownForTest()
+	defer resetTypeTubeCooldownForTest()
+
+	now := time.Unix(1700000000, 0)
+	prevNow := typeTubeNow
+	typeTubeNow = func() time.Time { return now }
+	defer func() { typeTubeNow = prevNow }()
+
+	var streamCalls atomic.Int32
+	var return403 atomic.Bool
+	return403.Store(true)
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/resolve":
+			_ = json.NewEncoder(w).Encode(TypeTubeTrack{
+				ID:        "_KvMXcl5Ano",
+				StreamURL: srvURL + "/stream/audio.webm",
+				Ext:       "webm",
+			})
+		case "/stream/audio.webm":
+			streamCalls.Add(1)
+			if return403.Load() {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("recovered-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	prevKey, prevBase, prevDir := config.TypeTubeAPIKey, config.TypeTubeBaseURL, config.DownloadsDir
+	config.TypeTubeAPIKey = "tt-secret"
+	config.TypeTubeBaseURL = srv.URL
+	config.DownloadsDir = t.TempDir()
+	defer func() {
+		config.TypeTubeAPIKey, config.TypeTubeBaseURL, config.DownloadsDir = prevKey, prevBase, prevDir
+	}()
+
+	// 2 consecutive 403s trigger 5-minute cooldown.
+	if _, ok := tryTypeTubeDownload("_KvMXcl5Ano"); ok {
+		t.Fatal("expected 1st 403 to fail")
+	}
+	if _, ok := tryTypeTubeDownload("_KvMXcl5Ano"); ok {
+		t.Fatal("expected 2nd 403 to fail and trigger cooldown")
+	}
+	if streamCalls.Load() != 2 {
+		t.Fatalf("expected 2 stream attempts, got %d", streamCalls.Load())
+	}
+
+	// 3rd call during cooldown skips HTTP completely.
+	if _, ok := tryTypeTubeDownload("_KvMXcl5Ano"); ok {
+		t.Fatal("expected 3rd call skipped during cooldown")
+	}
+	if streamCalls.Load() != 2 {
+		t.Fatalf("expected 0 extra stream calls during cooldown, got %d", streamCalls.Load())
+	}
+
+	// Advance clock past 5 minutes -> recovers and downloads.
+	return403.Store(false)
+	now = now.Add(typeTube403Cooldown + time.Second)
+	path, ok := tryTypeTubeDownload("_KvMXcl5Ano")
+	if !ok || path == "" || streamCalls.Load() != 3 {
+		t.Fatalf("expected recovery after cooldown, ok=%v path=%q calls=%d", ok, path, streamCalls.Load())
+	}
+}
+
+func TestBuildYtdlpParamsOptimized(t *testing.T) {
+	yt := &youTubeData{}
+	params, _ := yt.buildYtdlpParams("_KvMXcl5Ano", false)
+	if !slices.Contains(params, "--no-playlist") {
+		t.Fatalf("expected --no-playlist in yt-dlp params: %v", params)
+	}
+	if slices.Contains(params, "--throttled-rate") {
+		t.Fatalf("expected --throttled-rate removed from yt-dlp params: %v", params)
+	}
+	if !slices.Contains(params, "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio") {
+		t.Fatalf("expected webm-first audio format selector in yt-dlp params: %v", params)
+	}
+}
+
+func TestTypeTubeRelevanceGuardAndSearchCandidateRanking(t *testing.T) {
+	// TypeTube returning an unrelated or remix track must be rejected with exact reason.
+	if reason, ok := validateTypeTubeSearchResult("tum hi ho", utils.GetUrlTrack{Id: "1", Title: "Tum Hi Ho (Remix)", Channel: "DJ"}); ok || reason != "incompatible_version_modifier" {
+		t.Fatalf("expected incompatible_version_modifier rejection, got ok=%v reason=%q", ok, reason)
+	}
+	if reason, ok := validateTypeTubeSearchResult("tum hi ho", utils.GetUrlTrack{Id: "2", Title: "Omkar Singh Mashup", Channel: "Someone"}); ok || reason == "" {
+		t.Fatalf("expected unrelated TypeTube track rejected, got ok=%v reason=%q", ok, reason)
+	}
+
+	// Hard-reject incompatible version modifiers & rank exact/title-first candidate #1.
+	cands := []utils.GetUrlTrack{
+		{Id: "remix", Title: "Tum Hi Ho (Remix)", Channel: "Arijit Singh"},
+		{Id: "slowed", Title: "Tum Hi Ho Slowed + Reverb", Channel: "LoFi"},
+		{Id: "artistOnly", Title: "Kesariya", Channel: "Arijit Singh"},
+		{Id: "exact", Title: "Tum Hi Ho", Channel: "Arijit Singh"},
+	}
+	ranked := filterAndRankSearchCandidates("tum hi ho", cands)
+	if len(ranked) != 2 {
+		t.Fatalf("expected remix & slowed hard-rejected leaving 2 candidates, got %d (%+v)", len(ranked), ranked)
+	}
+	if ranked[0].Id != "exact" {
+		t.Fatalf("expected exact title match ranked #1, got %+v", ranked[0])
 	}
 }

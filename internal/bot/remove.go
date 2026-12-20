@@ -40,7 +40,7 @@ func removeHandler(c *td.Client, m *td.Message) error {
 		return sendRemoveCard(
 			c,
 			chatID,
-			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<blockquote>Nothing is currently playing in this room.</blockquote>",
+			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\n\n<pre>Nothing is currently playing in this room.</pre>",
 		)
 	}
 
@@ -49,16 +49,16 @@ func removeHandler(c *td.Client, m *td.Message) error {
 		return sendRemoveCard(
 			c,
 			chatID,
-			"▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\n\n<blockquote>There are no upcoming queued tracks to remove.</blockquote>",
+			"▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\n\n<pre>There are no upcoming queued tracks to remove.</pre>",
 		)
 	}
 
 	args := strings.TrimSpace(Args(m))
 	usageCard := "🗑 <b>ʀᴇᴍᴏᴠᴇ ꜰʀᴏᴍ ǫᴜᴇᴜᴇ</b>\n\n" +
-		"<blockquote>Remove one or more upcoming tracks by queue position.\n\n" +
-		"• <code>/remove 1</code>\n" +
-		"• <code>/remove 1-5</code>\n" +
-		"• <code>/remove 1,3,5</code></blockquote>"
+		"<pre>Remove one or more upcoming tracks by queue position.\n" +
+		"• /remove 1\n" +
+		"• /remove 1-5\n" +
+		"• /remove 1,3,5</pre>"
 
 	if args == "" {
 		return sendRemoveCard(c, chatID, usageCard)
@@ -113,7 +113,7 @@ func removeHandler(c *td.Client, m *td.Message) error {
 			c,
 			chatID,
 			fmt.Sprintf(
-				"⚠ <b>ᴏᴜᴛ ᴏꜰ ʀᴀɴɢᴇ</b>\n\n<blockquote>Valid queue positions are between <code>1</code> and <code>%d</code>.</blockquote>",
+				"⚠ <b>ᴏᴜᴛ ᴏꜰ ʀᴀɴɢᴇ</b>\n\n<pre>Valid queue positions are between 1 and %d.</pre>",
 				len(queue)-1,
 			),
 		)
@@ -124,12 +124,17 @@ func removeHandler(c *td.Client, m *td.Message) error {
 	})
 
 	var removedTitles []string
+	var removedPositions []int
 	for _, t := range sortedTracks {
-		if queue[t] != nil {
+		if queue[t] != nil && queue[t].TrackID != "" && room.ChatCache.RemoveTrackIfID(chatID, t, queue[t].TrackID) {
 			removedTitles = append(removedTitles, queue[t].Name)
+			removedPositions = append(removedPositions, t)
 		}
-		room.ChatCache.RemoveTrack(chatID, t)
 	}
+	if len(removedTitles) == 0 {
+		return sendRemoveCard(c, chatID, "⚠ <b>Queue changed</b> · Refresh the queue and try again.")
+	}
+	sortedTracks = removedPositions
 
 	web.HubInstance.BroadcastRoomState(c, chatID)
 	callerMention := formatUserMention(m.SenderID(), firstName(c, m))
@@ -145,9 +150,9 @@ func removeHandler(c *td.Client, m *td.Message) error {
 			chatID,
 			fmt.Sprintf(
 				"🗑 <b>ᴛʀᴀᴄᴋ ʀᴇᴍᴏᴠᴇᴅ</b>\n\n"+
-					"<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
-					"✦ <b>ᴘᴏsɪᴛɪᴏɴ :-</b> <code>#%d</code>\n"+
-					"✦ <b>ʀᴇᴍᴏᴠᴇᴅ ʙʏ :-</b> %s</blockquote>",
+					"<pre>✦ ᴛɪᴛʟᴇ :- %s\n"+
+					"✦ ᴘᴏsɪᴛɪᴏɴ :- #%d\n"+
+					"✦ ʀᴇᴍᴏᴠᴇᴅ ʙʏ :- %s</pre>",
 				title,
 				pos,
 				callerMention,
@@ -164,9 +169,9 @@ func removeHandler(c *td.Client, m *td.Message) error {
 		chatID,
 		fmt.Sprintf(
 			"🗑 <b>ᴛʀᴀᴄᴋs ʀᴇᴍᴏᴠᴇᴅ</b>\n\n"+
-				"<blockquote>✦ <b>ᴛʀᴀᴄᴋs :-</b> %s\n"+
-				"✦ <b>ᴄᴏᴜɴᴛ :-</b> <code>%d</code> removed\n"+
-				"✦ <b>ʀᴇᴍᴏᴠᴇᴅ ʙʏ :-</b> %s</blockquote>",
+				"<pre>✦ ᴛʀᴀᴄᴋs :- %s\n"+
+				"✦ ᴄᴏᴜɴᴛ :- %d removed\n"+
+				"✦ ʀᴇᴍᴏᴠᴇᴅ ʙʏ :- %s</pre>",
 			firstTitle,
 			len(sortedTracks),
 			callerMention,

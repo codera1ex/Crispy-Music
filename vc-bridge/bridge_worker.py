@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
+from functools import wraps
 import inspect
 import os
 import logging
@@ -31,6 +33,45 @@ _VERIFIED_RESTRICTION_CODES = (
     "GROUPCALL_FORBIDDEN",
     "VOICECHAT_FORBIDDEN",
 )
+
+
+playback_fence: ContextVar[tuple[int, int, str] | None] = ContextVar("playback_fence", default=None)
+
+
+def serialized_playback(fn):
+    """Serialize mutations for a chat and reject superseded lease generations."""
+    @wraps(fn)
+    async def wrapped(self, *args, **kwargs):
+        chat_id = int(args[0]["chatId"] if fn.__name__ == "play" else args[1])
+        async with self._chat_lock(chat_id):
+            fence = playback_fence.get()
+            current = self._fences.get(chat_id)
+            if current is not None:
+                if fence is None or fence[:2] < current[:2] or (
+                    fence[:2] == current[:2] and fence[2] != current[2]
+                ):
+                    raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
+                if fn.__name__ != "play" and fence != current:
+                    raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
+            elif fence is not None and fn.__name__ != "play":
+                raise BridgeError("STALE_PLAYBACK", "playback ownership is unknown", status_code=409)
+            state = self.active_calls.get(chat_id)
+            if fn.__name__ != "play" and state is not None and args[0] and args[0] != state.assistant_id:
+                raise BridgeError("STALE_PLAYBACK", "assistant ownership changed", status_code=409)
+            if fn.__name__ == "play" and fence is not None:
+                self._fences[chat_id] = fence
+            try:
+                return await fn(self, *args, **kwargs)
+            except BaseException:
+                # A failed preparation may leave the previous stream intact.
+                # Keep its controls usable if no replacement was installed.
+                if fn.__name__ == "play" and state is not None and self.active_calls.get(chat_id) is state:
+                    if current is None:
+                        self._fences.pop(chat_id, None)
+                    else:
+                        self._fences[chat_id] = current
+                raise
+    return wrapped
 
 
 class BridgeError(Exception):
@@ -148,6 +189,8 @@ class ActiveCallState:
     paused: bool = False
     muted: bool = False
     started_at: float = field(default_factory=time.monotonic)
+    fence: tuple[int, int, str] | None = None
+    end_not_before: float = 0.0
 
 
 class WebhookEmitter:
@@ -172,20 +215,38 @@ class WebhookEmitter:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         try:
-            resp = await self._client.post(self.callback_url, json=payload, headers=headers)
-            resp.raise_for_status()
-            return True
+            # The initial participant event can arrive before the Go lease commits.
+            # Retry only an explicitly ignored event, with a bounded delay.
+            for delay in (0.0, 0.2, 0.5, 1.0):
+                if delay:
+                    await asyncio.sleep(delay)
+                resp = await self._client.post(self.callback_url, json=payload, headers=headers)
+                resp.raise_for_status()
+                if event_type != "participants" or not resp.content:
+                    return True
+                try:
+                    body = resp.json()
+                except ValueError:
+                    return True
+                if not isinstance(body, dict) or body.get("ignored") is not True:
+                    return True
+            return False
         except Exception as exc:
             logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
             return False
 
-    async def emit_participants(self, chat_id: int, assistant_id: str, count: int, assistant_muted: bool | None = None) -> bool:
+    async def emit_participants(self, chat_id: int, assistant_id: str, count: int, assistant_muted: bool | None = None,
+                                fence: tuple[int, int, str] | None = None) -> bool:
+        fields = {} if fence is None else {
+            "playbackVersion": fence[0], "playbackGeneration": fence[1], "playbackLease": fence[2],
+        }
         return await self.emit(
             "participants",
             chat_id,
             assistantId=assistant_id,
             participantCount=max(0, count),
             assistantMuted=assistant_muted,
+            **fields,
         )
 
     async def emit_track_end(self, chat_id: int, assistant_id: str, track_id: str) -> bool:
@@ -233,6 +294,11 @@ class BridgeWorker:
         self.active_calls: dict[int, ActiveCallState] = {}
         self._hooked_assistants: set[str] = set()
         self._verified_chats: set[tuple[str, int]] = set()
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._fences: dict[int, tuple[int, int, str]] = {}
+
+    def _chat_lock(self, chat_id: int) -> asyncio.Lock:
+        return self._locks.setdefault(chat_id, asyncio.Lock())
 
     def attach_handlers(self, entry: AssistantEntry) -> None:
         if entry.id in self._hooked_assistants or entry.calls is None:
@@ -253,11 +319,11 @@ class BridgeWorker:
         logger.info("[VCUpdate] chat_id=%s session_id=%s update=%s", chat_id, entry.id, cls_name)
         if "StreamEnded" in cls_name or "StreamAudioEnded" in cls_name:
             state = self.active_calls.get(chat_id)
-            if state is None or not state.track_id:
+            if state is None or not state.track_id or state.assistant_id != entry.id:
                 logger.info("[VCUpdate] Ignoring %s without active track chat_id=%s session_id=%s", cls_name, chat_id, entry.id)
                 return
             age_sec = time.monotonic() - state.started_at
-            if age_sec < 2.0:
+            if age_sec < 2.0 or (state.end_not_before and time.monotonic() < state.end_not_before):
                 logger.warning(
                     "[VCUpdate] Ignoring premature %s (age=%.3fs) chat_id=%s session_id=%s track_id=%s source=%s",
                     cls_name,
@@ -268,13 +334,21 @@ class BridgeWorker:
                     state.source,
                 )
                 return
-            await self.webhook.emit_track_end(chat_id, entry.id, state.track_id)
+            fields = {} if state.fence is None else {
+                "playbackVersion": state.fence[0], "playbackGeneration": state.fence[1],
+                "playbackLease": state.fence[2],
+            }
+            await self.webhook.emit("track_end", chat_id, assistantId=entry.id, trackId=state.track_id, **fields)
             return
 
         if "Participant" in cls_name or "GroupCall" in cls_name:
             try:
+                state = self.active_calls.get(chat_id)
+                if state is None or state.assistant_id != entry.id:
+                    return
                 count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
-                await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted)
+                if self.active_calls.get(chat_id) is state:
+                    await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted, fence=state.fence)
             except Exception as exc:
                 logger.debug("Unable to refresh participant count chat_id=%s: %s", chat_id, exc)
 
@@ -295,7 +369,7 @@ class BridgeWorker:
         for p in participants:
             pid = int(getattr(p, "user_id", 0) or getattr(p, "peer_id", 0) or 0)
             if entry.user_id and pid == entry.user_id:
-                assistant_muted = bool(getattr(p, "muted", False) or getattr(p, "muted_by_admin", False))
+                assistant_muted = bool(getattr(p, "muted_by_admin", False))
                 continue
             count += 1
         return count, assistant_muted
@@ -430,6 +504,7 @@ class BridgeWorker:
         )
         raise classified from last_err
 
+    @serialized_playback
     async def play(self, req: dict[str, Any]) -> dict[str, Any]:
         chat_id = int(req["chatId"])
         assistant_id = str(req.get("assistantId") or "")
@@ -442,6 +517,7 @@ class BridgeWorker:
         invite_link = str(req.get("inviteLink") or req.get("chat_invite_link") or req.get("invite_link") or "").strip()
         t_start = time.monotonic()
         t_play_ms = 0.0
+        new_state = None
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             await self._ensure_group_joined(entry, chat_id, invite_link)
@@ -459,12 +535,18 @@ class BridgeWorker:
                 duration=int(req.get("duration") or 0),
                 paused=False,
                 started_at=time.monotonic(),
+                fence=playback_fence.get(),
+                end_not_before=time.monotonic() + max(0.0, float(req.get("duration") or 0) - pos - 1.0)
+                if int(req.get("duration") or 0) > 0 else 0.0,
             )
+            new_state = self.active_calls[chat_id]
             t_calls = time.monotonic()
             try:
                 await _call_maybe_async(entry.calls.play, chat_id, media)
             except Exception as play_exc:
                 play_classified = classify_telegram_error(play_exc)
+                upper_code = play_classified.code.upper()
+                upper_msg = str(play_exc).upper()
                 if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
                     self._verified_chats.discard((entry.id, chat_id))
                     logger.info(
@@ -475,10 +557,40 @@ class BridgeWorker:
                     )
                     await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
                     await _call_maybe_async(entry.calls.play, chat_id, media)
+                elif any(tok in upper_code or tok in upper_msg for tok in ("TELEGRAMSERVERERROR", "TELEGRAM_SERVER_ERROR", "ALREADY_JOINED", "GROUPCALL_INVALID", "TIMEOUT")):
+                    logger.exception(
+                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; forcing clean leave_call and retrying once",
+                        play_classified.code,
+                        chat_id,
+                        entry.id,
+                    )
+                    if entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                        try:
+                            await _call_maybe_async(entry.calls.leave_call, chat_id)
+                        except Exception:
+                            pass
+                    await asyncio.sleep(1.0)
+                    await _call_maybe_async(entry.calls.play, chat_id, media)
                 else:
                     raise
             t_play_ms = (time.monotonic() - t_calls) * 1000.0
+        except asyncio.CancelledError:
+            if new_state is not None and self.active_calls.get(chat_id) is new_state:
+                self.active_calls.pop(chat_id, None)
+                if entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                    try:
+                        await asyncio.shield(_call_maybe_async(entry.calls.leave_call, chat_id))
+                    except Exception:
+                        logger.warning("Failed to clean up cancelled play chat_id=%s", chat_id)
+            raise
         except BridgeError as be:
+            if new_state is not None and self.active_calls.get(chat_id) is new_state:
+                self.active_calls.pop(chat_id, None)
+            if new_state is not None and entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                try:
+                    await _call_maybe_async(entry.calls.leave_call, chat_id)
+                except Exception:
+                    pass
             if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))
             logger.error(
@@ -491,10 +603,17 @@ class BridgeWorker:
             )
             raise
         except Exception as exc:
+            if new_state is not None and self.active_calls.get(chat_id) is new_state:
+                self.active_calls.pop(chat_id, None)
+            if new_state is not None and entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                try:
+                    await _call_maybe_async(entry.calls.leave_call, chat_id)
+                except Exception:
+                    pass
             classified = classify_telegram_error(exc)
             if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))
-            logger.error(
+            logger.exception(
                 "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
                 chat_id,
                 entry.id,
@@ -519,8 +638,12 @@ class BridgeWorker:
 
         async def _emit_participants_bg() -> None:
             try:
+                state = self.active_calls.get(chat_id)
+                if state is None or state.assistant_id != entry.id or state.fence != playback_fence.get():
+                    return
                 count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
-                await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted)
+                if self.active_calls.get(chat_id) is state:
+                    await self.webhook.emit_participants(chat_id, entry.id, count, assistant_muted=assistant_muted, fence=state.fence)
             except Exception:
                 pass
 
@@ -528,6 +651,7 @@ class BridgeWorker:
 
         return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
 
+    @serialized_playback
     async def pause(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id)
         try:
@@ -540,6 +664,7 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    @serialized_playback
     async def resume(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         entry = self._resolve_entry(assistant_id)
         try:
@@ -552,6 +677,7 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    @serialized_playback
     async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         state = self.active_calls.get(chat_id)
         aid = assistant_id or (state.assistant_id if state else "")
@@ -576,6 +702,7 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    @serialized_playback
     async def seek(self, assistant_id: str, chat_id: int, position_sec: float) -> dict[str, Any]:
         state = self.active_calls.get(chat_id)
         if state is None:
@@ -586,10 +713,13 @@ class BridgeWorker:
             media = _build_media_stream(state.source, position_sec=max(0.0, position_sec))
             await _call_maybe_async(entry.calls.play, chat_id, media)
             state.paused = False
+            state.started_at = time.monotonic()
+            state.end_not_before = state.started_at + max(0.0, state.duration - position_sec - 1.0) if state.duration > 0 else 0.0
             return {"ok": True}
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    @serialized_playback
     async def stop(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         state = self.active_calls.pop(chat_id, None)
         aid = assistant_id or (state.assistant_id if state else "")
@@ -659,6 +789,7 @@ class BridgeWorker:
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
+    @serialized_playback
     async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         state = self.active_calls.get(chat_id)
         aid = assistant_id or (state.assistant_id if state else "")

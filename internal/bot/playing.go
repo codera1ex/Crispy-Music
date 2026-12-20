@@ -12,12 +12,12 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +67,38 @@ func formatRequesterHTML(chatID int64, trackID, fallbackName string) string {
 		return fmt.Sprintf("<a href=\"tg://user?id=%d\">%s</a>", uid, escaped)
 	}
 	return escaped
+}
+
+var (
+	noiseBracketRe = regexp.MustCompile(`(?i)\s*[\(\[](?:official\s*(?:music\s*|lyric(?:al)?\s*)?(?:video|audio)|lyric(?:al)?\s*video|music\s*video|full\s*(?:song|video|audio)|4k|hd|8d\s*audio|slowed\s*(?:\+|&amp;|&)?\s*reverb|audio|video)[\)\]]`)
+	noisePipeRe    = regexp.MustCompile(`\s*\|.*$`)
+	multiSpaceRe   = regexp.MustCompile(`\s{2,}`)
+)
+
+func cleanDisplayTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "Untitled Track"
+	}
+	cleaned := noiseBracketRe.ReplaceAllString(trimmed, "")
+	cleaned = noisePipeRe.ReplaceAllString(cleaned, "")
+	cleaned = multiSpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = strings.TrimSpace(strings.Trim(cleaned, "-|"))
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
+}
+
+func formatRequesterPlain(fallbackName string) string {
+	name := strings.TrimSpace(fallbackName)
+	if name == "" {
+		name = "Listener"
+	}
+	if name == utils.AutoPlay {
+		return "🔁 Autoplay"
+	}
+	return html.EscapeString(name)
 }
 
 func formatUserMention(userID int64, displayName string) string {
@@ -167,7 +199,64 @@ func playbackControlsRow(paused bool) []td.InlineKeyboardButton {
 	}
 }
 
-func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64) *td.ReplyMarkupInlineKeyboard {
+func formatBotBrandLink(botName, botUsername string) string {
+	escapedName := html.EscapeString(resolveHelpBotName(botName))
+	uname := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+	if uname == "" {
+		return escapedName
+	}
+	return fmt.Sprintf("<a href=\"https://t.me/%s?start=start\">%s</a>", html.EscapeString(uname), escapedName)
+}
+
+func formatNowPlayingProgressBar(elapsed, duration float64) string {
+	const segments = 10
+	if duration <= 0 {
+		return "▄▬▬▬▬▬▬▬▬▬▬ 0%"
+	}
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed > duration {
+		elapsed = duration
+	}
+	pct := int(math.Round((elapsed / duration) * 100))
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	pos := int(math.Round((elapsed / duration) * float64(segments)))
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > segments {
+		pos = segments
+	}
+	var b strings.Builder
+	for i := 0; i <= segments; i++ {
+		if i == pos {
+			b.WriteRune('▄')
+		} else {
+			b.WriteRune('▬')
+		}
+	}
+	b.WriteString(fmt.Sprintf(" %d%%", pct))
+	return b.String()
+}
+
+func nowPlayingKeyboardWithProgress(paused, autoplay bool, botUsername string, chatID int64, progressLabel string) *td.ReplyMarkupInlineKeyboard {
+	if strings.TrimSpace(progressLabel) == "" {
+		progressLabel = "▄▬▬▬▬▬▬▬▬▬▬ 0%"
+	}
+	progressRow := []td.InlineKeyboardButton{
+		{
+			Text:  progressLabel,
+			Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_noop")},
+			Style: td.ButtonStyleDefault{},
+		},
+	}
+
 	autoplayLabel := "ᴀᴜᴛᴏᴘʟᴀʏ : ᴏꜰꜰ"
 	var autoplayStyle td.ButtonStyle = td.ButtonStyleDefault{}
 	if autoplay {
@@ -195,19 +284,23 @@ func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64)
 		Type:  &td.InlineKeyboardButtonTypeUrl{Url: channelURL},
 		Style: td.ButtonStyleDefault{},
 	}
-	closeBtn := td.InlineKeyboardButton{
-		Text:  "ᴄʟᴏsᴇ",
-		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_close")},
-		Style: td.ButtonStyleDanger{},
+	skipBtn := td.InlineKeyboardButton{
+		Text:  "sᴋɪᴘ",
+		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_skip")},
+		Style: td.ButtonStyleDefault{},
 	}
 
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
-			playbackControlsRow(paused),
+			progressRow,
 			row2,
-			{channelBtn, closeBtn},
+			{channelBtn, skipBtn},
 		},
 	}
+}
+
+func nowPlayingKeyboard(paused, autoplay bool, botUsername string, chatID int64) *td.ReplyMarkupInlineKeyboard {
+	return nowPlayingKeyboardWithProgress(paused, autoplay, botUsername, chatID, "▄▬▬▬▬▬▬▬▬▬▬ 0%")
 }
 
 func queuedTrackKeyboard(paused bool, botUsername string, chatID int64) *td.ReplyMarkupInlineKeyboard {
@@ -243,38 +336,40 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 		_ = c.DeleteMessages(chatID, []int64{updater.Id}, &td.DeleteMessagesOpts{Revoke: true})
 	}
 
-	title := html.EscapeString(truncate(song.Name, 50))
-	if strings.TrimSpace(song.URL) != "" {
-		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+	title := html.EscapeString(truncate(cleanDisplayTitle(song.Name), 34))
+	titleHTML := fmt.Sprintf("<b>%s</b>", title)
+	if u := strings.TrimSpace(song.URL); u != "" {
+		titleHTML = fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(u), title)
 	}
 	if extraCount > 0 {
-		title = fmt.Sprintf("%s (+%d more)", title, extraCount)
+		titleHTML = fmt.Sprintf("%s (+%d more)", titleHTML, extraCount)
 	}
 
 	durValue := song.Duration
 	if extraCount > 0 && totalDuration > 0 {
 		durValue = totalDuration
 	}
-	durText := "<code>LIVE</code>"
+	durText := "LIVE"
 	if durValue > 0 {
-		durText = fmt.Sprintf("<code>%s</code> ϻɪηᴜᴛєѕ", utils.SecToMin(durValue))
+		durText = utils.SecToMin(durValue)
 	}
 
-	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
+	requester := formatRequesterPlain(song.User)
+	botName, botUsername := botIdentity(c)
 
 	caption := fmt.Sprintf(
-		"🎀 <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
-			"🩶 <b>𝐓ɩttɭ𝛆 » :</b> %s\n"+
-			"🪐 <b>𝐃ʋɽɑʈɩσŋ » :</b> %s\n"+
-			"🎧 <b>𝐁ɣ » :</b> %s\n\n"+
-			"🎀 <b>𝐏ᴏᴡєʀєᴅ 𝐁ɣ ➛</b> @pplitsme",
+		"🎵 <b>Queue by %s</b>\n\n"+
+			"▸ %s\n\n"+
+			"<pre>┌ Position  #%d in queue\n"+
+			"├ Duration  %s\n"+
+			"└ For       %s</pre>",
+		formatBotBrandLink(botName, botUsername),
+		titleHTML,
 		queuePos,
-		title,
-		durText,
+		html.EscapeString(durText),
 		requester,
 	)
 
-	_, botUsername := botIdentity(c)
 	paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
 	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
@@ -284,26 +379,35 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 	return err
 }
 
-func buildNowPlayingCaption(chatID int64, song *utils.PlayerCache) string {
-	title := html.EscapeString(truncate(song.Name, 54))
-	if strings.TrimSpace(song.URL) != "" {
-		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+func buildNowPlayingCaption(botName, botUsername string, chatID int64, song *utils.PlayerCache) string {
+	title := html.EscapeString(truncate(cleanDisplayTitle(song.Name), 34))
+	titleHTML := fmt.Sprintf("<b>%s</b>", title)
+	if u := strings.TrimSpace(song.URL); u != "" {
+		titleHTML = fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(u), title)
 	}
 
-	durTag := "<code>LIVE</code>"
+	durTag := "LIVE"
 	if song.Duration > 0 {
-		durTag = fmt.Sprintf("<code>%s</code>", utils.SecToMin(song.Duration))
+		durTag = utils.SecToMin(song.Duration)
 	}
 
-	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
+	platform := strings.TrimSpace(string(song.Platform))
+	if platform == "" {
+		platform = "Audio"
+	}
+
+	requester := formatRequesterPlain(song.User)
 
 	return fmt.Sprintf(
-		"🎧 <b>𝓢𝓽𝓪𝓻𝓽𝓮𝓭 𝓢𝓽𝓻𝓮𝓪𝓶𝓲𝓷𝓰</b>\n\n"+
-			"✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n"+
-			"✦ <b>ᴅᴜʀᴀᴛɪᴏɴ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s",
-		title,
-		durTag,
+		"<tg-emoji emoji-id=\"6041973732166078682\">🎧</tg-emoji> <b>—— %s ——</b> <tg-emoji emoji-id=\"6041973732166078682\">🎧</tg-emoji>\n\n"+
+			"▸ %s\n\n"+
+			"<blockquote><tg-emoji emoji-id=\"5850317551090800862\">⏱</tg-emoji> <b>Duration :</b> <code>%s</code>\n"+
+			"<tg-emoji emoji-id=\"6044117517847236354\">📡</tg-emoji> <b>Platform :</b> <code>%s</code>\n"+
+			"<tg-emoji emoji-id=\"6032653721853234759\">👤</tg-emoji> <b>For :</b> %s</blockquote>",
+		formatBotBrandLink(botName, botUsername),
+		titleHTML,
+		html.EscapeString(durTag),
+		html.EscapeString(platform),
 		requester,
 	)
 }
@@ -423,8 +527,10 @@ func prepareTrackBanner16x9(song *utils.PlayerCache) string {
 }
 
 var (
-	nowPlayingMsgMu sync.RWMutex
-	nowPlayingMsgs  = make(map[int64]int64)
+	nowPlayingMsgMu     sync.RWMutex
+	nowPlayingMsgs      = make(map[int64]int64)
+	nowPlayingTickers   = make(map[int64]context.CancelFunc)
+	nowPlayingTickerSeq = make(map[int64]uint64)
 )
 
 func setNowPlayingMessageID(chatID, msgID int64) {
@@ -432,8 +538,18 @@ func setNowPlayingMessageID(chatID, msgID int64) {
 		return
 	}
 	nowPlayingMsgMu.Lock()
+	var cancel context.CancelFunc
+	if prevMsgID := nowPlayingMsgs[chatID]; prevMsgID != 0 && prevMsgID != msgID {
+		if prev, ok := nowPlayingTickers[chatID]; ok {
+			cancel = prev
+			delete(nowPlayingTickers, chatID)
+		}
+	}
 	nowPlayingMsgs[chatID] = msgID
 	nowPlayingMsgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func clearNowPlayingMessageID(chatID, msgID int64) {
@@ -441,10 +557,83 @@ func clearNowPlayingMessageID(chatID, msgID int64) {
 		return
 	}
 	nowPlayingMsgMu.Lock()
+	var cancel context.CancelFunc
 	if msgID == 0 || nowPlayingMsgs[chatID] == msgID {
 		delete(nowPlayingMsgs, chatID)
+		if prev, ok := nowPlayingTickers[chatID]; ok {
+			cancel = prev
+			delete(nowPlayingTickers, chatID)
+		}
 	}
 	nowPlayingMsgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func startNowPlayingProgressTicker(c *td.Client, chatID, msgID int64, trackID string, duration int32, botUsername string) {
+	if c == nil || chatID == 0 || msgID == 0 || duration <= 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	nowPlayingMsgMu.Lock()
+	prev := nowPlayingTickers[chatID]
+	nowPlayingTickerSeq[chatID]++
+	mySeq := nowPlayingTickerSeq[chatID]
+	nowPlayingTickers[chatID] = cancel
+	nowPlayingMsgMu.Unlock()
+	if prev != nil {
+		prev()
+	}
+
+	go func() {
+		defer func() {
+			nowPlayingMsgMu.Lock()
+			if nowPlayingTickerSeq[chatID] == mySeq {
+				delete(nowPlayingTickers, chatID)
+			}
+			nowPlayingMsgMu.Unlock()
+		}()
+
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+
+		lastBar := formatNowPlayingProgressBar(0, float64(duration))
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if getNowPlayingMessageID(chatID) != msgID {
+					return
+				}
+				state := web.Manager.GetRoomStateData(c, chatID)
+				if state.Track == nil || (trackID != "" && state.Track.ID != trackID) {
+					return
+				}
+				if state.Playback.Status == "stopped" || state.Playback.Status == "idle" {
+					return
+				}
+				if state.Playback.Status == "paused" {
+					continue
+				}
+				bar := formatNowPlayingProgressBar(state.Playback.Position, float64(duration))
+				if bar == lastBar {
+					continue
+				}
+				lastBar = bar
+				autoplay := room.ChatCache.GetAutoplay(chatID)
+				markup := nowPlayingKeyboardWithProgress(false, autoplay, botUsername, chatID, bar)
+				_, err := c.EditMessageReplyMarkup(chatID, msgID, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
+				if err != nil {
+					lower := strings.ToLower(err.Error())
+					if strings.Contains(lower, "message_id_invalid") || strings.Contains(lower, "not found") || strings.Contains(lower, "deleted") {
+						return
+					}
+				}
+			}
+		}
+	}()
 }
 
 func getNowPlayingMessageID(chatID int64) int64 {
@@ -480,45 +669,10 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 		_ = c.DeleteMessages(chatID, []int64{reply.Id}, &td.DeleteMessagesOpts{Revoke: true})
 	}
 
-	_, botUsername := botIdentity(c)
-	caption := buildNowPlayingCaption(chatID, song)
+	botName, botUsername := botIdentity(c)
+	caption := buildNowPlayingCaption(botName, botUsername, chatID, song)
 	autoplay := room.ChatCache.GetAutoplay(chatID)
 	markup := nowPlayingKeyboard(false, autoplay, botUsername, chatID)
-	banner := prepareTrackBanner16x9(song)
-
-	if banner != "" && isAnimatedBanner(banner) {
-		if sentMsg, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			HasSpoiler:  true,
-			ReplyMarkup: markup,
-		}); err == nil {
-			if sentMsg != nil {
-				setNowPlayingMessageID(chatID, sentMsg.Id)
-			}
-			return nil
-		}
-	}
-
-	if banner != "" {
-		if sentMsg, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			HasSpoiler:  true,
-			ReplyMarkup: markup,
-		}); err == nil {
-			if sentMsg != nil {
-				setNowPlayingMessageID(chatID, sentMsg.Id)
-			}
-			return nil
-		} else {
-			slog.Warn("[NowPlaying] SendPhoto failed; falling back to text card", "banner", banner, "error", err)
-		}
-	}
 
 	sentMsg, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
@@ -527,6 +681,7 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 	})
 	if err == nil && sentMsg != nil {
 		setNowPlayingMessageID(chatID, sentMsg.Id)
+		startNowPlayingProgressTicker(c, chatID, sentMsg.Id, song.TrackID, song.Duration, botUsername)
 	}
 	return err
 }
@@ -539,9 +694,9 @@ func sendQueueCompleteCard(c *td.Client, chatID int64) error {
 	botName, botUsername := botIdentity(c)
 	text := fmt.Sprintf(
 		"🎶 <b>%s</b> · ǫᴜᴇᴜᴇ ᴄᴏᴍᴘʟᴇᴛᴇ\n\n"+
-			"<blockquote>✦ <b>sᴛᴀᴛᴜs :-</b> <code>ɪᴅʟᴇ</code>\n"+
-			"✦ All queued tracks have finished playing and voice chat has closed.\n\n"+
-			"Use <code>/play song</code> anytime to start another session.</blockquote>",
+			"<pre>✦ sᴛᴀᴛᴜs :- ɪᴅʟᴇ\n"+
+			"✦ All queued tracks have finished playing and voice chat has closed.\n"+
+			"Use /play song anytime to start another session.</pre>",
 		botName,
 	)
 
@@ -573,10 +728,10 @@ func sendPlayGuideCard(c *td.Client, m *td.Message) error {
 
 	caption := "🎵 <b>ʜᴏᴡ ᴛᴏ ᴘʟᴀʏ ᴍᴜsɪᴄ</b>\n\n" +
 		"Please enter a song name, artist, or link after the command.\n\n" +
-		"<blockquote><b>✦ Examples</b>\n" +
-		"<code>/play Kesariya</code>\n" +
-		"<code>/play https://youtu.be/...</code>\n" +
-		"<code>/fplay Believer</code></blockquote>"
+		"<pre>✦ Examples\n" +
+		"/play Kesariya\n" +
+		"/play https://youtu.be/...\n" +
+		"/fplay Believer</pre>"
 
 	closeBtn := td.InlineKeyboardButton{
 		Text:  "ᴄʟᴏsᴇ",
@@ -968,10 +1123,10 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	caption := fmt.Sprintf(
 		"🎶 <b>%s</b> · ɴᴏᴡ ᴘʟᴀʏɪɴɢ\n"+
 			"👤 ᴄʜᴇᴄᴋᴇᴅ ʙʏ :- %s\n\n"+
-			"<blockquote><b>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ</b>\n"+
-			"✦ <b>sᴛʀᴇᴀᴍɪɴɢ :-</b> %s\n"+
-			"✦ <b>sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :-</b> %s\n"+
-			"✦ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :-</b> %s</blockquote>",
+			"<pre>▶️ ɴᴏᴡ sᴛʀᴇᴀᴍɪɴɢ\n"+
+			"✦ sᴛʀᴇᴀᴍɪɴɢ :- %s\n"+
+			"✦ sᴛʀᴇᴀᴍ ᴛʏᴘᴇ :- %s\n"+
+			"✦ ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :- %s</pre>",
 		botName,
 		callerMention,
 		title,
@@ -1012,7 +1167,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 	queue := room.ChatCache.GetQueue(chatID)
 	if len(queue) == 0 || !room.ChatCache.IsActive(chatID) {
-		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\nNothing is playing in this room right now.\n\nUse <code>/play [song]</code> to start streaming.", false
+		return "▸ <b>ǫᴜᴇᴜᴇ ᴇᴍᴘᴛʏ</b>\n<pre>┌ Status : Idle\n└ Use /play [song]</pre>", false
 	}
 
 	current := queue[0]
@@ -1047,11 +1202,11 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 	b.WriteString(fmt.Sprintf("✦ <b>ᴀᴜᴛᴏᴘʟᴀʏ :-</b> <code>%s</code>\n\n", autoplayTag))
 
 	if len(upcoming) == 0 {
-		b.WriteString("<blockquote>No upcoming tracks in queue.</blockquote>")
+		b.WriteString("<pre>No upcoming tracks in queue.</pre>")
 		return b.String(), true
 	}
 
-	b.WriteString("<blockquote>")
+	b.WriteString("<pre>")
 	const maxQueueMessageLen = 3980
 	for i, song := range upcoming {
 		title := html.EscapeString(truncate(song.Name, 44))
@@ -1064,10 +1219,10 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 		}
 		prefix := ""
 		if i > 0 {
-			prefix = "\n\n"
+			prefix = "\n"
 		}
 		entry := fmt.Sprintf(
-			"%s<b>%d.</b> %s\n└ <code>%s</code> · %s",
+			"%s%d. %s\n└ %s · %s",
 			prefix,
 			i+2,
 			title,
@@ -1076,12 +1231,12 @@ func buildQueueCard(c *td.Client, chatID int64) (string, bool) {
 		)
 		if b.Len()+len(entry)+64 > maxQueueMessageLen {
 			remaining := len(upcoming) - i
-			b.WriteString(fmt.Sprintf("\n\n...and %d more track(s)", remaining))
+			b.WriteString(fmt.Sprintf("\n...and %d more track(s)", remaining))
 			break
 		}
 		b.WriteString(entry)
 	}
-	b.WriteString("</blockquote>")
+	b.WriteString("</pre>")
 
 	return strings.TrimSpace(b.String()), true
 }

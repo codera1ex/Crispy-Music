@@ -14,6 +14,43 @@ import (
 	"time"
 )
 
+func TestStartingLeaseCannotBeReplacedWithoutExplicitPreemption(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(NewMemoryBackend(), Config{})
+	first, _, err := mgr.TryAcquireStarting(ctx, AcquireRequest{ChatID: -901, Engine: EngineWebApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []AcquireRequest{
+		{ChatID: -901, Engine: EngineWebApp},
+		{ChatID: -901, Engine: EngineVCAssistant},
+	} {
+		if _, _, err := mgr.TryAcquireStarting(ctx, req); err == nil {
+			t.Fatal("unexpired starting lease was overwritten")
+		}
+	}
+	next, _, err := mgr.TryAcquireStarting(ctx, AcquireRequest{ChatID: -901, Engine: EngineVCAssistant, PreemptStartingWebApp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Commit(ctx, first, "", TrackSnapshot{}); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("stale commit: %v", err)
+	}
+	if err := mgr.Release(ctx, first); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("stale release: %v", err)
+	}
+	version := next.Version
+	if _, err := mgr.Commit(ctx, next, "assistant-1", TrackSnapshot{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.RenewHeartbeat(ctx, next, "assistant-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if next.Version != version {
+		t.Fatal("lease acquisition version must remain immutable")
+	}
+}
+
 func TestCommitOnlyAfterStartAndReleaseOnFailure(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mgr := NewManager(NewMemoryBackend(), Config{

@@ -46,25 +46,10 @@ func GetRecommendations(ctx context.Context, targetURL string, limit int) ([]uti
 		return nil, errors.New("no recommendation tracks found")
 	}
 
-	seen := make(map[string]bool)
-	var uniqueTracks []utils.GetUrlTrack
-	for _, track := range recTracks.Results {
-		if seedID != "" && (track.Id == seedID || track.Url == urlToUse) {
-			continue
-		}
-		key := track.Url
-		if key == "" {
-			key = track.Id
-		}
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		uniqueTracks = append(uniqueTracks, track)
-		if len(uniqueTracks) >= limit {
-			break
-		}
+	if seedID == "" {
+		seedID = extractVideoID(urlToUse)
 	}
+	uniqueTracks := filterVibeRecommendations(recTracks.Results, seedID, urlToUse, "", limit)
 
 	if len(uniqueTracks) == 0 {
 		return nil, errors.New("no unique recommendation tracks found")

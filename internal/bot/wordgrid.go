@@ -30,7 +30,7 @@ import (
 
 const (
 	wordGridRefreshCooldown = 3 * time.Second
-	wordGridPrivateMsg      = "⚠️ <b>Word Grid</b> can only be played inside group chats. Add me to a group and send <code>/new</code>!"
+	wordGridPrivateMsg      = "🎮 <b>ᴡᴏʀᴅ ɢʀɪᴅ · ɢʀᴏᴜᴘ ᴏɴʟʏ</b>\n\n<pre>┌ Scope : Groups only\n└ Run /new in a group</pre>"
 	wordGridAnonSenderMsg   = "ℹ Anonymous admins or channel senders cannot play Word Grid commands. Please send as your personal account."
 	wordGridRestartNotice   = "⚠️ Bot restarted — your active Word Grid round has ended. Send /new whenever you're ready for a fresh round!"
 )
@@ -291,7 +291,7 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		var cdErr *games.CooldownError
 		if errors.As(err, &cdErr) {
 			secs := int(cdErr.Remaining.Seconds()) + 1
-			_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ Please wait <b>%ds</b> before starting a new Word Grid round.", secs), &gotdbot.SendMessageOpts{
+			_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ <b>ᴡᴏʀᴅ ɢʀɪᴅ · ᴄᴏᴏʟᴅᴏᴡɴ</b>\n\n<pre>┌ Wait : %ds\n└ Try /new again soon</pre>", secs), &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
@@ -580,12 +580,12 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	}
 	if data == "wg_hint" {
 		var cost int64
-		pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(cb.ChatId, cb.SenderUserId, func(gameID string, num int) error {
+		purchase, err := games.DefaultManager.AcquireHintPurchase(cb.ChatId, cb.SenderUserId, func(p games.HintPurchase) error {
 			var spendErr error
-			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num)
+			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, p.GameID, p.AttemptID, p.Slot)
 			return spendErr
-		}, func(gameID string, num int) {
-			refundWordGridHintCoins(cb.ChatId, cb.SenderUserId, gameID, num, cost)
+		}, func(p games.HintPurchase) {
+			refundWordGridHintCoins(cb.ChatId, cb.SenderUserId, p.GameID, p.AttemptID, p.Slot, cost)
 		})
 		if err != nil {
 			switch {
@@ -602,6 +602,7 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 			}
 			return nil
 		}
+		pw, hintNum := purchase.Word, purchase.Slot
 		firstChar := '?'
 		if len(pw.Word) > 0 {
 			firstChar = rune(pw.Word[0])
@@ -1024,12 +1025,12 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return err
 	}
 	var cost int64
-	pw, hintNum, err := games.DefaultManager.AcquireHintWithRefund(m.ChatId, uid, func(gameID string, num int) error {
+	purchase, err := games.DefaultManager.AcquireHintPurchase(m.ChatId, uid, func(p games.HintPurchase) error {
 		var spendErr error
-		cost, spendErr = spendWordGridHintCoins(m.ChatId, uid, gameID, num)
+		cost, spendErr = spendWordGridHintCoins(m.ChatId, uid, p.GameID, p.AttemptID, p.Slot)
 		return spendErr
-	}, func(gameID string, num int) {
-		refundWordGridHintCoins(m.ChatId, uid, gameID, num, cost)
+	}, func(p games.HintPurchase) {
+		refundWordGridHintCoins(m.ChatId, uid, p.GameID, p.AttemptID, p.Slot, cost)
 	})
 	if err != nil {
 		var msg string
@@ -1051,6 +1052,7 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		})
 		return sendErr
 	}
+	pw, hintNum := purchase.Word, purchase.Slot
 
 	firstChar := '?'
 	if len(pw.Word) > 0 {
@@ -1062,10 +1064,8 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		hintNum, cost, firstChar, pw.StartRow+1, pw.StartCol+1, len(pw.Word),
 	)
 	if _, dmErr := c.SendMessage(uid, dmText, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); dmErr != nil {
-		games.DefaultManager.RollbackHintSlot(m.ChatId, uid)
-		if gid := games.DefaultManager.GetActiveGameID(m.ChatId); gid != "" {
-			refundWordGridHintCoins(m.ChatId, uid, gid, hintNum, cost)
-		}
+		games.DefaultManager.RollbackHintPurchase(m.ChatId, uid, purchase)
+		refundWordGridHintCoins(m.ChatId, uid, purchase.GameID, purchase.AttemptID, hintNum, cost)
 		startHint := "Start me in DM first so I can send private hints without spoilers (no coins were charged)."
 		_, botUsername := botIdentity(c)
 		if botUsername != "" {
@@ -1175,12 +1175,12 @@ func myStatsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	text := fmt.Sprintf(
 		"📊 <b>Stats for - %s</b>\n\n"+
-			"<blockquote>🏆 Total Score: <b>%d</b>\n"+
-			"🎮 Games Played: <b>%d</b>\n"+
-			"✍️ Words Found: <b>%d</b></blockquote>\n"+
+			"<pre>🏆 Total Score: %d\n"+
+			"🎮 Games Played: %d\n"+
+			"✍️ Words Found: %d</pre>\n"+
 			"┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n"+
-			"<blockquote>👑 Rounds Won: <b>%d</b>\n"+
-			"🔥 Best Streak: <b>%d</b>  ·  📅 Daily: <b>%dd</b></blockquote>",
+			"<pre>👑 Rounds Won: %d\n"+
+			"🔥 Best Streak: %d  ·  📅 Daily: %dd</pre>",
 		html.EscapeString(targetName),
 		st.TotalPoints,
 		st.RoundsPlayed,
@@ -1278,26 +1278,26 @@ func scorecardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 func buildWordGridRulesHTML() string {
 	return "🧩 <b>Word Grid — How to Play</b>\n\n" +
 		"<b>Gameplay</b>\n" +
-		"<blockquote>• Send <code>/new</code> in any group chat to start an 8×8 Word Grid round.\n" +
-		"• Find the <b>10 main words</b> hidden in the grid + <b>3–5 optional bonus words</b>.\n" +
-		"• Words can go in <b>all 8 directions</b> (horizontal, vertical, diagonal, forward &amp; reverse).\n" +
-		"• Just type the word in the group chat (or reply to the board / mention the bot) to unlock it!</blockquote>\n\n" +
+		"<pre>• Send /new in any group chat to start an 8×8 Word Grid round.\n" +
+		"• Find the 10 main words hidden in the grid + 3–5 optional bonus words.\n" +
+		"• Words can go in all 8 directions (horizontal, vertical, diagonal, forward &amp; reverse).\n" +
+		"• Just type the word in the group chat (or reply to the board / mention the bot) to unlock it!</pre>\n\n" +
 		"<b>Scoring &amp; Clues</b>\n" +
-		"<blockquote>• Main words: <b>+3 pts</b> (1st), <b>+2 pts</b> (normal), <b>+5 pts</b> (10th).\n" +
-		"• Hidden bonus words: <b>+15 pts</b> extra.\n" +
-		"• <b>⚡ First Blood:</b> <b>+5 pts</b> on the first word of the round.\n" +
-		"• <b>🔥 Streak:</b> <b>+5 pts</b> for consecutive unlocks by the same player.\n" +
-		"• <b>💡 Final Minute Clue:</b> With ≤60s left, the last letter of remaining words is revealed.</blockquote>\n\n" +
+		"<pre>• Main words: +3 pts (1st), +2 pts (normal), +5 pts (10th).\n" +
+		"• Hidden bonus words: +15 pts extra.\n" +
+		"• ⚡ First Blood: +5 pts on the first word of the round.\n" +
+		"• <tg-emoji emoji-id=\"6035084557378654059\">🔥</tg-emoji> Streak: +5 pts for consecutive unlocks by the same player.\n" +
+		"• 💡 Final Minute Clue: With ≤60s left, the last letter of remaining words is revealed.</pre>\n\n" +
 		"<b>Coins &amp; Fair Play</b>\n" +
-		"<blockquote>• <b>Points ≠ Coins:</b> Only base word points convert to coins (First Blood &amp; Streak bonuses do not).\n" +
-		"• Coins require <b>2+ active players</b>, a group with <b>5+ members</b>, and non-Easy difficulty.\n" +
-		"• Protected by per-round, daily user, and group cooldown caps.</blockquote>\n\n" +
+		"<pre>• Points ≠ Coins: Only base word points convert to coins (First Blood &amp; Streak bonuses do not).\n" +
+		"• Coins require 2+ active players, a group with 5+ members, and non-Easy difficulty.\n" +
+		"• Protected by per-round, daily user, and group cooldown caps.</pre>\n\n" +
 		"<b>Commands</b>\n" +
-		"<blockquote><code>/new</code> · Start a new round\n" +
-		"<code>/endgame</code> · End the active round (Admin or Starter)\n" +
-		"<code>/balance</code> · Check your coin wallet &amp; ledger\n" +
-		"<code>/topcoins</code> · View global top coin holders\n" +
-		"<code>/wgsettings</code> · Group admin settings panel</blockquote>"
+		"<pre>/new · Start a new round\n" +
+		"/endgame · End the active round (Admin or Starter)\n" +
+		"/balance · Check your coin wallet &amp; ledger\n" +
+		"/topcoins · View global top coin holders\n" +
+		"/wgsettings · Group admin settings panel</pre>"
 }
 
 func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
@@ -1358,17 +1358,17 @@ func goToGridKeyboard(chatID, boardMsgID int64) *gotdbot.ReplyMarkupInlineKeyboa
 
 func formatWordUnlockedHTML(playerName string, outcome games.GuessOutcome, isBonus bool) string {
 	var b strings.Builder
-	b.WriteString("💎 <b>ᴡᴏʀᴅ ᴜɴʟᴏᴄᴋᴇᴅ!</b>\n\n<blockquote>")
-	fmt.Fprintf(&b, "👤 <b>%s</b>\n", html.EscapeString(playerName))
-	fmt.Fprintf(&b, "• Word: <code>%s</code>\n", html.EscapeString(outcome.Word))
-	fmt.Fprintf(&b, "• Points: <b>+%d</b> 💎", outcome.Points)
+	b.WriteString("<tg-emoji emoji-id=\"5936088245560419529\">💎</tg-emoji> <b>ᴡᴏʀᴅ ᴜɴʟᴏᴄᴋᴇᴅ!</b>\n\n<blockquote>")
+	fmt.Fprintf(&b, "<tg-emoji emoji-id=\"6037083366438737901\">👤</tg-emoji> <b>%s</b>\n", html.EscapeString(playerName))
+	fmt.Fprintf(&b, "• Word: %s\n", html.EscapeString(outcome.Word))
+	fmt.Fprintf(&b, "• Points: <b>+%d</b> <tg-emoji emoji-id=\"5936088245560419529\">💎</tg-emoji>", outcome.Points)
 	if isBonus {
-		b.WriteString(" <i>(Bonus)</i>")
+		b.WriteString(" (Bonus)")
 	}
 	if outcome.StreakCount >= 2 && outcome.StreakBonus > 0 {
-		fmt.Fprintf(&b, " · 🔥 %dx", outcome.StreakCount)
+		fmt.Fprintf(&b, " · <tg-emoji emoji-id=\"6035084557378654059\">🔥</tg-emoji> <b>%dx</b>", outcome.StreakCount)
 	}
-	fmt.Fprintf(&b, "\n• Progress: <b>%d/%d</b></blockquote>", outcome.TargetsFound, outcome.TotalTargets)
+	fmt.Fprintf(&b, "\n• Progress: %d/%d</blockquote>", outcome.TargetsFound, outcome.TotalTargets)
 	return b.String()
 }
 
@@ -1452,7 +1452,7 @@ func formatWordGridBoardHTML(summary *games.RoundSummary) string {
 			}
 		}
 		if len(lines) > 0 {
-			b.WriteString("<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n")
+			b.WriteString("<pre>" + strings.Join(lines, "\n") + "</pre>\n")
 		}
 	} else if hints := summary.FormatMaskedHints(); hints != "" {
 		b.WriteString(html.EscapeString(hints))
@@ -1496,7 +1496,7 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 	var b strings.Builder
 	switch {
 	case summary.TargetsFound >= summary.TotalTargets:
-		b.WriteString("🧩 <b>ʀᴏᴜɴᴅ ᴄᴏᴍᴘʟᴇᴛᴇ</b> 🧩")
+		b.WriteString("<tg-emoji emoji-id=\"5837069325034331827\">🧩</tg-emoji> <b>ʀᴏᴜɴᴅ ᴄᴏᴍᴘʟᴇᴛᴇ</b> <tg-emoji emoji-id=\"5837069325034331827\">🧩</tg-emoji>")
 	case summary.TimedOut:
 		b.WriteString("⏳ <b>ᴛɪᴍᴇ's ᴜᴘ</b>")
 	default:
@@ -1508,16 +1508,16 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 	b.WriteString("\n\n")
 
 	if len(summary.Leaderboard) == 0 {
-		b.WriteString("<blockquote>No words were found this round.</blockquote>\n")
+		b.WriteString("<pre>No words were found this round.</pre>\n")
 	} else {
 		b.WriteString("<b>ᴍᴠᴘ ᴏꜰ ᴛʜᴇ ʀᴏᴜɴᴅ</b>\n<blockquote>")
-		medals := [3]string{"🥇", "🥈", "🥉"}
+		medals := [3]string{"<tg-emoji emoji-id=\"5830184024307408209\">🥇</tg-emoji>", "🥈", "🥉"}
 		for i, ps := range summary.Leaderboard {
 			prefix := "•"
 			if i < 3 {
 				prefix = medals[i]
 			}
-			fmt.Fprintf(&b, "%s <b>%s</b> — %d pts", prefix, html.EscapeString(ps.Name), ps.Points)
+			fmt.Fprintf(&b, "%s %s — %d pts", prefix, html.EscapeString(ps.Name), ps.Points)
 			if i < len(summary.Leaderboard)-1 {
 				b.WriteByte('\n')
 			}
@@ -1535,6 +1535,6 @@ func formatWordGridSummaryHTML(summary *games.RoundSummary) string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteString("\n✨ <i>GG everyone! Start another game with /new.</i>")
+	b.WriteString("\n<tg-emoji emoji-id=\"5994777444651898130\">✨</tg-emoji> <i>GG everyone! Start another game with /new.</i>")
 	return b.String()
 }

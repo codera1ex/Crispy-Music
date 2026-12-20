@@ -137,6 +137,7 @@ type WordGridGame struct {
 	FinalMinuteClue   bool
 	Scores            map[int64]*PlayerScore
 	PlayerHints       map[int64]int
+	hintReservations  map[int64]map[int]string
 	Ready             bool
 	BoardIsText       bool
 	Ended             bool

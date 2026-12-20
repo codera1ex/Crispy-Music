@@ -38,6 +38,7 @@ ENV PATH="${DENO_INSTALL}/bin:${PATH}"
 
 COPY --from=builder /app/crispy-music .
 COPY --from=builder /app/internal/web/static/banners ./internal/web/static/banners
+COPY --from=builder /app/internal/web/static/mafia ./internal/web/static/mafia
 COPY --from=builder /app/libtdjson.so.* ./
 
 CMD ["./crispy-music"]

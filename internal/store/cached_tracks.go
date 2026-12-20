@@ -334,13 +334,27 @@ func pickPreferredTrack(list []*CachedTrack) *CachedTrack {
 	return fallback
 }
 
-func artistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
-	ra := strings.ToLower(strings.TrimSpace(recArtist))
-	qa := strings.ToLower(strings.TrimSpace(queryArtist))
-	if ra == "" || qa == "" {
+// ArtistCompatibleForTitleFallback checks normalized alphanumeric token overlap when both artists are non-empty.
+func ArtistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
+	ra := tokenizeAlnum(recArtist)
+	qa := tokenizeAlnum(queryArtist)
+	if len(ra) == 0 || len(qa) == 0 {
 		return true
 	}
-	return ra == qa || strings.Contains(ra, qa) || strings.Contains(qa, ra)
+	rSet := make(map[string]bool, len(ra))
+	for _, tok := range ra {
+		rSet[tok] = true
+	}
+	for _, tok := range qa {
+		if rSet[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+func artistCompatibleForTitleFallback(recArtist, queryArtist string) bool {
+	return ArtistCompatibleForTitleFallback(recArtist, queryArtist)
 }
 
 // EnsureCachedTracksIndexes is retained as a no-op now that cached tracks live in the VPS file index.
@@ -367,8 +381,156 @@ func NormalizeSearchQueryKey(query string) string {
 	return "query:" + strings.Join(fields, " ")
 }
 
+func collapseRepeatedChars(s string) string {
+	if len(s) < 2 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	var prev rune
+	for i, r := range s {
+		if i == 0 || r != prev {
+			b.WriteRune(r)
+			prev = r
+		}
+	}
+	return b.String()
+}
+
+func editDistanceAtMostOne(a, b string) bool {
+	la, lb := len(a), len(b)
+	if la-lb > 1 || lb-la > 1 {
+		return false
+	}
+	i, j, diffs := 0, 0, 0
+	for i < la && j < lb {
+		if a[i] == b[j] {
+			i++
+			j++
+			continue
+		}
+		diffs++
+		if diffs > 1 {
+			return false
+		}
+		if la > lb {
+			i++
+		} else if lb > la {
+			j++
+		} else {
+			i++
+			j++
+		}
+	}
+	if i < la || j < lb {
+		diffs++
+	}
+	return diffs <= 1
+}
+
+func tokenMatchesList(qt string, tokens []string, set map[string]bool) bool {
+	if set[qt] {
+		return true
+	}
+	if len(qt) < 4 {
+		return false
+	}
+	qtFold := collapseRepeatedChars(qt)
+	for _, tok := range tokens {
+		if len(tok) < 4 {
+			continue
+		}
+		if strings.Contains(tok, qt) || strings.Contains(qt, tok) {
+			return true
+		}
+		tokFold := collapseRepeatedChars(tok)
+		if qtFold == tokFold || editDistanceAtMostOne(qtFold, tokFold) {
+			return true
+		}
+	}
+	return false
+}
+
+// ScoreSearchCandidate hard-rejects incompatible version modifiers and scores a search candidate title-first.
+func ScoreSearchCandidate(query, title, artist string) (int, bool) {
+	if !VersionModifiersCompatible(query, title) {
+		return 0, false
+	}
+	qTokens := tokenizeAlnum(query)
+	tTokens := tokenizeAlnum(title)
+	aTokens := tokenizeAlnum(artist)
+	if len(qTokens) == 0 || len(tTokens) == 0 {
+		return 0, false
+	}
+
+	tSet := make(map[string]bool, len(tTokens))
+	for _, tok := range tTokens {
+		tSet[tok] = true
+	}
+	aSet := make(map[string]bool, len(aTokens))
+	for _, tok := range aTokens {
+		aSet[tok] = true
+	}
+
+	score := 0
+	if strings.Join(qTokens, " ") == strings.Join(tTokens, " ") {
+		score += 120
+	}
+	titleMatched := 0
+	for _, qt := range qTokens {
+		if tokenMatchesList(qt, tTokens, tSet) {
+			titleMatched++
+			score += 100
+			if len(qt) >= 4 {
+				score += 20
+			}
+		} else if tokenMatchesList(qt, aTokens, aSet) {
+			score += 25
+		}
+	}
+	if titleMatched == len(qTokens) {
+		score += 200
+	}
+	if extra := len(tTokens) - titleMatched; extra > 0 {
+		if extra > 4 {
+			extra = 4
+		}
+		score -= extra * 5
+	}
+	return score, true
+}
+
+// TitleMatchesForFallback checks strong normalized title compatibility and version-modifier parity.
+func TitleMatchesForFallback(requestedTitle, candidateTitle string) bool {
+	if !VersionModifiersCompatible(requestedTitle, candidateTitle) {
+		return false
+	}
+	rTokens := tokenizeAlnum(requestedTitle)
+	cTokens := tokenizeAlnum(candidateTitle)
+	if len(rTokens) == 0 || len(cTokens) == 0 {
+		return false
+	}
+	cSet := make(map[string]bool, len(cTokens))
+	for _, tok := range cTokens {
+		cSet[tok] = true
+	}
+	matched := 0
+	for _, rt := range rTokens {
+		if tokenMatchesList(rt, cTokens, cSet) {
+			matched++
+		}
+	}
+	if len(rTokens) <= 2 {
+		return matched == len(rTokens)
+	}
+	return matched*4 >= len(rTokens)*3 && matched >= 2
+}
+
 // GetQueryTrackMapping retrieves a previously resolved track mapping for a normalized search query.
 func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*CachedTrack, error) {
+	if len(strings.TrimSpace(query)) < 3 {
+		return nil, nil
+	}
 	key := NormalizeSearchQueryKey(query)
 	if db == nil || key == "" {
 		return nil, nil
@@ -380,12 +542,21 @@ func (db *Database) GetQueryTrackMapping(_ context.Context, query string) (*Cach
 	if rec == nil || strings.TrimSpace(rec.FileID) == "" {
 		return nil, nil
 	}
+	if !QueryMatchesTitle(query, rec.Title, rec.Artist) {
+		return nil, nil
+	}
 	cp := *rec
 	return &cp, nil
 }
 
 // SaveQueryTrackMapping persists a normalized search query -> videoID/metadata mapping on disk.
 func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, title, artist string, durationSec int32, thumbnail, platform string) error {
+	if len(strings.TrimSpace(query)) < 3 {
+		return nil
+	}
+	if !QueryMatchesTitle(query, title, artist) {
+		return nil
+	}
 	key := NormalizeSearchQueryKey(query)
 	vid := strings.TrimSpace(videoID)
 	if db == nil || key == "" || vid == "" {
@@ -499,10 +670,10 @@ func (db *Database) FindCachedTrackMatch(ctx context.Context, trackID, title, ar
 			if err != nil {
 				return nil, "miss", err
 			}
-			if isActiveCachedTrack(rec) && artistCompatibleForTitleFallback(rec.Artist, artist) {
+			if isActiveCachedTrack(rec) && VersionModifiersCompatible(title, rec.Title) && artistCompatibleForTitleFallback(rec.Artist, artist) {
 				return rec, "title_fallback", nil
 			}
-			if rec != nil && fallback == nil && artistCompatibleForTitleFallback(rec.Artist, artist) {
+			if rec != nil && fallback == nil && VersionModifiersCompatible(title, rec.Title) && artistCompatibleForTitleFallback(rec.Artist, artist) {
 				fallback = rec
 				fallbackReason = "title_fallback"
 			}
@@ -514,7 +685,7 @@ func (db *Database) FindCachedTrackMatch(ctx context.Context, trackID, title, ar
 			var titleMatches []*CachedTrack
 			for _, v := range titleVariantsForIndex(title) {
 				for _, cand := range idx.byTitleClean[v] {
-					if cand != nil && artistCompatibleForTitleFallback(cand.Artist, artist) {
+					if cand != nil && VersionModifiersCompatible(title, cand.Title) && artistCompatibleForTitleFallback(cand.Artist, artist) {
 						titleMatches = append(titleMatches, cand)
 					}
 				}

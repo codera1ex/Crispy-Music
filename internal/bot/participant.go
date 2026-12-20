@@ -32,6 +32,10 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 	userID := SenderID(update.NewChatMember.MemberId)
 
 	if userID != client.Me().Id {
+		if isAdmin(update.OldChatMember.Status) || isAdmin(update.NewChatMember.Status) {
+			room.UpdateAdminCache(chatID, update.NewChatMember)
+			web.HubInstance.BroadcastChatSettings(client, chatID)
+		}
 		return gotdbot.EndGroups
 	}
 	if err := syncGroupAdminCommands(client, chatID, update.NewChatMember.Status); err != nil {
@@ -253,11 +257,11 @@ func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
 	}
 	botName, botUsername := botIdentity(client)
 	caption := fmt.Sprintf(
-		"🎧 <b>%s</b> · ᴄᴏɴɴᴇᴄᴛᴇᴅ\n\n<blockquote><b>✦ ɢᴇᴛᴛɪɴɢ sᴛᴀʀᴛᴇᴅ</b>\n"+
-			"• Promote me with <b>Manage Chat</b> &amp; <b>Delete Messages</b> rights.\n"+
-			"• Tap <b>Verify &amp; Open</b> below once to link this group's Web Room.\n"+
-			"• Queue tracks with <code>/play song name</code> or open <code>/player</code>.\n"+
-			"• Customize controls anytime via <code>/settings</code>.</blockquote>", botName,
+		"🎧 <b>%s</b> · ᴄᴏɴɴᴇᴄᴛᴇᴅ\n\n<pre>✦ ɢᴇᴛᴛɪɴɢ sᴛᴀʀᴛᴇᴅ\n"+
+			"• Promote me with Manage Chat &amp; Delete Messages rights.\n"+
+			"• Tap Verify &amp; Open below once to link this group's Web Room.\n"+
+			"• Queue tracks with /play song name or open /player.\n"+
+			"• Customize controls anytime via /settings.</pre>", botName,
 	)
 	markup := groupWelcomeKeyboard(botUsername, chatID)
 	banner := resolvePlayingPhotoBanner()
@@ -286,7 +290,7 @@ func sendJoinLog(client *gotdbot.Client, chatID int64, _ *gotdbot.Supergroup) {
 	if ch, err := client.GetChat(chatID); err == nil && ch != nil && strings.TrimSpace(ch.Title) != "" {
 		title = html.EscapeString(strings.TrimSpace(ch.Title))
 	}
-	text := fmt.Sprintf("📥 <b>ɴᴇᴡ ɢʀᴏᴜᴘ ᴊᴏɪɴᴇᴅ</b>\n\n<blockquote>✦ <b>ᴛɪᴛʟᴇ :-</b> %s\n✦ <b>ᴄʜᴀᴛ ɪᴅ :-</b> <code>%d</code></blockquote>", title, chatID)
+	text := fmt.Sprintf("📥 <b>ɴᴇᴡ ɢʀᴏᴜᴘ ᴊᴏɪɴᴇᴅ</b>\n\n<pre>✦ ᴛɪᴛʟᴇ :- %s\n✦ ᴄʜᴀᴛ ɪᴅ :- %d</pre>", title, chatID)
 	if _, err := client.SendMessage(config.LoggerId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true}); err != nil {
 		slog.Warn("[JoinLog] Failed sending group join log", "logger_id", config.LoggerId, "chat_id", chatID, "error", err)
 	}
@@ -308,8 +312,8 @@ func sendCookieExpiryAlert(c *gotdbot.Client, cookieFile, reason string) {
 		fileInfo = html.EscapeString(cookieFile) + " (auto-removed)"
 	}
 	text := fmt.Sprintf(
-		"⚠️ <b>ʏᴏᴜᴛᴜʙᴇ ᴄᴏᴏᴋɪᴇs ᴇxᴘɪʀᴇᴅ</b>\n\n<blockquote>✦ <b>ʀᴇᴀsᴏɴ :-</b> %s\n✦ <b>ꜰɪʟᴇ :-</b> <code>%s</code>\n\n"+
-			"Upload a fresh <code>cookies.txt</code> into <code>data/</code> and set <code>COOKIES_PATH=data/cookies.txt</code>.</blockquote>",
+		"⚠️ <b>ʏᴏᴜᴛᴜʙᴇ ᴄᴏᴏᴋɪᴇs ᴇxᴘɪʀᴇᴅ</b>\n\n<pre>✦ ʀᴇᴀsᴏɴ :- %s\n✦ ꜰɪʟᴇ :- %s\n"+
+			"Upload a fresh cookies.txt into data/ and set COOKIES_PATH=data/cookies.txt.</pre>",
 		html.EscapeString(reason), fileInfo,
 	)
 	_, _ = c.SendMessage(target, text, &gotdbot.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true})

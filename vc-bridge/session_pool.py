@@ -198,21 +198,35 @@ class SessionPool:
                     on_calls_created(entry)
 
             if not entry.started:
-                await entry.client.start()
-                if entry.user_id == 0 or not entry.username or not entry.name:
+                calls_starting = False
+                try:
+                    await entry.client.start()
+                    if entry.user_id == 0 or not entry.username or not entry.name:
+                        try:
+                            me = await entry.client.get_me()
+                            if entry.user_id == 0:
+                                entry.user_id = int(getattr(me, "id", 0) or 0)
+                            if not entry.username:
+                                entry.username = str(getattr(me, "username", "") or "")
+                            if not entry.name:
+                                first = str(getattr(me, "first_name", "") or "").strip()
+                                last = str(getattr(me, "last_name", "") or "").strip()
+                                entry.name = " ".join(p for p in (first, last) if p)
+                        except Exception as exc:  # pragma: no cover - defensive
+                            logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
+                    calls_starting = True
+                    await entry.calls.start()
+                except BaseException:
+                    if calls_starting and hasattr(entry.calls, "stop"):
+                        try:
+                            await entry.calls.stop()
+                        except Exception as exc:
+                            logger.warning("Failed to roll back calls id=%s: %s", entry.id, exc)
                     try:
-                        me = await entry.client.get_me()
-                        if entry.user_id == 0:
-                            entry.user_id = int(getattr(me, "id", 0) or 0)
-                        if not entry.username:
-                            entry.username = str(getattr(me, "username", "") or "")
-                        if not entry.name:
-                            first = str(getattr(me, "first_name", "") or "").strip()
-                            last = str(getattr(me, "last_name", "") or "").strip()
-                            entry.name = " ".join(p for p in (first, last) if p)
-                    except Exception as exc:  # pragma: no cover - defensive
-                        logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
-                await entry.calls.start()
+                        await entry.client.stop()
+                    except Exception as exc:
+                        logger.warning("Failed to roll back client id=%s: %s", entry.id, exc)
+                    raise
                 entry.started = True
                 await self.warm_peer_cache(entry, limit=100)
         return entry

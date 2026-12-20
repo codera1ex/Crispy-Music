@@ -37,6 +37,9 @@ type Chats struct {
 
 // getChat retrieves a chat's data from the cache or database.
 func (db *Database) getChat(chatID int64) (*Chats, error) {
+	if db == nil {
+		return nil, nil
+	}
 	key := toKey(chatID)
 	if cached, ok := db.chatCache.Get(key); ok {
 		return cached, nil

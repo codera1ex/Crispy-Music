@@ -135,6 +135,7 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	}
 
 	// Enqueue same track twice concurrently -> second enqueue is deduplicated.
+	defer waitUploaderIdle(t, uploader)
 	if ok := uploader.Enqueue(&td.Client{}, track, localAudio); !ok {
 		t.Fatal("expected first enqueue to succeed")
 	}
@@ -157,14 +158,14 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 	// Enqueuing a second track with a different trackID but identical file_hash must NOT re-upload.
 	aliasTrack := &utils.PlayerCache{
 		TrackID:  "trk-dup-alias",
-		Name:     "Midnight City (Reupload)",
-		Channel:  "M83",
+		Name:     "Hash Dedup Distinct Track",
+		Channel:  "Different Artist",
 		Duration: 243,
 	}
 	if ok := uploader.Enqueue(&td.Client{}, aliasTrack, localAudio); !ok {
 		t.Fatal("expected alias enqueue to be accepted")
 	}
-	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Midnight City (Reupload)", "M83")
+	aliasKey := store.NormalizeTrackKey("trk-dup-alias", "Hash Dedup Distinct Track", "Different Artist")
 	deadline = time.Now().Add(2 * time.Second)
 	aliasMatched := false
 	for time.Now().Before(deadline) {
@@ -288,6 +289,7 @@ func TestDlCachedTrackCacheFirstSkipsUpstreamAndSyncsSharedChannel(t *testing.T)
 		Platform: utils.YouTube,
 		URL:      "https://www.youtube.com/watch?v=a5uQMwRMHcs",
 	}
+	defer waitUploaderIdle(t, defaultUploader)
 	gotPath, err := DlCachedTrack(hitTrack, &td.Client{}, nil)
 	if err != nil || gotPath != cachedFile {
 		t.Fatalf("expected cache-first path %q, got %q err=%v", cachedFile, gotPath, err)
@@ -358,6 +360,7 @@ func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T
 		return true, nil
 	})
 	defer restoreProbe()
+	defer waitUploaderIdle(t, defaultUploader)
 
 	// 1) Playing with "yt:vid12345" hits "id:vid12345" and skips yt-dlp.
 	p1, err := DlCachedTrack(&utils.PlayerCache{
@@ -400,6 +403,7 @@ func TestImportedVioletEntriesSkipUpstreamAndPreUploadDeduplication(t *testing.T
 		Channel:  "Bhavin, Shaan",
 		Duration: 215,
 	}
+	defer waitUploaderIdle(t, uploader)
 	if ok := uploader.Enqueue(&td.Client{}, newTrack, cachedFile); !ok {
 		t.Fatal("expected enqueue accepted")
 	}
@@ -536,5 +540,68 @@ func TestDlCachedTrackSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
 
 	if calls.Load() != 1 {
 		t.Fatalf("expected singleflight to coalesce 4 concurrent requests into 1 upstream call, got %d", calls.Load())
+	}
+}
+
+func waitUploaderIdle(t *testing.T, u *ChannelUploader) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		u.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("channel uploader did not go idle")
+	}
+}
+
+func TestTitleFallbackDurationRejectAndConservativeAliasing(t *testing.T) {
+	prevDB := store.Instance
+	defer func() { store.Instance = prevDB }()
+	if _, err := store.InitFileCacheIndex(filepath.Join(t.TempDir(), "cache_index.json")); err != nil {
+		t.Fatalf("InitFileCacheIndex: %v", err)
+	}
+	prevChan := config.CacheChannelID
+	config.CacheChannelID = -1005686199439
+	defer func() { config.CacheChannelID = prevChan }()
+
+	restoreTransfer := SetChannelTransferForTest(&fakeChannelTransfer{dlPath: "fake.ogg"})
+	defer restoreTransfer()
+
+	_ = store.Instance.UpsertCachedTrack(context.Background(), &store.CachedTrack{
+		TrackKey:    "id:orig1",
+		Title:       "Zara Sa",
+		Artist:      "",
+		DurationSec: 300,
+		ChannelID:   config.CacheChannelID,
+		MessageID:   99,
+		FileID:      "f99",
+	})
+
+	// Duration diff > 20s must reject title_fallback in TryDownloadFromCacheChannel.
+	if path, ok := TryDownloadFromCacheChannel(context.Background(), &utils.PlayerCache{
+		TrackID:  "other-id",
+		Name:     "Zara Sa",
+		Channel:  "KK",
+		Duration: 250,
+	}, &td.Client{}); ok || path != "" {
+		t.Fatalf("expected >20s duration mismatch to reject title_fallback, got ok=%v path=%q", ok, path)
+	}
+
+	// Conservative cross-ID aliasing checks.
+	existing := &store.CachedTrack{Title: "Zara Sa", Artist: "KK", DurationSec: 300}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "KK", Duration: 280}}, existing) {
+		t.Fatal("expected >15s duration diff to skip cross-ID aliasing")
+	}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa (Remix)", Channel: "KK", Duration: 300}}, existing) {
+		t.Fatal("expected incompatible version modifier to skip cross-ID aliasing")
+	}
+	if canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "Other Singer", Duration: 300}}, existing) {
+		t.Fatal("expected incompatible artist to skip cross-ID aliasing")
+	}
+	if !canAliasTitleFallback(uploadJob{cached: utils.PlayerCache{Name: "Zara Sa", Channel: "KK", Duration: 305}}, existing) {
+		t.Fatal("expected compatible <=15s title+artist+version to allow cross-ID aliasing")
 	}
 }
