@@ -121,7 +121,8 @@ func settlePendingEconomyReq(s *economy.Store, req economy.CreditRequest) bool {
 	cancel()
 	if err == nil {
 		if res.Frozen {
-			slog.Warn("[Economy][Retry] Wallet frozen; dropping pending retry", "reward_id", req.RewardID, "user_id", req.UserID)
+			slog.Warn("[Economy][Retry] Wallet frozen; retaining pending retry", "reward_id", req.RewardID, "user_id", req.UserID)
+			return false
 		}
 		rmCtx, rmCancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
 		if rmErr := s.RemovePendingRetry(rmCtx, req.RewardID); rmErr != nil {
@@ -176,6 +177,13 @@ func runEconomyRetryWorker() {
 		select {
 		case <-ticker.C:
 			drainPersistedEconomyRetries()
+			if s, _ := getEconomyStoreAndCfg(); s != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				if _, err := s.ReconcilePendingCredits(ctx, time.Minute); err != nil {
+					slog.Warn("[Economy][Reconcile] Periodic sweep failed", "error", err)
+				}
+				cancel()
+			}
 		case req := <-ecoRetryQueue:
 			s, _ := getEconomyStoreAndCfg()
 			if s == nil {
@@ -261,7 +269,7 @@ func settleWordGridRound(summary *games.RoundSummary) string {
 			},
 		}
 		res, err := s.CreditRoundReward(ctx, req)
-		if err != nil {
+		if err != nil || res.Frozen {
 			pending = true
 			slog.Warn("[Economy] Settlement timed out or failed; enqueuing retry",
 				"reward_id", req.RewardID,
@@ -640,7 +648,7 @@ func ecoAdjustHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	newBal, err := s.AdminAdjust(ctx, uid, delta, reason)
+	newBal, err := s.AdminAdjustWithID(ctx, fmt.Sprintf("admin_adjust:%d:%d", m.ChatId, m.Id), uid, delta, reason)
 	if err != nil {
 		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Adjust failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
@@ -736,7 +744,7 @@ func escrowDuelWager(duel *games.DuelSession) error {
 			Reason:         "duel_escrow_rollback",
 			BypassCaps:     true,
 		}
-		if _, rbErr := s.CreditRoundReward(ctx, rbReq); rbErr != nil {
+		if res, rbErr := s.CreditRoundReward(ctx, rbReq); rbErr != nil || res.Frozen {
 			enqueueEconomyRetry(rbReq)
 		}
 		return err
@@ -771,7 +779,7 @@ func rollbackDuelWager(duel *games.DuelSession) {
 			Reason:         "duel_escrow_rollback",
 			BypassCaps:     true,
 		}
-		if _, err := s.CreditRoundReward(ctx, req); err != nil {
+		if res, err := s.CreditRoundReward(ctx, req); err != nil || res.Frozen {
 			enqueueEconomyRetry(req)
 		}
 	}
@@ -796,7 +804,7 @@ func refundWordGridHintCoins(chatID, userID int64, gameID string, hintNum int, a
 		Reason:         "wordgrid_hint_refund",
 		BypassCaps:     true,
 	}
-	if _, err := s.CreditRoundReward(ctx, req); err != nil {
+	if res, err := s.CreditRoundReward(ctx, req); err != nil || res.Frozen {
 		enqueueEconomyRetry(req)
 	}
 }
@@ -827,7 +835,10 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 				Reason:         "duel_refund",
 				BypassCaps:     true,
 			}
-			if _, err := s.CreditRoundReward(ctx, req); err != nil {
+			if res, err := s.CreditRoundReward(ctx, req); err != nil || res.Frozen {
+				if err == nil {
+					err = economy.ErrWalletFrozen
+				}
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -847,7 +858,10 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 		BypassCaps:     true,
 	}
 	res, err := s.CreditRoundReward(ctx, req)
-	if err != nil {
+	if err != nil || res.Frozen {
+		if err == nil {
+			err = economy.ErrWalletFrozen
+		}
 		slog.Warn("[Economy][Duel] Payout failed; enqueuing retry", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
 		enqueueEconomyRetry(req)
 		return err
