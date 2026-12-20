@@ -73,7 +73,7 @@ func NewBridgeDriver(baseURL, token string) *BridgeDriver {
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
 		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout: 45 * time.Second,
 		},
 	}
 }

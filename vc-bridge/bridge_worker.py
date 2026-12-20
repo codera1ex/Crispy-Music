@@ -465,6 +465,8 @@ class BridgeWorker:
                 await _call_maybe_async(entry.calls.play, chat_id, media)
             except Exception as play_exc:
                 play_classified = classify_telegram_error(play_exc)
+                upper_code = play_classified.code.upper()
+                upper_msg = str(play_exc).upper()
                 if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
                     self._verified_chats.discard((entry.id, chat_id))
                     logger.info(
@@ -475,10 +477,30 @@ class BridgeWorker:
                     )
                     await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
                     await _call_maybe_async(entry.calls.play, chat_id, media)
+                elif any(tok in upper_code or tok in upper_msg for tok in ("TELEGRAMSERVERERROR", "TELEGRAM_SERVER_ERROR", "ALREADY_JOINED", "GROUPCALL_INVALID", "TIMEOUT")):
+                    logger.exception(
+                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; forcing clean leave_call and retrying once",
+                        play_classified.code,
+                        chat_id,
+                        entry.id,
+                    )
+                    if entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                        try:
+                            await _call_maybe_async(entry.calls.leave_call, chat_id)
+                        except Exception:
+                            pass
+                    await asyncio.sleep(1.0)
+                    await _call_maybe_async(entry.calls.play, chat_id, media)
                 else:
                     raise
             t_play_ms = (time.monotonic() - t_calls) * 1000.0
         except BridgeError as be:
+            self.active_calls.pop(chat_id, None)
+            if entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                try:
+                    await _call_maybe_async(entry.calls.leave_call, chat_id)
+                except Exception:
+                    pass
             if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))
             logger.error(
@@ -491,10 +513,16 @@ class BridgeWorker:
             )
             raise
         except Exception as exc:
+            self.active_calls.pop(chat_id, None)
+            if entry.calls is not None and hasattr(entry.calls, "leave_call"):
+                try:
+                    await _call_maybe_async(entry.calls.leave_call, chat_id)
+                except Exception:
+                    pass
             classified = classify_telegram_error(exc)
             if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
                 self._verified_chats.discard((entry.id, chat_id))
-            logger.error(
+            logger.exception(
                 "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
                 chat_id,
                 entry.id,

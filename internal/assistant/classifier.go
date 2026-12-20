@@ -55,11 +55,11 @@ func (e *ClassifiedError) Unwrap() error {
 
 // BridgeError represents an explicit structured error returned by a VC driver or TDLib layer.
 type BridgeError struct {
-	Code            string        `json:"code,omitempty"`
-	Message         string        `json:"error,omitempty"`
-	StatusCode      int           `json:"statusCode,omitempty"`
-	RetryAfterSec   int           `json:"retryAfter,omitempty"`
-	GroupRestricted bool          `json:"groupRestricted,omitempty"`
+	Code            string `json:"code,omitempty"`
+	Message         string `json:"error,omitempty"`
+	StatusCode      int    `json:"statusCode,omitempty"`
+	RetryAfterSec   int    `json:"retryAfter,omitempty"`
+	GroupRestricted bool   `json:"groupRestricted,omitempty"`
 }
 
 func (e *BridgeError) Error() string {
@@ -219,6 +219,8 @@ func isTransientText(msg string) bool {
 		"GATEWAY TIMEOUT",
 		"RPC_CALL_FAIL",
 		"INTERNAL_SERVER_ERROR",
+		"TELEGRAMSERVERERROR",
+		"TELEGRAM_SERVER_ERROR",
 		"HTTP 429",
 		"HTTP 500",
 		"HTTP 502",
@@ -291,6 +293,9 @@ func ClassifyVCFailure(err error) string {
 	case strings.Contains(upper, "KICKED_FROM_CHAT"),
 		strings.Contains(upper, "USER_KICKED"):
 		return "kicked"
+	case strings.Contains(upper, "TELEGRAMSERVERERROR"),
+		strings.Contains(upper, "TELEGRAM_SERVER_ERROR"):
+		return "telegram_server_error"
 	case c.Kind == ErrKindTransient,
 		strings.Contains(upper, "ASSISTANT_NOT_FOUND"),
 		strings.Contains(upper, "BRIDGE_UNAVAILABLE"),

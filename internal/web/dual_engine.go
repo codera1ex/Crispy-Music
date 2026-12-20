@@ -175,10 +175,10 @@ func JoinVoiceChatURL(chatID int64) string {
 }
 
 var (
-	freshInviteMu        sync.Mutex
-	freshInviteCache     = make(map[int64]string)
-	groupInviteCreator   = createFreshGroupInviteLinkTD
-	groupInviteResolver  = resolveGroupInviteOrUsername
+	freshInviteMu       sync.Mutex
+	freshInviteCache    = make(map[int64]string)
+	groupInviteCreator  = createFreshGroupInviteLinkTD
+	groupInviteResolver = resolveGroupInviteOrUsername
 )
 
 func invalidateGroupInviteCache(chatID int64) {
@@ -732,7 +732,27 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	if playErr != nil {
 		category := assistant.ClassifyVCFailure(playErr)
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", playErr)
-		if category == "banned" || category == "kicked" {
+		if category == "telegram_server_error" && acc != nil {
+			leaveCtx, cancelLeave := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = pool.Driver().Leave(leaveCtx, acc.ID, chatID)
+			cancelLeave()
+			time.Sleep(1 * time.Second)
+			if retryAcc, retryErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
+				ChatID:   chatID,
+				TrackID:  songCopy.TrackID,
+				Title:    songCopy.Name,
+				FilePath: songCopy.FilePath,
+				Duration: songCopy.Duration,
+			}); retryErr == nil && retryAcc != nil {
+				acc = retryAcc
+				playErr = nil
+			} else if retryErr != nil {
+				playErr = retryErr
+				category = assistant.ClassifyVCFailure(playErr)
+				log.Warn("[VC] StartGroupVCPlayback retry after TelegramServerError failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "error", playErr)
+			}
+		}
+		if playErr != nil && (category == "banned" || category == "kicked") {
 			var banUserID int64
 			var banAssistantID, banUsername string
 			if acc != nil {
@@ -759,6 +779,12 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		}
 	}
 	if playErr != nil {
+		if acc != nil {
+			cleanCtx, cancelClean := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = pool.Driver().Leave(cleanCtx, acc.ID, chatID)
+			cancelClean()
+			pool.MarkInactive(acc.ID, chatID)
+		}
 		category := assistant.ClassifyVCFailure(playErr)
 		if category == "banned" || category == "kicked" || HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
 			if needCommit && handle != nil {

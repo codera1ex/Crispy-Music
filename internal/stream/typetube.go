@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	typeTubeMetaTimeout     = 10 * time.Second
-	typeTubeDownloadTimeout = 18 * time.Second
+	typeTubeMetaTimeout     = 4 * time.Second
+	typeTubeDownloadTimeout = 10 * time.Second
 	typeTubeMaxBodyBytes    = 4 << 20
 	typeTubeErrorSnippetMax = 4096
 	typeTube403Threshold    = 2

@@ -7,12 +7,12 @@
 package stream
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/config"
 	"io"
 	"log/slog"
 	"math/big"
@@ -27,10 +27,10 @@ import (
 )
 
 const (
-	defaultRequestTimeout = 6 * time.Second
+	defaultRequestTimeout = 4 * time.Second
 	mediaDownloadTimeout  = 30 * time.Second
-	defaultConnectTimeout = 4 * time.Second
-	maxRetries            = 2
+	defaultConnectTimeout = 3 * time.Second
+	maxRetries            = 1
 	initialBackoff        = 250 * time.Millisecond
 )
 
