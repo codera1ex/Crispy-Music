@@ -66,28 +66,38 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
-	if !room.ChatCache.IsActive(chatID) {
+	if !room.ChatCache.IsActive(chatID) && !web.IsRoomPlaybackActiveOrTransitioning(chatID) {
 		_ = cb.Answer(c, "No active playback.", &td.CallbackAnswerOpts{ShowAlert: false})
 		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
 		return nil
 	}
 
 	currentTrack := room.ChatCache.GetPlayingTrack(chatID)
-	if currentTrack == nil {
+	if currentTrack == nil && !web.IsRoomPlaybackActiveOrTransitioning(chatID) {
 		_ = cb.Answer(c, "No active playback.", nil)
 		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, nil)
 		return nil
 	}
 
+	progressBarLabel := func() string {
+		if currentTrack == nil || currentTrack.Duration <= 0 {
+			return "▄▬▬▬▬▬▬▬▬▬▬ 0%"
+		}
+		state := web.Manager.GetRoomStateData(c, chatID)
+		return formatNowPlayingProgressBar(state.Playback.Position, float64(currentTrack.Duration))
+	}
+
 	switch {
 	case strings.Contains(data, "play_skip"):
-		clearNowPlayingMessageID(chatID, cb.MessageId)
+		clearNowPlayingMessageID(chatID, 0)
 		_ = cb.Answer(c, "Track skipped.", nil)
 		_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
 		sendActionFeedback(c, chatID, cb.SenderUserId, userName, "⏭ <b>ᴛʀᴀᴄᴋ sᴋɪᴘᴘᴇᴅ</b>")
-		if err := web.PlayNext(c, chatID); err != nil {
-			c.Logger.Warn("play_skip: PlayNext failed", "chat_id", chatID, "error", err)
-		}
+		go func() {
+			if err := web.PlayNext(c, chatID); err != nil {
+				c.Logger.Warn("play_skip: PlayNext failed", "chat_id", chatID, "error", err)
+			}
+		}()
 		return nil
 
 	case strings.Contains(data, "play_pause"):
@@ -97,7 +107,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		}
 
 		_ = cb.Answer(c, "Stream paused.", nil)
-		markup := nowPlayingKeyboard(true, room.ChatCache.GetAutoplay(chatID), botUsername, chatID)
+		markup := nowPlayingKeyboardWithProgress(true, room.ChatCache.GetAutoplay(chatID), botUsername, chatID, progressBarLabel())
 		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
 		sendActionFeedback(c, chatID, cb.SenderUserId, userName, "⏸ <b>sᴛʀᴇᴀᴍ ᴘᴀᴜsᴇᴅ</b>")
 		return nil
@@ -109,7 +119,7 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		}
 
 		_ = cb.Answer(c, "Stream resumed.", &td.CallbackAnswerOpts{ShowAlert: false})
-		markup := nowPlayingKeyboard(false, room.ChatCache.GetAutoplay(chatID), botUsername, chatID)
+		markup := nowPlayingKeyboardWithProgress(false, room.ChatCache.GetAutoplay(chatID), botUsername, chatID, progressBarLabel())
 		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
 		sendActionFeedback(c, chatID, cb.SenderUserId, userName, "▶️ <b>sᴛʀᴇᴀᴍ ʀᴇsᴜᴍᴇᴅ</b>")
 		return nil
@@ -133,11 +143,15 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		}
 		_ = cb.Answer(c, statusText, nil)
 		paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
-		markup := nowPlayingKeyboard(paused, nextAutoplay, botUsername, chatID)
+		markup := nowPlayingKeyboardWithProgress(paused, nextAutoplay, botUsername, chatID, progressBarLabel())
 		_, _ = c.EditMessageReplyMarkup(chatID, cb.MessageId, &td.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
 		return nil
 
 	case strings.Contains(data, "play_add_to_list"):
+		if currentTrack == nil {
+			_ = cb.Answer(c, "No active track.", nil)
+			return nil
+		}
 		playlists, err := store.Instance.GetUserPlaylists(cb.SenderUserId)
 		if err != nil {
 			_ = cb.Answer(c, "Unable to fetch playlists.", nil)
@@ -199,7 +213,9 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		_ = cb.Answer(c, "Playing now.", nil)
 		_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
 		return nil
-	}
 
-	return nil
+	default:
+		_ = cb.Answer(c, "", nil)
+		return nil
+	}
 }

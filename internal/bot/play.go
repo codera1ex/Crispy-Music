@@ -253,6 +253,9 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
 		room.ChatCache.RemoveCurrentSong(chatId)
+		if room.ChatCache.IsActive(chatId) {
+			go func() { _ = web.PlayNext(c, chatId) }()
+		}
 		_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
 		return err
 	}
@@ -409,6 +412,9 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
 			room.ChatCache.RemoveCurrentSong(chatId)
+			if room.ChatCache.IsActive(chatId) {
+				go func() { _ = web.PlayNext(c, chatId) }()
+			}
 			_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
 			return err
 		}
@@ -431,6 +437,9 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 	if err != nil {
 		c.Logger.Warnf("play: VC playback start failed chat_id=%d: %v", chatId, err)
 		room.ChatCache.RemoveCurrentSong(chatId)
+		if room.ChatCache.IsActive(chatId) {
+			go func() { _ = web.PlayNext(c, chatId) }()
+		}
 		msgText := formatVCStartError(err)
 		if updater != nil && updater.Id != 0 {
 			_, _ = updater.EditText(c, msgText, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
@@ -535,6 +544,8 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 }
 
 func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool) (bool, error) {
+	wasActive := !force && web.IsRoomPlaybackActiveOrTransitioning(chatId)
+
 	var qLen int
 	if force {
 		web.SetPlaybackSequence(c, chatId, nil, false)
@@ -545,7 +556,7 @@ func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *ut
 
 	web.HubInstance.BroadcastRoomState(c, chatId)
 
-	if qLen > 1 {
+	if qLen > 1 || wasActive {
 		if force {
 			if err := web.PlayNext(c, chatId); err != nil {
 				return true, err

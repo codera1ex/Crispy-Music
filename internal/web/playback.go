@@ -82,6 +82,22 @@ func SetAutoplay(bot *td.Client, chatID int64, enabled bool) {
 	HubInstance.BroadcastRoomState(bot, chatID)
 }
 
+// IsRoomPlaybackActiveOrTransitioning reports whether the chat has active, paused,
+// loading, or transitioning playback even if Queue[0] was temporarily popped.
+func IsRoomPlaybackActiveOrTransitioning(chatID int64) bool {
+	if room.ChatCache.IsActive(chatID) {
+		return true
+	}
+	activeRoom := Manager.getOrCreate(nil, chatID)
+	activeRoom.mu.Lock()
+	defer activeRoom.mu.Unlock()
+	return activeRoom.isTransitioning ||
+		activeRoom.vcStreamActive ||
+		activeRoom.Status == "playing" ||
+		activeRoom.Status == "paused" ||
+		activeRoom.Status == "loading"
+}
+
 // PlayNext plays the next song in the queue or handles loop/autoplay.
 func PlayNext(bot *td.Client, chatID int64) error {
 	return playNextForTrack(bot, chatID, "")
@@ -160,7 +176,10 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 		}
 	}
 
-	finishedTrack := room.ChatCache.RemoveCurrentSong(chatID)
+	var finishedTrack *utils.PlayerCache
+	if current := room.ChatCache.GetPlayingTrack(chatID); current != nil && (fromTrackID == "" || current.TrackID == fromTrackID) {
+		finishedTrack = room.ChatCache.RemoveCurrentSong(chatID)
+	}
 	finishedID := fromTrackID
 	if finishedTrack != nil && finishedTrack.TrackID != "" {
 		finishedID = finishedTrack.TrackID
@@ -176,7 +195,21 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 		return playTrack(bot, chatID, nextSong)
 	}
 
-	shouldFetch := finishedTrack != nil && room.ChatCache.GetAutoplay(chatID)
+	seedTrack := finishedTrack
+	if seedTrack == nil && room.ChatCache.GetAutoplay(chatID) {
+		if activeRoom.autoplaySeed != nil {
+			seedTrack = activeRoom.autoplaySeed
+		} else if n := len(activeRoom.recentManualSeeds); n > 0 {
+			last := activeRoom.recentManualSeeds[n-1]
+			seedTrack = &utils.PlayerCache{
+				TrackID: last.TrackID,
+				Name:    last.Title,
+				URL:     last.URL,
+			}
+		}
+	}
+
+	shouldFetch := seedTrack != nil && room.ChatCache.GetAutoplay(chatID)
 	var fetchContext context.Context
 	if shouldFetch {
 		activeRoom.currentTrackID = ""
@@ -187,7 +220,7 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 	activeRoom.mu.Unlock()
 
 	if shouldFetch {
-		return prepareAutoplay(bot, chatID, finishedTrack, transitionID, fetchContext)
+		return prepareAutoplay(bot, chatID, seedTrack, transitionID, fetchContext)
 	}
 
 	return handleNoSong(bot, chatID)
@@ -325,6 +358,9 @@ func recommendationSeed(track *utils.PlayerCache) string {
 	if track.Platform != utils.Telegram && track.URL != "" {
 		return track.URL
 	}
+	if (track.Platform == "" || track.Platform == utils.YouTube) && len(track.TrackID) == 11 {
+		return "https://www.youtube.com/watch?v=" + track.TrackID
+	}
 	return strings.TrimSpace(track.Name + " " + track.Channel)
 }
 
@@ -435,6 +471,13 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 		if fallbackTracks, fbErr := searchFallbackFetcher(seed); fbErr == nil && len(fallbackTracks) > 0 {
 			tracks = fallbackTracks
 			err = nil
+		} else if titleSeed := strings.TrimSpace(finished.Name + " " + finished.Channel); titleSeed != "" && titleSeed != seed {
+			if fallbackTracks, titleErr := searchFallbackFetcher(titleSeed); titleErr == nil && len(fallbackTracks) > 0 {
+				tracks = fallbackTracks
+				err = nil
+			} else if fbErr != nil {
+				slog.Warn("[Autoplay] Search fallback also failed", "chat_id", chatID, "seed", seed, "error", fbErr)
+			}
 		} else if fbErr != nil {
 			slog.Warn("[Autoplay] Search fallback also failed", "chat_id", chatID, "seed", seed, "error", fbErr)
 		}
