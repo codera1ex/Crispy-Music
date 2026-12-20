@@ -204,6 +204,16 @@ type HintPurchase struct {
 
 func (m *GameManager) AcquireHintPurchase(chatID, userID int64,
 	debitFn func(HintPurchase) error, refundFn func(HintPurchase)) (HintPurchase, error) {
+	return m.acquireHintPurchaseForGame(chatID, userID, "", debitFn, refundFn)
+}
+
+func (m *GameManager) AcquireHintPurchaseForGame(chatID, userID int64, gameID string,
+	debitFn func(HintPurchase) error, refundFn func(HintPurchase)) (HintPurchase, error) {
+	return m.acquireHintPurchaseForGame(chatID, userID, gameID, debitFn, refundFn)
+}
+
+func (m *GameManager) acquireHintPurchaseForGame(chatID, userID int64, expectedGameID string,
+	debitFn func(HintPurchase) error, refundFn func(HintPurchase)) (HintPurchase, error) {
 	if userID <= 0 {
 		return HintPurchase{}, ErrGameAlreadyActive
 	}
@@ -213,7 +223,7 @@ func (m *GameManager) AcquireHintPurchase(chatID, userID int64,
 	}
 
 	g.mu.Lock()
-	if g.Ended || !g.Ready {
+	if g.Ended || !g.Ready || (expectedGameID != "" && g.GameID != expectedGameID) {
 		g.mu.Unlock()
 		return HintPurchase{}, ErrNoUnfoundWords
 	}
@@ -730,18 +740,19 @@ func (m *GameManager) SwapFeedbackMessageID(chatID, newMsgID int64) int64 {
 }
 
 // SetBoardMessageID records the Telegram message ID of the posted photo grid board and marks the game ready.
-func (m *GameManager) SetBoardMessageID(chatID, msgID int64) {
-	m.SetBoardMessage(chatID, msgID, false)
+func (m *GameManager) SetBoardMessageID(chatID int64, gameID string, msgID int64) bool {
+	return m.SetBoardMessage(chatID, gameID, msgID, false)
 }
 
 // SetBoardMessage records the Telegram message ID and type (photo vs text fallback) and marks the game ready.
-func (m *GameManager) SetBoardMessage(chatID, msgID int64, isText bool) {
+// gameID is the identity captured before the Telegram send began.
+func (m *GameManager) SetBoardMessage(chatID int64, gameID string, msgID int64, isText bool) bool {
 	g := m.getGame(chatID)
-	if g == nil {
-		return
+	if g == nil || gameID == "" {
+		return false
 	}
 	g.mu.Lock()
-	if !g.Ended {
+	if !g.Ended && g.GameID == gameID {
 		if msgID != 0 {
 			g.BoardMessageID = msgID
 		}
@@ -753,8 +764,11 @@ func (m *GameManager) SetBoardMessage(chatID, msgID int64, isText bool) {
 		}
 		g.Deadline = time.Now().Add(timeout)
 		m.scheduleSnapshotPersistLocked(g)
+		g.mu.Unlock()
+		return true
 	}
 	g.mu.Unlock()
+	return false
 }
 
 // GetBoardMessageID returns the recorded Telegram message ID of the active grid board.
@@ -809,13 +823,21 @@ func (m *GameManager) RefundMediaRefresh(chatID int64) {
 // TryAcquireGridCommand returns a RoundSummary, old BoardMessageID, and acquisition timestamp for /grid reposting,
 // guarded by a dedicated per-chat cooldown without mutating editSeq or lastPhotoEdit.
 func (m *GameManager) TryAcquireGridCommand(chatID int64, cooldown time.Duration) (*RoundSummary, int64, time.Time, time.Duration, bool) {
+	return m.tryAcquireGridCommand(chatID, "", cooldown)
+}
+
+func (m *GameManager) TryAcquireGridCommandForGame(chatID int64, gameID string, cooldown time.Duration) (*RoundSummary, int64, time.Time, time.Duration, bool) {
+	return m.tryAcquireGridCommand(chatID, gameID, cooldown)
+}
+
+func (m *GameManager) tryAcquireGridCommand(chatID int64, expectedGameID string, cooldown time.Duration) (*RoundSummary, int64, time.Time, time.Duration, bool) {
 	g := m.getGame(chatID)
 	if g == nil {
 		return nil, 0, time.Time{}, 0, false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.Ended {
+	if g.Ended || (expectedGameID != "" && g.GameID != expectedGameID) {
 		return nil, 0, time.Time{}, 0, false
 	}
 	if cooldown > 0 && !g.lastGridCmd.IsZero() {
@@ -884,8 +906,20 @@ func (m *GameManager) AbortGame(chatID int64) {
 
 // EndGame terminates an active round early and returns its final RoundSummary.
 func (m *GameManager) EndGame(chatID int64) (*RoundSummary, bool) {
+	return m.endGame(chatID, "")
+}
+
+func (m *GameManager) EndGameForGame(chatID int64, gameID string) (*RoundSummary, bool) {
+	return m.endGame(chatID, gameID)
+}
+
+func (m *GameManager) endGame(chatID int64, expectedGameID string) (*RoundSummary, bool) {
 	m.mu.Lock()
 	g := m.games[chatID]
+	if g != nil && expectedGameID != "" && g.GameID != expectedGameID {
+		m.mu.Unlock()
+		return nil, false
+	}
 	if g != nil {
 		delete(m.games, chatID)
 		m.lastEndedAt[chatID] = time.Now()

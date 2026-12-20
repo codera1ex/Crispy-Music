@@ -497,10 +497,11 @@ func TestAbortedEndgameDoesNotUnlockFirstBlood(t *testing.T) {
 func TestRollbackHintSlotRestoresQuota(t *testing.T) {
 	mgr := NewGameManager(5*time.Minute, 0)
 	chatID := int64(-100954)
-	if _, err := mgr.StartGame(chatID, nil); err != nil {
+	game, err := mgr.StartGame(chatID, nil)
+	if err != nil {
 		t.Fatalf("StartGame failed: %v", err)
 	}
-	mgr.SetBoardMessageID(chatID, 777001)
+	mgr.SetBoardMessageID(chatID, game.GameID, 777001)
 
 	if _, n1, err := mgr.AcquireHint(chatID, 55, nil); err != nil || n1 != 1 {
 		t.Fatalf("first AcquireHint failed: n=%d err=%v", n1, err)
@@ -574,7 +575,7 @@ func TestBuildDailyBoardRenderStateMonotonicEditSeqRace(t *testing.T) {
 	if err != nil || res.Game == nil {
 		t.Fatalf("StartOrResumeDaily failed: %v", err)
 	}
-	dm.SetBoardMessageID(uid, 888001)
+	dm.SetBoardMessageID(uid, res.DateIST, res.AttemptID, 888001)
 
 	targets := append([]string(nil), res.Game.TargetOrder...)
 	var wg sync.WaitGroup
@@ -635,7 +636,7 @@ func TestDailyAndDuelStreakScoringAndBoardIsText(t *testing.T) {
 	}
 
 	// Verify SetBoardMessageIDWithSnapshot & IsDailyBoardEditCurrent.
-	prev, snap := dm.SetBoardMessageIDWithSnapshot(uid, 9001)
+	prev, snap := dm.SetBoardMessageIDWithSnapshot(uid, res.DateIST, res.AttemptID, 9001)
 	if prev != 0 || snap == nil || snap.UserID != uid || snap.BoardMsgID != 9001 {
 		t.Fatalf("unexpected SetBoardMessageIDWithSnapshot result: prev=%d snap=%+v", prev, snap)
 	}

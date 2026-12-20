@@ -142,19 +142,26 @@ func (m *Manager) GetRoom(chatID int64) (*GameRoom, bool) {
 
 // JoinRoom adds a player to chatID's room and records their DM routing mapping.
 func (m *Manager) JoinRoom(chatID, userID int64, name, username string) (*GameRoom, int, error) {
-	room, ok := m.GetRoom(chatID)
-	if !ok {
+	if m == nil || chatID == 0 || userID <= 0 {
 		return nil, 0, ErrNoActiveGame
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	room := m.rooms[chatID]
+	if room == nil || room.Snapshot().Phase == PhaseEnded {
+		return nil, 0, ErrNoActiveGame
+	}
+	if currentChat, exists := m.userToChat[userID]; exists && currentChat != chatID {
+		if currentRoom := m.rooms[currentChat]; currentRoom != nil && currentRoom.Snapshot().Phase != PhaseEnded {
+			return nil, 0, ErrAlreadyInRoom
+		}
+		delete(m.userToChat, userID)
 	}
 	count, err := room.Join(userID, name, username)
 	if err != nil {
 		return nil, 0, err
 	}
-	m.mu.Lock()
-	if m.rooms[chatID] == room {
-		m.userToChat[userID] = chatID
-	}
-	m.mu.Unlock()
+	m.userToChat[userID] = chatID
 	return room, count, nil
 }
 

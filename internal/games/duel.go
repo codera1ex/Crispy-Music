@@ -42,29 +42,32 @@ var (
 
 // DuelSession represents a pending or active 1v1 60-second Blitz Duel in a group chat.
 type DuelSession struct {
-	ID               string
-	ChatID           int64
-	ChallengerID     int64
-	ChallengerName   string
-	OpponentID       int64
-	OpponentName     string
-	OpponentUsername string
-	Wager            int64
-	EscrowID         string
-	Status           string
-	Game             *WordGridGame
-	FoundByUser      map[int64]map[string]bool
-	ScoreByUser      map[int64]int
-	TargetsByUser    map[int64]int
-	StreakByUser     map[int64]int
-	LastWordAt       map[int64]time.Time
-	BoardMsgID       int64
-	BoardIsText      bool
-	CreatedAt        time.Time
-	StartedAt        time.Time
-	ExpiresAt        time.Time
-	timer            *time.Timer
-	acceptAttempt    uint64
+	ID                   string
+	ChatID               int64
+	ChallengerID         int64
+	ChallengerName       string
+	OpponentID           int64
+	OpponentName         string
+	OpponentUsername     string
+	Wager                int64
+	EscrowID             string
+	Status               string
+	Game                 *WordGridGame
+	FoundByUser          map[int64]map[string]bool
+	ScoreByUser          map[int64]int
+	TargetsByUser        map[int64]int
+	StreakByUser         map[int64]int
+	LastWordAt           map[int64]time.Time
+	BoardMsgID           int64
+	BoardIsText          bool
+	CreatedAt            time.Time
+	StartedAt            time.Time
+	ExpiresAt            time.Time
+	timer                *time.Timer
+	acceptAttempt        uint64
+	settlementGeneration uint64
+	settlementInFlight   bool
+	finishTimedOut       bool
 }
 
 // DuelSummary holds the final outcome of a completed 1v1 Blitz Duel.
@@ -575,6 +578,15 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		m.mu.Unlock()
 		return nil, false
 	}
+	if d.Status == DuelStatusFinishing && d.settlementInFlight {
+		m.mu.Unlock()
+		return nil, false
+	}
+	if d.Status == DuelStatusFinishing {
+		timedOut = d.finishTimedOut
+	} else {
+		d.finishTimedOut = timedOut
+	}
 	if duelID != "" && d.ID != duelID {
 		m.mu.Unlock()
 		return nil, false
@@ -656,9 +668,21 @@ func (m *DuelManager) FinishDuel(chatID int64, duelID string, timedOut bool) (*D
 		BoardSummary:      boardSummary,
 	}
 	if d.Wager > 0 && m.recordSettlement != nil {
-		if err := m.recordSettlement(summary); err != nil {
+		d.Status = DuelStatusFinishing
+		d.settlementInFlight = true
+		d.settlementGeneration++
+		generation := d.settlementGeneration
+		recordSettlement := m.recordSettlement
+		m.mu.Unlock()
+		err := recordSettlement(summary)
+		m.mu.Lock()
+		if m.duels[chatID] != d || d.ID != summary.DuelID || d.Status != DuelStatusFinishing || d.settlementGeneration != generation {
+			m.mu.Unlock()
+			return nil, false
+		}
+		d.settlementInFlight = false
+		if err != nil {
 			slog.Error("[Duel] Settlement intent not saved; retrying", "duel_id", d.ID, "error", err)
-			d.Status = DuelStatusFinishing
 			if d.timer != nil {
 				d.timer.Reset(3 * time.Second)
 			}

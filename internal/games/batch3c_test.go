@@ -48,7 +48,7 @@ func TestHintPurchaseFencesGameAndReusedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.SetBoardMessageID(-123, 123456)
+	m.SetBoardMessageID(-123, g.GameID, 123456)
 	defer m.AbortGame(-123)
 	first, err := m.AcquireHintPurchase(-123, 42, nil, nil)
 	if err != nil {

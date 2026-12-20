@@ -154,7 +154,7 @@ func TestIsQuickWordCandidateAndManagerDebounceTimeout(t *testing.T) {
 	if mgr.HasActiveGame(-100999) {
 		t.Fatal("expected HasActiveGame=false before board message is ready")
 	}
-	mgr.SetBoardMessageID(-100999, 1001)
+	mgr.SetBoardMessageID(-100999, g.GameID, 1001)
 	if !mgr.HasActiveGame(-100999) {
 		t.Fatal("expected HasActiveGame=true after SetBoardMessageID")
 	}
@@ -283,7 +283,7 @@ func TestCategoriesStarterFeedbackTrackingAndCooldown(t *testing.T) {
 	if g.Category == "" {
 		t.Fatal("expected non-empty Category on WordGridGame")
 	}
-	mgr.SetBoardMessage(-100321, 1002, true)
+	mgr.SetBoardMessage(-100321, g.GameID, 1002, true)
 	if !g.BoardIsText {
 		t.Fatal("expected BoardIsText=true after SetBoardMessage(..., true)")
 	}
@@ -362,7 +362,7 @@ func TestHistoryNonRepeatingOptionalBonusAndFinalMinuteClue(t *testing.T) {
 			clueFired.Add(1)
 		}
 	})
-	mgr.SetBoardMessageID(-100888, 9001)
+	mgr.SetBoardMessageID(-100888, g1.GameID, 9001)
 
 	// Wait for final-minute clue timer (~70ms).
 	time.Sleep(90 * time.Millisecond)
@@ -583,7 +583,7 @@ func TestActiveSnapshotRoundTripCoalescingAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartGame failed: %v", err)
 	}
-	mgr.SetBoardMessage(chatID, 7001<<20, false)
+	mgr.SetBoardMessage(chatID, g.GameID, 7001<<20, false)
 	time.Sleep(30 * time.Millisecond)
 
 	// Score two words rapidly; coalesced persistence must save snapshot without blocking guesses.
@@ -734,7 +734,7 @@ func TestAcquireHintCapRollbackAndCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartGame failed: %v", err)
 	}
-	mgr.SetBoardMessageID(chatID, 123456)
+	mgr.SetBoardMessageID(chatID, game.GameID, 123456)
 
 	// 1. Failed debit rolls back hint slot (player still has 0 used).
 	debitErr := errors.New("insufficient balance")

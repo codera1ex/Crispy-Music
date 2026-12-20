@@ -8,6 +8,8 @@ package mafia
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -49,6 +51,8 @@ var (
 	ErrNoActiveGame      = errors.New("no active Mafia game in this chat")
 	ErrNotRegistration   = errors.New("registration is closed")
 	ErrAlreadyJoined     = errors.New("you have already joined this game")
+	ErrAlreadyInRoom     = errors.New("leave or finish your current Mafia game before joining another")
+	ErrStaleCallback     = errors.New("this game round has ended")
 	ErrRoomFull          = errors.New("the game room is full")
 	ErrNotEnoughPlayers  = errors.New("not enough players to start")
 	ErrUnauthorized      = errors.New("only the game starter or a group admin can perform this action")
@@ -274,6 +278,27 @@ func (r *GameRoom) SetLuckyRNG(fn func() float64) {
 		r.luckyRNG = fn
 	}
 	r.mu.Unlock()
+}
+
+// CallbackNonce binds mutable Telegram controls to this game and phase round.
+func (r *GameRoom) CallbackNonce() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", r.gameID, r.round)))
+	return hex.EncodeToString(sum[:6])
+}
+
+// ValidCallbackNonce reports whether a callback still belongs to this game round.
+func (r *GameRoom) ValidCallbackNonce(nonce string) bool {
+	return nonce != "" && r.CallbackNonce() == nonce
+}
+
+func (r *GameRoom) callbackNonceLocked() string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", r.gameID, r.round)))
+	return hex.EncodeToString(sum[:6])
 }
 
 // SetOnGameEnded registers a callback invoked once when the room finishes or is cancelled.
@@ -938,8 +963,8 @@ func (r *GameRoom) StartJudgement() {
 	kb := &InlineKeyboard{
 		Rows: [][]InlineButton{
 			{
-				{Text: "👍 0", CallbackData: "mafia:def:guilty"},
-				{Text: "👎 0", CallbackData: "mafia:def:innocent"},
+				{Text: "👍 0", CallbackData: "mafia:def:" + r.callbackNonceLocked() + ":guilty"},
+				{Text: "👎 0", CallbackData: "mafia:def:" + r.callbackNonceLocked() + ":innocent"},
 			},
 		},
 	}
@@ -1115,6 +1140,7 @@ func (r *GameRoom) buildNightActionDMsLocked() []outboundDM {
 	}
 
 	dms := make([]outboundDM, 0, len(alive))
+	nonce := r.callbackNonceLocked()
 	for _, p := range alive {
 		info := GetRoleInfo(p.Role)
 		if p.Role == RoleJournalist {
@@ -1164,7 +1190,7 @@ func (r *GameRoom) buildNightActionDMsLocked() []outboundDM {
 			}
 			currentRow = append(currentRow, InlineButton{
 				Text:         target.Name,
-				CallbackData: fmt.Sprintf("mafia:act:%s:%d", code, target.ID),
+				CallbackData: fmt.Sprintf("mafia:act:%s:%s:%d", nonce, code, target.ID),
 			})
 			if len(currentRow) == 2 {
 				rows = append(rows, currentRow)
@@ -1177,7 +1203,7 @@ func (r *GameRoom) buildNightActionDMsLocked() []outboundDM {
 		rows = append(rows, []InlineButton{
 			{
 				Text:         "ꜱᴋɪᴘ",
-				CallbackData: fmt.Sprintf("mafia:act:%s:0", code),
+				CallbackData: fmt.Sprintf("mafia:act:%s:%s:0", nonce, code),
 			},
 		})
 
@@ -1569,7 +1595,19 @@ func (r *GameRoom) EndNight() {
 
 // SubmitNightAction records a player's night action.
 func (r *GameRoom) SubmitNightAction(userID int64, role Role, targetID int64) (string, error) {
+	return r.submitNightAction("", userID, role, targetID)
+}
+
+func (r *GameRoom) SubmitNightActionForRound(nonce string, userID int64, role Role, targetID int64) (string, error) {
+	return r.submitNightAction(nonce, userID, role, targetID)
+}
+
+func (r *GameRoom) submitNightAction(nonce string, userID int64, role Role, targetID int64) (string, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", ErrStaleCallback
+	}
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()
 		return "", ErrNoActiveGame
@@ -1623,7 +1661,19 @@ func (r *GameRoom) SubmitNightAction(userID int64, role Role, targetID int64) (s
 
 // SubmitVote records a daytime vote (targetID == 0 means skip).
 func (r *GameRoom) SubmitVote(voterID, targetID int64) (string, error) {
+	return r.submitVote("", voterID, targetID)
+}
+
+func (r *GameRoom) SubmitVoteForRound(nonce string, voterID, targetID int64) (string, error) {
+	return r.submitVote(nonce, voterID, targetID)
+}
+
+func (r *GameRoom) submitVote(nonce string, voterID, targetID int64) (string, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", ErrStaleCallback
+	}
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()
 		return "", ErrNoActiveGame
@@ -1666,7 +1716,19 @@ func (r *GameRoom) SubmitVote(voterID, targetID int64) (string, error) {
 
 // SubmitDefenceVote records a guilty/innocent verdict during Judgement.
 func (r *GameRoom) SubmitDefenceVote(voterID int64, verdict Verdict) (string, error) {
+	return r.submitDefenceVote("", voterID, verdict)
+}
+
+func (r *GameRoom) SubmitDefenceVoteForRound(nonce string, voterID int64, verdict Verdict) (string, error) {
+	return r.submitDefenceVote(nonce, voterID, verdict)
+}
+
+func (r *GameRoom) submitDefenceVote(nonce string, voterID int64, verdict Verdict) (string, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", ErrStaleCallback
+	}
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()
 		return "", ErrNoActiveGame
@@ -1941,6 +2003,7 @@ func (r *GameRoom) buildRegistrationKeyboardLocked() *InlineKeyboard {
 }
 
 func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
+	nonce := r.callbackNonceLocked()
 	var alive []*Player
 	for _, uid := range r.playerOrder {
 		if p := r.players[uid]; p != nil && p.Alive {
@@ -1957,7 +2020,7 @@ func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
 			}
 			currentRow = append(currentRow, InlineButton{
 				Text:         target.Name,
-				CallbackData: fmt.Sprintf("mafia:vote:%d", target.ID),
+				CallbackData: fmt.Sprintf("mafia:vote:%s:%d", nonce, target.ID),
 			})
 			if len(currentRow) == 2 {
 				rows = append(rows, currentRow)
@@ -1968,7 +2031,7 @@ func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
 			rows = append(rows, currentRow)
 		}
 		rows = append(rows, []InlineButton{
-			{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:skip"},
+			{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:skip:" + nonce},
 		})
 		dms = append(dms, outboundDM{
 			userID:   voter.ID,
@@ -1985,6 +2048,7 @@ func (r *GameRoom) buildVoteDMsLocked(voteDur time.Duration) []outboundDM {
 }
 
 func (r *GameRoom) buildVoteKeyboardLocked() *InlineKeyboard {
+	nonce := r.callbackNonceLocked()
 	var rows [][]InlineButton
 	var currentRow []InlineButton
 	for _, uid := range r.playerOrder {
@@ -1994,7 +2058,7 @@ func (r *GameRoom) buildVoteKeyboardLocked() *InlineKeyboard {
 		}
 		currentRow = append(currentRow, InlineButton{
 			Text:         p.Name,
-			CallbackData: fmt.Sprintf("mafia:vote:%d", p.ID),
+			CallbackData: fmt.Sprintf("mafia:vote:%s:%d", nonce, p.ID),
 		})
 		if len(currentRow) == 2 {
 			rows = append(rows, currentRow)
@@ -2005,7 +2069,7 @@ func (r *GameRoom) buildVoteKeyboardLocked() *InlineKeyboard {
 		rows = append(rows, currentRow)
 	}
 	rows = append(rows, []InlineButton{
-		{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:skip"},
+		{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:skip:" + nonce},
 	})
 	return &InlineKeyboard{Rows: rows}
 }
@@ -2276,6 +2340,7 @@ func (r *GameRoom) triggerSuicideWinLocked(suicide *Player) (string, GameResult,
 func (r *GameRoom) buildKamikazeDM(kamikazeID int64) (string, *InlineKeyboard) {
 	var rows [][]InlineButton
 	var currentRow []InlineButton
+	nonce := r.callbackNonceLocked()
 	for _, uid := range r.playerOrder {
 		p := r.players[uid]
 		if p == nil || !p.Alive || p.ID == kamikazeID {
@@ -2283,7 +2348,7 @@ func (r *GameRoom) buildKamikazeDM(kamikazeID int64) (string, *InlineKeyboard) {
 		}
 		currentRow = append(currentRow, InlineButton{
 			Text:         p.Name,
-			CallbackData: fmt.Sprintf("mafia:kamikaze:%d", p.ID),
+			CallbackData: fmt.Sprintf("mafia:kamikaze:%s:%d", nonce, p.ID),
 		})
 		if len(currentRow) == 2 {
 			rows = append(rows, currentRow)
@@ -2294,7 +2359,7 @@ func (r *GameRoom) buildKamikazeDM(kamikazeID int64) (string, *InlineKeyboard) {
 		rows = append(rows, currentRow)
 	}
 	rows = append(rows, []InlineButton{
-		{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:kamikaze:0"},
+		{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:kamikaze:" + nonce + ":0"},
 	})
 	text := fmt.Sprintf(
 		"💣 <b>Kamikaze Revenge!</b>\n\n<pre>You were executed! Choose one alive player to drag down with you (%ds):</pre>",
@@ -2305,7 +2370,19 @@ func (r *GameRoom) buildKamikazeDM(kamikazeID int64) (string, *InlineKeyboard) {
 
 // SubmitKamikazeRevenge processes the lynched Kamikaze's revenge drag choice.
 func (r *GameRoom) SubmitKamikazeRevenge(userID, targetID int64) (string, error) {
+	return r.submitKamikazeRevenge("", userID, targetID)
+}
+
+func (r *GameRoom) SubmitKamikazeRevengeForRound(nonce string, userID, targetID int64) (string, error) {
+	return r.submitKamikazeRevenge(nonce, userID, targetID)
+}
+
+func (r *GameRoom) submitKamikazeRevenge(nonce string, userID, targetID int64) (string, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", ErrStaleCallback
+	}
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()
 		return "", ErrNoActiveGame
@@ -2407,6 +2484,7 @@ func (r *GameRoom) ResolveKamikazeTimeout() {
 func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string, *InlineKeyboard) {
 	var rows [][]InlineButton
 	var currentRow []InlineButton
+	nonce := r.callbackNonceLocked()
 	step := "1"
 	if firstPick != 0 {
 		step = "2"
@@ -2418,7 +2496,7 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 		}
 		currentRow = append(currentRow, InlineButton{
 			Text:         p.Name,
-			CallbackData: fmt.Sprintf("mafia:jpick:%s:%d", step, p.ID),
+			CallbackData: fmt.Sprintf("mafia:jpick:%s:%s:%d", nonce, step, p.ID),
 		})
 		if len(currentRow) == 2 {
 			rows = append(rows, currentRow)
@@ -2432,12 +2510,12 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 	if firstPick != 0 {
 		actionRow = append(actionRow, InlineButton{
 			Text:         "ʀᴇꜱᴇᴛ",
-			CallbackData: "mafia:jpick:reset:0",
+			CallbackData: "mafia:jpick:" + nonce + ":reset:0",
 		})
 	}
 	actionRow = append(actionRow, InlineButton{
 		Text:         "ꜱᴋɪᴘ",
-		CallbackData: "mafia:act:journalist:0",
+		CallbackData: "mafia:act:" + nonce + ":journalist:0",
 	})
 	rows = append(rows, actionRow)
 
@@ -2463,7 +2541,19 @@ func (r *GameRoom) buildJournalistPromptLocked(userID, firstPick int64) (string,
 
 // SelectJournalistPick handles the two-step Journalist DM selection flow.
 func (r *GameRoom) SelectJournalistPick(userID int64, step string, targetID int64) (string, *InlineKeyboard, bool, error) {
+	return r.selectJournalistPick("", userID, step, targetID)
+}
+
+func (r *GameRoom) SelectJournalistPickForRound(nonce string, userID int64, step string, targetID int64) (string, *InlineKeyboard, bool, error) {
+	return r.selectJournalistPick(nonce, userID, step, targetID)
+}
+
+func (r *GameRoom) selectJournalistPick(nonce string, userID int64, step string, targetID int64) (string, *InlineKeyboard, bool, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", nil, false, ErrStaleCallback
+	}
 
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()
@@ -2547,6 +2637,7 @@ func (r *GameRoom) buildDetectivePromptLocked(p *Player, shootMode bool) (string
 	var rows [][]InlineButton
 	var currentRow []InlineButton
 	code := "detective"
+	nonce := r.callbackNonceLocked()
 	if shootMode {
 		code = "detective_shoot"
 	}
@@ -2557,7 +2648,7 @@ func (r *GameRoom) buildDetectivePromptLocked(p *Player, shootMode bool) (string
 		}
 		currentRow = append(currentRow, InlineButton{
 			Text:         target.Name,
-			CallbackData: fmt.Sprintf("mafia:act:%s:%d", code, target.ID),
+			CallbackData: fmt.Sprintf("mafia:act:%s:%s:%d", nonce, code, target.ID),
 		})
 		if len(currentRow) == 2 {
 			rows = append(rows, currentRow)
@@ -2572,18 +2663,18 @@ func (r *GameRoom) buildDetectivePromptLocked(p *Player, shootMode bool) (string
 	if r.cfg.DetectiveShootEnabled && remainingShots > 0 {
 		if shootMode {
 			rows = append(rows, []InlineButton{
-				{Text: "ᴄʜᴇᴄᴋ ᴍᴏᴅᴇ", CallbackData: "mafia:dmode:check"},
-				{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:detective:0"},
+				{Text: "ᴄʜᴇᴄᴋ ᴍᴏᴅᴇ", CallbackData: "mafia:dmode:" + nonce + ":check"},
+				{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:" + nonce + ":detective:0"},
 			})
 		} else {
 			rows = append(rows, []InlineButton{
-				{Text: fmt.Sprintf("ꜱʜᴏᴏᴛ ᴍᴏᴅᴇ (%d)", remainingShots), CallbackData: "mafia:dmode:shoot"},
-				{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:detective:0"},
+				{Text: fmt.Sprintf("ꜱʜᴏᴏᴛ ᴍᴏᴅᴇ (%d)", remainingShots), CallbackData: "mafia:dmode:" + nonce + ":shoot"},
+				{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:" + nonce + ":detective:0"},
 			})
 		}
 	} else {
 		rows = append(rows, []InlineButton{
-			{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:detective:0"},
+			{Text: "ꜱᴋɪᴘ", CallbackData: "mafia:act:" + nonce + ":detective:0"},
 		})
 	}
 
@@ -2605,8 +2696,19 @@ func (r *GameRoom) buildDetectivePromptLocked(p *Player, shootMode bool) (string
 
 // SetDetectiveShootMode switches the Detective's DM prompt between Check and Shoot mode.
 func (r *GameRoom) SetDetectiveShootMode(userID int64, shoot bool) (string, *InlineKeyboard, error) {
+	return r.setDetectiveShootMode("", userID, shoot)
+}
+
+func (r *GameRoom) SetDetectiveShootModeForRound(nonce string, userID int64, shoot bool) (string, *InlineKeyboard, error) {
+	return r.setDetectiveShootMode(nonce, userID, shoot)
+}
+
+func (r *GameRoom) setDetectiveShootMode(nonce string, userID int64, shoot bool) (string, *InlineKeyboard, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		return "", nil, ErrStaleCallback
+	}
 
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		return "", nil, ErrNoActiveGame
@@ -2630,7 +2732,19 @@ func (r *GameRoom) SetDetectiveShootMode(userID int64, shoot bool) (string, *Inl
 
 // SubmitDetectiveShoot records a Detective lethal shot for the current night.
 func (r *GameRoom) SubmitDetectiveShoot(userID, targetID int64) (string, error) {
+	return r.submitDetectiveShoot("", userID, targetID)
+}
+
+func (r *GameRoom) SubmitDetectiveShootForRound(nonce string, userID, targetID int64) (string, error) {
+	return r.submitDetectiveShoot(nonce, userID, targetID)
+}
+
+func (r *GameRoom) submitDetectiveShoot(nonce string, userID, targetID int64) (string, error) {
 	r.mu.Lock()
+	if nonce != "" && r.callbackNonceLocked() != nonce {
+		r.mu.Unlock()
+		return "", ErrStaleCallback
+	}
 
 	if r.ctx.Err() != nil || r.phase == PhaseEnded {
 		r.mu.Unlock()

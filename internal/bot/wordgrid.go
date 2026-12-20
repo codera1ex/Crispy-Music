@@ -8,6 +8,8 @@ package bot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -334,7 +336,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	go func(chatID, prevMsgID int64, acq time.Time, snap *games.RoundSummary) {
 		defer recoverWordGridPanic("grid_command")
 		caption := formatWordGridBoardHTML(snap)
-		markup := wordGridBoardKeyboardForClient(c)
+		markup := wordGridBoardKeyboardForClient(c, snap.GameID)
 		var (
 			msg         *gotdbot.Message
 			sendErr     error
@@ -367,7 +369,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		// Keep network SendPhoto outside MediaLock and perform BoardMessageID swap + old keyboard strip under MediaLock.
 		mediaMu := getWordGridMediaLock(chatID)
 		mediaMu.Lock()
-		games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
+		games.DefaultManager.SetBoardMessage(chatID, snap.GameID, msg.Id, boardIsText)
 		if prevMsgID != 0 && prevMsgID != msg.Id {
 			_, _ = c.EditMessageReplyMarkup(chatID, prevMsgID, nil)
 		}
@@ -403,7 +405,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 
 	gameSummary := game.Summary()
 	caption := formatWordGridBoardHTML(gameSummary)
-	markup := wordGridBoardKeyboardForClient(c)
+	markup := wordGridBoardKeyboardForClient(c, gameSummary.GameID)
 
 	var (
 		msg         *gotdbot.Message
@@ -441,7 +443,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 		return sendErr
 	}
 
-	games.DefaultManager.SetBoardMessage(chatID, msg.Id, boardIsText)
+	games.DefaultManager.SetBoardMessage(chatID, gameSummary.GameID, msg.Id, boardIsText)
 	if tel := games.DefaultManager.Telemetry(); tel != nil {
 		tel.Emit(games.EventRoundStarted, chatID, starterID, 1)
 	}
@@ -578,9 +580,14 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 	if strings.HasPrefix(data, "wg_duel_rematch:") {
 		return handleDuelRematchCallback(c, cb, strings.TrimPrefix(data, "wg_duel_rematch:"))
 	}
-	if data == "wg_hint" {
+	if strings.HasPrefix(data, "wg_hint:") {
+		gameID, current := wordGridCallbackGameID(cb.ChatId, strings.TrimPrefix(data, "wg_hint:"))
+		if !current {
+			_ = cb.Answer(c, "This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
 		var cost int64
-		purchase, err := games.DefaultManager.AcquireHintPurchase(cb.ChatId, cb.SenderUserId, func(p games.HintPurchase) error {
+		purchase, err := games.DefaultManager.AcquireHintPurchaseForGame(cb.ChatId, cb.SenderUserId, gameID, func(p games.HintPurchase) error {
 			var spendErr error
 			cost, spendErr = spendWordGridHintCoins(cb.ChatId, cb.SenderUserId, p.GameID, p.AttemptID, p.Slot)
 			return spendErr
@@ -611,12 +618,17 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 		return nil
 	}
 
-	if data == "wg_end" {
+	if strings.HasPrefix(data, "wg_end:") {
+		gameID, current := wordGridCallbackGameID(cb.ChatId, strings.TrimPrefix(data, "wg_end:"))
+		if !current {
+			_ = cb.Answer(c, "This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
 		if !isGroupAdminUserID(c, cb.ChatId, cb.SenderUserId) && !games.DefaultManager.IsStarter(cb.ChatId, cb.SenderUserId) {
 			_ = cb.Answer(c, "⛔ Only admins or the round starter can end this round.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		summary, ok := games.DefaultManager.EndGame(cb.ChatId)
+		summary, ok := games.DefaultManager.EndGameForGame(cb.ChatId, gameID)
 		if !ok || summary == nil {
 			_ = cb.Answer(c, "🏁 This round has already ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 			return nil
@@ -627,8 +639,13 @@ func wordGridCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQue
 		return nil
 	}
 
-	if data == "wg_refresh" {
-		summary, oldBoardMsgID, acquiredAt, remaining, ok := games.DefaultManager.TryAcquireGridCommand(cb.ChatId, wordGridCommandCooldown)
+	if strings.HasPrefix(data, "wg_refresh:") {
+		gameID, current := wordGridCallbackGameID(cb.ChatId, strings.TrimPrefix(data, "wg_refresh:"))
+		if !current {
+			_ = cb.Answer(c, "This round has ended.", &gotdbot.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
+		summary, oldBoardMsgID, acquiredAt, remaining, ok := games.DefaultManager.TryAcquireGridCommandForGame(cb.ChatId, gameID, wordGridCommandCooldown)
 		if !ok {
 			if remaining > 0 {
 				secs := int(remaining.Seconds()) + 1
@@ -879,7 +896,7 @@ func editWordGridBoardCaptionOnly(c *gotdbot.Client, summary *games.RoundSummary
 	}
 
 	caption := formatWordGridBoardHTML(summary)
-	markup := wordGridBoardKeyboardForClient(c)
+	markup := wordGridBoardKeyboardForClient(c, summary.GameID)
 	if summary.BoardIsText {
 		_, err := c.EditMessageText(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
@@ -914,7 +931,7 @@ func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keep
 	caption := formatWordGridBoardHTML(summary)
 	var markup gotdbot.ReplyMarkup
 	if keepButton {
-		markup = wordGridBoardKeyboardForClient(c)
+		markup = wordGridBoardKeyboardForClient(c, summary.GameID)
 	}
 
 	if summary.BoardIsText {
@@ -967,23 +984,33 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 	})
 }
 
-func wordGridBoardKeyboardForClient(c *gotdbot.Client) *gotdbot.ReplyMarkupInlineKeyboard {
+func wordGridBoardKeyboardForClient(c *gotdbot.Client, gameID string) *gotdbot.ReplyMarkupInlineKeyboard {
 	_, botUsername := botIdentity(c)
-	return wordGridBoardKeyboard(botUsername)
+	return wordGridBoardKeyboard(botUsername, wordGridCallbackNonce(gameID))
 }
 
-func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboard {
+func wordGridCallbackNonce(gameID string) string {
+	sum := sha256.Sum256([]byte(gameID))
+	return hex.EncodeToString(sum[:6])
+}
+
+func wordGridCallbackGameID(chatID int64, nonce string) (string, bool) {
+	gameID := games.DefaultManager.GetActiveGameID(chatID)
+	return gameID, gameID != "" && nonce != "" && wordGridCallbackNonce(gameID) == nonce
+}
+
+func wordGridBoardKeyboard(botUsername, nonce string) *gotdbot.ReplyMarkupInlineKeyboard {
 	return &gotdbot.ReplyMarkupInlineKeyboard{
 		Rows: [][]gotdbot.InlineKeyboardButton{
 			{
 				{
 					Text:  "ʜɪɴᴛ",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_hint")},
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_hint:" + nonce)},
 					Style: gotdbot.ButtonStylePrimary{},
 				},
 				{
 					Text:  "ʀᴇꜰʀᴇsʜ",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh")},
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_refresh:" + nonce)},
 					Style: gotdbot.ButtonStyleDefault{},
 				},
 			},
@@ -995,7 +1022,7 @@ func wordGridBoardKeyboard(botUsername string) *gotdbot.ReplyMarkupInlineKeyboar
 				},
 				{
 					Text:  "ᴇɴᴅ ɢᴀᴍᴇ",
-					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end")},
+					Type:  &gotdbot.InlineKeyboardButtonTypeCallback{Data: []byte("wg_end:" + nonce)},
 					Style: gotdbot.ButtonStyleDanger{},
 				},
 			},

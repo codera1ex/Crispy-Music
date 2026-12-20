@@ -62,10 +62,11 @@ func TestWordGridGuessRoutingIsolationAndPriority(t *testing.T) {
 		t.Fatalf("expected routeDaily in group when only daily is active, got %v", got)
 	}
 
-	if _, err := gm.StartGame(grpChatID, nil); err != nil {
+	groupGame, err := gm.StartGame(grpChatID, nil)
+	if err != nil {
 		t.Fatalf("StartGame failed: %v", err)
 	}
-	gm.SetBoardMessageID(grpChatID, 999001)
+	gm.SetBoardMessageID(grpChatID, groupGame.GameID, 999001)
 	if got := resolveWordGridGuessRouteWithManagers(duelMgr, gm, dm, grpChatID, userID, now); got != routeGroup {
 		t.Fatalf("expected routeGroup to take priority over routeDaily, got %v", got)
 	}
@@ -170,7 +171,7 @@ func TestDailyConcurrentGuessCancelAndHasActiveRace(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 20; i++ {
 			_ = dm.HasActiveSessionInChat(uid, chatID, now)
-			dm.SetBoardMessageID(uid, int64(100+i))
+			dm.SetBoardMessageID(uid, res.DateIST, res.AttemptID, int64(100+i))
 		}
 	}()
 	go func() {
@@ -183,10 +184,11 @@ func TestDailyConcurrentGuessCancelAndHasActiveRace(t *testing.T) {
 func TestTryAcquireGridCommandPreservesEditSeq(t *testing.T) {
 	gm := games.NewGameManager(5*time.Minute, 0)
 	chatID := int64(-100888999)
-	if _, err := gm.StartGameWithStarter(chatID, 42, nil); err != nil {
+	game, err := gm.StartGameWithStarter(chatID, 42, nil)
+	if err != nil {
 		t.Fatalf("StartGameWithStarter failed: %v", err)
 	}
-	gm.SetBoardMessage(chatID, 555001, false)
+	gm.SetBoardMessage(chatID, game.GameID, 555001, false)
 	if !gm.IsStarter(chatID, 42) {
 		t.Fatal("expected starterID=42 to be set atomically")
 	}
@@ -229,10 +231,11 @@ func TestDailyCancelIsolationAndStaleCallbackRejection(t *testing.T) {
 	const grpChat = int64(-1008001)
 
 	// 1. Start in DM and record BoardMsgID=101; group cancel must NOT cancel DM session.
-	if _, err := dm.StartOrResumeDaily(ctx, uid, "IsoUser", dmChat); err != nil {
+	res, err := dm.StartOrResumeDaily(ctx, uid, "IsoUser", dmChat)
+	if err != nil {
 		t.Fatalf("StartOrResumeDaily(DM) failed: %v", err)
 	}
-	dm.SetBoardMessageID(uid, 101)
+	dm.SetBoardMessageID(uid, res.DateIST, res.AttemptID, 101)
 	if dm.CancelSessionInChat(uid, grpChat) {
 		t.Fatal("group /enddaily must not cancel a DM Daily session")
 	}
@@ -241,10 +244,11 @@ func TestDailyCancelIsolationAndStaleCallbackRejection(t *testing.T) {
 	}
 
 	// 2. Resume in group with BoardMsgID=202; DM cancel must NOT cancel group session.
-	if _, err := dm.StartOrResumeDaily(ctx, uid, "IsoUser", grpChat); err != nil {
+	res, err = dm.StartOrResumeDaily(ctx, uid, "IsoUser", grpChat)
+	if err != nil {
 		t.Fatalf("StartOrResumeDaily(group) failed: %v", err)
 	}
-	prev := dm.SetBoardMessageID(uid, 202)
+	prev := dm.SetBoardMessageID(uid, res.DateIST, res.AttemptID, 202)
 	if prev != 101 {
 		t.Fatalf("expected prevBoardMsgID=101, got %d", prev)
 	}
@@ -343,10 +347,11 @@ func TestDailyStartResultSnapshotAndConcurrentGridMediaRace(t *testing.T) {
 
 	// Concurrent /grid + SetBoardMessage + IsBoardEditCurrent must never deadlock.
 	gm := games.NewGameManager(5*time.Minute, 0)
-	if _, err := gm.StartGameWithStarter(chatID, uid, nil); err != nil {
+	game, err := gm.StartGameWithStarter(chatID, uid, nil)
+	if err != nil {
 		t.Fatalf("StartGameWithStarter failed: %v", err)
 	}
-	gm.SetBoardMessage(chatID, 1, false)
+	gm.SetBoardMessage(chatID, game.GameID, 1, false)
 	var gridWg sync.WaitGroup
 	gridWg.Add(2)
 	go func() {
@@ -356,7 +361,7 @@ func TestDailyStartResultSnapshotAndConcurrentGridMediaRace(t *testing.T) {
 			if ok && s != nil {
 				mediaMu := getWordGridMediaLock(chatID)
 				mediaMu.Lock()
-				gm.SetBoardMessage(chatID, int64(100+i), false)
+				gm.SetBoardMessage(chatID, game.GameID, int64(100+i), false)
 				mediaMu.Unlock()
 				gm.RefundGridCommand(chatID, acq)
 			}

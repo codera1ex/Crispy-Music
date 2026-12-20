@@ -54,6 +54,7 @@ type DailyAttempt struct {
 
 // DailySession holds an active in-progress personal Daily Challenge puzzle.
 type DailySession struct {
+	AttemptID      string
 	DateIST        string
 	UserID         int64
 	UserName       string
@@ -118,6 +119,7 @@ func (s *DailyBoardRenderState) ToRoundSummary() *RoundSummary {
 
 // DailyStartResult is an immutable snapshot returned when a user runs /daily.
 type DailyStartResult struct {
+	AttemptID        string
 	AlreadyCompleted bool
 	Attempt          *DailyAttempt
 	Rank             int
@@ -495,6 +497,7 @@ func (m *DailyManager) StartOrResumeDaily(ctx context.Context, userID int64, use
 		m.firstStartedAt[key] = firstStart
 	}
 	sess := &DailySession{
+		AttemptID:      bson.NewObjectID().Hex(),
 		DateIST:        dateIST,
 		UserID:         userID,
 		UserName:       userName,
@@ -517,6 +520,7 @@ func buildDailyStartResultLocked(sess *DailySession, now time.Time, resumed bool
 		totalTargets = len(sess.Game.TargetOrder)
 	}
 	return &DailyStartResult{
+		AttemptID:    sess.AttemptID,
 		Countdown:    DailyCountdownIST(now),
 		DateIST:      sess.DateIST,
 		TargetsFound: sess.TargetsFound,
@@ -615,21 +619,20 @@ func buildDailyRenderStateLocked(sess *DailySession) *DailyBoardRenderState {
 }
 
 // SetBoardMessageID records the latest board message ID for userID's active Daily Challenge.
-func (m *DailyManager) SetBoardMessageID(userID, msgID int64) int64 {
-	prev, _ := m.SetBoardMessageIDWithSnapshot(userID, msgID)
+func (m *DailyManager) SetBoardMessageID(userID int64, dateIST, attemptID string, msgID int64) int64 {
+	prev, _ := m.SetBoardMessageIDWithSnapshot(userID, dateIST, attemptID, msgID)
 	return prev
 }
 
 // SetBoardMessageIDWithSnapshot records msgID on userID's active Daily Challenge and returns
 // the previous board message ID alongside an immutable render snapshot.
-func (m *DailyManager) SetBoardMessageIDWithSnapshot(userID, msgID int64) (int64, *DailyBoardRenderState) {
-	if m == nil || userID <= 0 || msgID == 0 {
+func (m *DailyManager) SetBoardMessageIDWithSnapshot(userID int64, dateIST, attemptID string, msgID int64) (int64, *DailyBoardRenderState) {
+	if m == nil || userID <= 0 || dateIST == "" || attemptID == "" || msgID == 0 {
 		return 0, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	dateIST := DailyDateIST(m.nowFn())
-	if sess := m.sessions[dailyAttemptKey(dateIST, userID)]; sess != nil {
+	if sess := m.sessions[dailyAttemptKey(dateIST, userID)]; sess != nil && sess.AttemptID == attemptID {
 		prev := sess.BoardMsgID
 		sess.BoardMsgID = msgID
 		return prev, buildDailyRenderStateLocked(sess)

@@ -275,7 +275,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		})
 	}
 	if msg != nil && msg.Id != 0 {
-		prevMsgID, latestState := dm.SetBoardMessageIDWithSnapshot(uid, msg.Id)
+		prevMsgID, latestState := dm.SetBoardMessageIDWithSnapshot(uid, res.DateIST, res.AttemptID, msg.Id)
 		if prevMsgID != 0 && prevMsgID != msg.Id {
 			_, _ = c.EditMessageReplyMarkup(m.ChatId, prevMsgID, nil)
 		}

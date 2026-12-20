@@ -28,9 +28,11 @@ type NotifyStore interface {
 }
 
 type notifySubDoc struct {
-	ChatID    int64     `bson:"chat_id"`
-	UserID    int64     `bson:"user_id"`
-	CreatedAt time.Time `bson:"created_at"`
+	ID         bson.ObjectID `bson:"_id"`
+	ChatID     int64         `bson:"chat_id"`
+	UserID     int64         `bson:"user_id"`
+	Generation string        `bson:"generation"`
+	CreatedAt  time.Time     `bson:"created_at"`
 }
 
 // MongoNotifyStore implements NotifyStore backed by MongoDB (with in-memory fallback when db == nil).
@@ -95,7 +97,10 @@ func (s *MongoNotifyStore) Subscribe(ctx context.Context, chatID, userID int64) 
 		ctx,
 		bson.M{"chat_id": chatID, "user_id": userID},
 		bson.M{
-			"$set": bson.M{"created_at": time.Now().UTC()},
+			"$set": bson.M{
+				"created_at": time.Now().UTC(),
+				"generation": bson.NewObjectID().Hex(),
+			},
 			"$setOnInsert": bson.M{
 				"chat_id": chatID,
 				"user_id": userID,
@@ -143,21 +148,44 @@ func (s *MongoNotifyStore) PopSubscribers(ctx context.Context, chatID int64) ([]
 		return out, nil
 	}
 
-	cur, err := s.coll.Find(ctx, bson.M{"chat_id": chatID})
+	return popNotifyDocs(ctx, chatID,
+		func(ctx context.Context, chatID int64) ([]notifySubDoc, error) {
+			cur, err := s.coll.Find(ctx, bson.M{"chat_id": chatID})
+			if err != nil {
+				return nil, err
+			}
+			var docs []notifySubDoc
+			allErr := cur.All(ctx, &docs)
+			closeErr := cur.Close(ctx)
+			if allErr != nil {
+				return nil, allErr
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+			return docs, nil
+		},
+		func(ctx context.Context, chatID int64, docs []notifySubDoc) error {
+			_, err := s.coll.DeleteMany(ctx, notifyDeleteFilter(chatID, docs))
+			return err
+		},
+	)
+}
+
+type notifyFindFunc func(context.Context, int64) ([]notifySubDoc, error)
+type notifyDeleteFunc func(context.Context, int64, []notifySubDoc) error
+
+func popNotifyDocs(ctx context.Context, chatID int64, find notifyFindFunc, deleteRows notifyDeleteFunc) ([]int64, error) {
+	docs, err := find(ctx, chatID)
 	if err != nil {
 		return nil, err
 	}
-	var docs []notifySubDoc
-	if err := cur.All(ctx, &docs); err != nil {
-		_ = cur.Close(ctx)
-		return nil, err
-	}
-	_ = cur.Close(ctx)
 	if len(docs) == 0 {
 		return nil, nil
 	}
-	_, _ = s.coll.DeleteMany(ctx, bson.M{"chat_id": chatID})
-
+	if err := deleteRows(ctx, chatID, docs); err != nil {
+		return nil, err
+	}
 	out := make([]int64, 0, len(docs))
 	for _, d := range docs {
 		if d.UserID > 0 {
@@ -165,4 +193,18 @@ func (s *MongoNotifyStore) PopSubscribers(ctx context.Context, chatID int64) ([]
 		}
 	}
 	return out, nil
+}
+
+func notifyDeleteFilter(chatID int64, docs []notifySubDoc) bson.M {
+	rows := make(bson.A, 0, len(docs))
+	for _, d := range docs {
+		row := bson.M{"_id": d.ID}
+		if d.Generation == "" {
+			row["generation"] = bson.M{"$exists": false}
+		} else {
+			row["generation"] = d.Generation
+		}
+		rows = append(rows, row)
+	}
+	return bson.M{"chat_id": chatID, "$or": rows}
 }

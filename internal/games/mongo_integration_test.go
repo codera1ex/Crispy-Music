@@ -216,10 +216,11 @@ func TestStandaloneMongoEconomyAndGameSuite(t *testing.T) {
 			t.Fatal(err)
 		}
 		gm := games.NewGameManager(0, 0)
-		if _, err := gm.StartGame(chatID, nil); err != nil {
+		game, err := gm.StartGame(chatID, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		gm.SetBoardMessage(chatID, 1, false)
+		gm.SetBoardMessage(chatID, game.GameID, 1, false)
 
 		p1, err := gm.AcquireHintPurchase(chatID, uid, func(p games.HintPurchase) error {
 			_, spendErr := eco.Spend(ctx, economy.SpendRequest{
