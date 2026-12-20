@@ -18,6 +18,24 @@ from main import create_app
 
 
 @pytest.mark.asyncio
+async def test_session_start_rolls_back_client_when_calls_fail() -> None:
+    class FailingCalls(FakeCalls):
+        async def start(self) -> None:
+            self.started = True
+            raise RuntimeError("calls startup failed")
+
+    client = FakeClient()
+    calls = FailingCalls()
+    entry = AssistantEntry(id="assistant-1", session_string="session")
+    pool = SessionPool(api_id=1, api_hash="hash", entries=[entry], client_factory=lambda *_: (client, calls))
+    with pytest.raises(RuntimeError, match="calls startup failed"):
+        await pool.ensure_started(entry)
+    assert not entry.started
+    assert not client.started
+    assert not calls.started
+
+
+@pytest.mark.asyncio
 async def test_participant_event_retries_until_lease_commits() -> None:
     requests = []
 

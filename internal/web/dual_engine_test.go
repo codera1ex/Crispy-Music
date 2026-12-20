@@ -452,16 +452,15 @@ func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
 		t.Fatalf("expected rejoin webhook to cancel grace timer")
 	}
 
-	// Simulate grace expiration cleanup.
-	handleEmptyVCGraceExpired(chatID)
-	if room.ChatCache.GetAutoplay(chatID) {
-		t.Fatalf("expected autoplay disabled on empty VC grace expiry")
+	// A rejoin must leave the session and autoplay intact.
+	if !room.ChatCache.GetAutoplay(chatID) {
+		t.Fatal("rejoin disabled autoplay")
 	}
-	if _, eff, _ := mgr.Current(ctx, chatID); eff != session.EngineNone {
-		t.Fatalf("expected session released on empty VC grace expiry, got %s", eff)
+	if _, eff, _ := mgr.Current(ctx, chatID); eff != session.EngineVCAssistant {
+		t.Fatalf("rejoin lost session: %s", eff)
 	}
-	if len(notices) != 1 {
-		t.Fatalf("expected 1 empty VC status notice posted, got %d", len(notices))
+	if len(notices) != 0 {
+		t.Fatal("unexpected empty VC notice after rejoin")
 	}
 }
 
@@ -942,7 +941,7 @@ func TestAssistantBannedAutoUnbanAndAdminNotifyCooldown(t *testing.T) {
 	noticeMu.Lock()
 	gotNotices := append([]string(nil), notices...)
 	noticeMu.Unlock()
-	if len(gotNotices) != 2 || !strings.Contains(gotNotices[0], "ᴜɴʙᴀɴɴᴇᴅ") || !strings.Contains(gotNotices[1], "@crispy_assistant") {
+	if len(gotNotices) != 2 || !strings.Contains(gotNotices[0], "á´œÉ´Ê™á´€É´É´á´‡á´…") || !strings.Contains(gotNotices[1], "@crispy_assistant") {
 		t.Fatalf("unexpected ban/unban notices: %+v", gotNotices)
 	}
 
@@ -1037,7 +1036,7 @@ func TestBannedAssistantFreshInviteExpiredFallsBackToMiniAppRoom(t *testing.T) {
 	noticeMu.Lock()
 	gotNotices := append([]string(nil), notices...)
 	noticeMu.Unlock()
-	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ") {
+	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "á´€ssÉªsá´›á´€É´á´› Ê™á´€É´É´á´‡á´…") {
 		t.Fatalf("expected banned assistant notice, got %+v", gotNotices)
 	}
 }

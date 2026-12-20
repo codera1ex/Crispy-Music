@@ -14,13 +14,13 @@ import (
 )
 
 type ChatMessage struct {
-	ID        string `json:"id"`
-	UserID    int64  `json:"userId"`
-	Sender    string `json:"sender"`
-	PhotoURL  string `json:"photoUrl,omitempty"`
-	Text      string `json:"text"`
-	Timestamp int64  `json:"timestamp"` // epoch ms
-	IsAdmin   bool   `json:"isAdmin"`
+	ID            string `json:"id"`
+	UserID        int64  `json:"userId"`
+	Sender        string `json:"sender"`
+	PhotoURL      string `json:"photoUrl,omitempty"`
+	Text          string `json:"text"`
+	Timestamp     int64  `json:"timestamp"` // epoch ms
+	IsAdmin       bool   `json:"isAdmin"`
 	Edited        bool   `json:"edited,omitempty"`
 	EditedAt      int64  `json:"editedAt,omitempty"`
 	ReplyToID     string `json:"replyToId,omitempty"`
@@ -194,11 +194,19 @@ func (c *ChatCacher) RemoveCurrentSong(chatID int64) *utils.PlayerCache {
 //
 // The queue order of all remaining tracks is preserved.
 func (c *ChatCacher) RemoveTrack(chatID int64, index int) bool {
+	return c.RemoveTrackIfID(chatID, index, "")
+}
+
+// RemoveTrackIfID checks the displayed identity while holding the queue lock.
+func (c *ChatCacher) RemoveTrackIfID(chatID int64, index int, trackID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	data, ok := c.chatCache[chatID]
 	if !ok || index < 0 || index >= len(data.Queue) {
+		return false
+	}
+	if trackID != "" && (data.Queue[index] == nil || data.Queue[index].TrackID != trackID) {
 		return false
 	}
 
@@ -262,6 +270,18 @@ func (c *ChatCacher) ClearChat(chatID int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.chatCache, chatID)
+}
+
+// ClearPlayback removes playback state while retaining room chat and rate limits.
+func (c *ChatCacher) ClearPlayback(chatID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if data := c.chatCache[chatID]; data != nil {
+		data.Queue = nil
+		data.Autoplay = false
+		data.RecommendationSeed = ""
+		data.Recommendations = nil
+	}
 }
 
 // GetQueueLength returns the number of queued tracks.

@@ -124,12 +124,17 @@ func removeHandler(c *td.Client, m *td.Message) error {
 	})
 
 	var removedTitles []string
+	var removedPositions []int
 	for _, t := range sortedTracks {
-		if queue[t] != nil {
+		if queue[t] != nil && queue[t].TrackID != "" && room.ChatCache.RemoveTrackIfID(chatID, t, queue[t].TrackID) {
 			removedTitles = append(removedTitles, queue[t].Name)
+			removedPositions = append(removedPositions, t)
 		}
-		room.ChatCache.RemoveTrack(chatID, t)
 	}
+	if len(removedTitles) == 0 {
+		return sendRemoveCard(c, chatID, "⚠ <b>Queue changed</b> · Refresh the queue and try again.")
+	}
+	sortedTracks = removedPositions
 
 	web.HubInstance.BroadcastRoomState(c, chatID)
 	callerMention := formatUserMention(m.SenderID(), firstName(c, m))

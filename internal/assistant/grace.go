@@ -21,9 +21,11 @@ const (
 type GraceExpireFunc func(chatID int64)
 
 type graceEntry struct {
-	timer      *time.Timer
-	generation uint64
-	startedAt  time.Time
+	timer         *time.Timer
+	generation    uint64
+	startedAt     time.Time
+	onOwnedExpire func(uint64)
+	fired         bool
 }
 
 // GraceManager manages per-chat empty Voice Chat grace timers (default 35s).
@@ -94,6 +96,11 @@ func (g *GraceManager) IsPending(chatID int64) bool {
 // If vcActive is true and listenerCount == 0, starts the 35s countdown (if not already running).
 // If listenerCount > 0 or !vcActive, immediately cancels any running grace timer.
 func (g *GraceManager) OnParticipantCount(chatID int64, listenerCount int, vcActive bool) bool {
+	return g.OnParticipantCountOwned(chatID, listenerCount, vcActive, nil)
+}
+
+// OnParticipantCountOwned retains the timer ticket until the owner claims it.
+func (g *GraceManager) OnParticipantCountOwned(chatID int64, listenerCount int, vcActive bool, onExpire func(uint64)) bool {
 	if !vcActive || listenerCount > 0 {
 		return g.Cancel(chatID)
 	}
@@ -107,8 +114,9 @@ func (g *GraceManager) OnParticipantCount(chatID int64, listenerCount int, vcAct
 	g.nextGen++
 	gen := g.nextGen
 	entry := &graceEntry{
-		generation: gen,
-		startedAt:  time.Now(),
+		generation:    gen,
+		startedAt:     time.Now(),
+		onOwnedExpire: onExpire,
 	}
 	g.entries[chatID] = entry
 	d := g.duration
@@ -126,6 +134,21 @@ func (g *GraceManager) OnParticipantCount(chatID int64, listenerCount int, vcAct
 		timer.Stop()
 	}
 	g.mu.Unlock()
+	return true
+}
+
+// ClaimExpired rejects tickets canceled or replaced while the callback was running.
+func (g *GraceManager) ClaimExpired(chatID int64, gen uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry, ok := g.entries[chatID]
+	if !ok || entry.generation != gen || !entry.fired {
+		return false
+	}
+	if entry.timer != nil {
+		entry.timer.Stop()
+	}
+	delete(g.entries, chatID)
 	return true
 }
 
@@ -153,6 +176,13 @@ func (g *GraceManager) fire(chatID int64, gen uint64) {
 	entry, ok := g.entries[chatID]
 	if !ok || entry.generation != gen {
 		g.mu.Unlock()
+		return
+	}
+	if entry.onOwnedExpire != nil {
+		entry.fired = true
+		fn := entry.onOwnedExpire
+		g.mu.Unlock()
+		fn(gen)
 		return
 	}
 	delete(g.entries, chatID)

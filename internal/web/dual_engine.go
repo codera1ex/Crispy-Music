@@ -72,7 +72,7 @@ var (
 )
 
 func init() {
-	EmptyVCGrace = assistant.NewGraceManager(config.VCGracePeriod, handleEmptyVCGraceExpired)
+	EmptyVCGrace = assistant.NewGraceManager(config.VCGracePeriod, nil)
 }
 
 const activeWebListenerHeartbeatWindow = 45 * time.Second
@@ -528,7 +528,7 @@ func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64, 
 	activeRoom.nextTracks = nil
 	activeRoom.autoplaySeed = nil
 	if clearQueue {
-		room.ChatCache.ClearChat(chatID)
+		room.ChatCache.ClearPlayback(chatID)
 	}
 	activeRoom.mu.Unlock()
 
@@ -1359,45 +1359,68 @@ func vcControlActive(chatID int64) (assistantID string, drv assistant.Driver, ok
 	return aid, pool.Driver(), pool.Driver() != nil && aid != ""
 }
 
-func handleEmptyVCGraceExpired(chatID int64) {
-	room.ChatCache.SetAutoplay(chatID, false)
+// onVCParticipantsLocked binds the grace timer to this playback owner.
+func onVCParticipantsLocked(r *RoomState, chatID int64, count int) {
+	handle, gen, aid := r.leaseHandle, r.playbackGen, r.assistantID
+	active := r.activeEngine == session.EngineVCAssistant && handle != nil && aid != ""
+	token := ""
+	if handle != nil {
+		token = handle.LeaseToken
+	}
+	if r.vcGracePlaybackGen != gen || r.vcGraceLease != token {
+		EmptyVCGrace.Cancel(chatID)
+		r.vcGracePlaybackGen, r.vcGraceLease = gen, token
+	}
+	EmptyVCGrace.OnParticipantCountOwned(chatID, count, active, func(ticket uint64) {
+		handleEmptyVCGraceExpired(chatID, ticket, handle, gen, aid)
+	})
+}
 
-	activeRoom := Manager.getOrCreate(nil, chatID)
-	activeRoom.mu.Lock()
-	bot := activeRoom.BotClient
-	engine := activeRoom.activeEngine
-	aid := activeRoom.assistantID
-	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
-	activeRoom.mu.Unlock()
-
-	if engine != session.EngineVCAssistant {
+func handleEmptyVCGraceExpired(chatID int64, ticket uint64, handle *session.LeaseHandle, gen uint64, aid string) {
+	r := Manager.getOrCreate(nil, chatID)
+	r.mu.Lock()
+	valid := handle != nil && r.leaseHandle != nil && r.leaseHandle.LeaseToken == handle.LeaseToken &&
+		r.playbackGen == gen && r.activeEngine == session.EngineVCAssistant && r.assistantID == aid
+	bot := r.BotClient
+	r.mu.Unlock()
+	if !valid {
+		EmptyVCGrace.ClaimExpired(chatID, ticket)
 		return
 	}
-
-	pool := assistant.DefaultPool()
-	if aid == "" {
-		aid = pool.ActiveAssistantForChat(chatID)
+	drv := assistant.DefaultPool().Driver()
+	count, err := 0, errors.New("VC driver unavailable")
+	if drv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		count, err = drv.ParticipantCount(ctx, aid, chatID)
+		cancel()
 	}
-	log.Info("[VC] Empty VC grace timer expired; leaving call", "chat_id", chatID, "assistant_id", aid, "engine", engine, "grace_seconds", int(EmptyVCGrace.Duration().Seconds()))
-	if handle == nil {
+	stopped := Manager.stopOwnedIf(bot, chatID, handle, gen, func() bool {
+		if !EmptyVCGrace.ClaimExpired(chatID, ticket) {
+			return false
+		}
+		if err != nil || count > 0 || r.activeEngine != session.EngineVCAssistant {
+			return false
+		}
+		room.ChatCache.SetAutoplay(chatID, false)
+		return true
+	})
+	if !stopped {
+		EmptyVCGrace.ClaimExpired(chatID, ticket)
+		if err != nil {
+			log.Warn("[VC] Could not recheck empty voice chat", "chat_id", chatID, "error", err)
+		}
 		return
 	}
-	Manager.stopOwned(bot, chatID, handle, gen)
-
-	notice := fmt.Sprintf(
-		"🔇 <b>ᴠᴏɪᴄᴇ ᴄʜᴀᴛ ᴇᴍᴘᴛʏ</b>\n\n"+
-			"<pre>No listeners stayed in Voice Chat for %ds.\n"+
-			"Autoplay stopped and the assistant left the call.</pre>",
-		int(EmptyVCGrace.Duration().Seconds()),
-	)
+	notice := fmt.Sprintf("🔇 <b>ᴠᴏɪᴄᴇ ᴄʜᴀᴛ ᴇᴍᴘᴛʏ</b>\n\n<pre>No listeners stayed in Voice Chat for %ds.\nAutoplay stopped and the assistant left the call.</pre>", int(EmptyVCGrace.Duration().Seconds()))
 	sendGroupNotice(bot, chatID, notice, nil)
 }
 
-// HandleVCParticipantUpdate routes participant count updates into the 35s empty-VC grace timer.
+// HandleVCParticipantUpdate routes participant count updates into the empty-VC grace timer.
 func HandleVCParticipantUpdate(chatID int64, participantCount int) {
-	eff, _ := activeEngineForChat(chatID)
-	vcActive := eff == session.EngineVCAssistant
-	EmptyVCGrace.OnParticipantCount(chatID, participantCount, vcActive)
+	r := Manager.getOrCreate(nil, chatID)
+	r.mu.Lock()
+	onVCParticipantsLocked(r, chatID, participantCount)
+	r.mu.Unlock()
 }
 
 func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
@@ -1474,7 +1497,7 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 				activeRoom.handoverPending = false
 			}
 		}
-		EmptyVCGrace.OnParticipantCount(evt.ChatID, evt.ParticipantCount, true)
+		onVCParticipantsLocked(activeRoom, evt.ChatID, evt.ParticipantCount)
 		activeRoom.mu.Unlock()
 		if becameMuted && HubInstance.CountActiveMusicListeners(evt.ChatID) > 0 {
 			handoffToMiniAppOwned(bot, evt.ChatID, handle, evt.PlaybackGeneration)

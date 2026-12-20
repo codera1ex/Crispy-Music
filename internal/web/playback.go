@@ -125,8 +125,20 @@ func playNextForTrack(bot *td.Client, chatID int64, fromTrackID string) error {
 }
 
 func playNextForOwnedTrack(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64) error {
+	return playNextForPlayback(bot, chatID, fromTrackID, owner, gen, nil)
+}
+
+func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64, timerGen *uint64) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if timerGen != nil && activeRoom.trackTimerGen != *timerGen {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+	if gen != 0 && activeRoom.playbackGen != gen {
+		activeRoom.mu.Unlock()
+		return nil
+	}
 	if owner != nil && (activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != owner.LeaseToken || activeRoom.playbackGen != gen) {
 		activeRoom.mu.Unlock()
 		return nil
@@ -142,9 +154,13 @@ func playNextForOwnedTrack(bot *td.Client, chatID int64, fromTrackID string, own
 		activeRoom.mu.Unlock()
 		return nil
 	}
-	if fromTrackID != "" && activeRoom.lastFinishedTrackID == fromTrackID && time.Since(activeRoom.lastFinishedAt) < 15*time.Second {
+	if fromTrackID != "" && activeRoom.hasFinishedGen && activeRoom.lastFinishedGen == activeRoom.playbackGen {
 		activeRoom.mu.Unlock()
 		return nil
+	}
+	if fromTrackID != "" {
+		activeRoom.hasFinishedGen = true
+		activeRoom.lastFinishedGen = activeRoom.playbackGen
 	}
 
 	activeRoom.isTransitioning = true
@@ -279,7 +295,9 @@ func (r *RoomState) selectUpNext(chatID int64, index int, trackID string) bool {
 	if next == nil || next.TrackID != trackID {
 		return false
 	}
-	r.nextTracks = r.nextTracks[index+1:]
+	copy(r.nextTracks[index:], r.nextTracks[index+1:])
+	r.nextTracks[len(r.nextTracks)-1] = nil
+	r.nextTracks = r.nextTracks[:len(r.nextTracks)-1]
 	room.ChatCache.AddSongToFront(chatID, next)
 	return true
 }
@@ -540,7 +558,7 @@ func handleNoSong(bot *td.Client, chatID int64) error {
 	activeRoom.isTransitioning = false
 	activeRoom.vcStreamActive = false
 	disk.SetPlaying(chatID, "")
-	room.ChatCache.ClearChat(chatID)
+	room.ChatCache.ClearPlayback(chatID)
 
 	if shouldLinger {
 		activeRoom.cancelLingerTimerLocked()
@@ -693,15 +711,20 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			return nil
 		}
 		if err != nil || song.FilePath == "" {
+			activeRoom.mu.Lock()
+			current := room.ChatCache.GetPlayingTrack(chatID)
+			if activeRoom.playbackGen != gen || current == nil || current.TrackID != song.TrackID {
+				activeRoom.mu.Unlock()
+				return nil
+			}
+			activeRoom.isTransitioning = false
+			activeRoom.mu.Unlock()
 			if reply != nil && reply.Id != 0 {
 				_, _ = reply.EditText(bot, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			} else if bot != nil {
 				_, _ = bot.SendMessage(chatID, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.SendMessageOpts{ParseMode: "HTML"})
 			}
-			activeRoom.mu.Lock()
-			activeRoom.isTransitioning = false
-			activeRoom.mu.Unlock()
-			return playNextForTrack(bot, chatID, song.TrackID)
+			return playNextForOwnedTrack(bot, chatID, song.TrackID, currentLease, gen)
 		}
 	}
 	release := disk.Hold(song.FilePath)
@@ -760,9 +783,13 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 				_, _ = reply.EditText(bot, "⚠ <b>Voice Chat Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
 			}
 			activeRoom.mu.Lock()
+			if activeRoom.playbackGen != gen || activeRoom.currentTrackID != song.TrackID {
+				activeRoom.mu.Unlock()
+				return nil
+			}
 			activeRoom.isTransitioning = false
 			activeRoom.mu.Unlock()
-			return playNextForTrack(bot, chatID, song.TrackID)
+			return playNextForOwnedTrack(bot, chatID, song.TrackID, currentLease, gen)
 		}
 		log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", song.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "queue_transition_ms", time.Since(tStart).Milliseconds())
 		if currentLease != nil {

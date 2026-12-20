@@ -1,10 +1,10 @@
 package web
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
-	"github.com/codera1ex/crispy-music/internal/utils"
 	"context"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/utils"
 	"testing"
 )
 
@@ -52,13 +52,13 @@ func TestSelectUpNextKeepsQueuePriorityAndCollectionRemainder(t *testing.T) {
 		t.Fatal("failed to select a prepared track by its current index and ID")
 	}
 	queue := room.ChatCache.GetQueue(chatID)
-	if len(queue) != 3 || queue[1].TrackID != "selected" || queue[2].TrackID != "queued" || len(activeRoom.nextTracks) != 1 || activeRoom.nextTracks[0].TrackID != "last" {
+	if len(queue) != 3 || queue[1].TrackID != "selected" || queue[2].TrackID != "queued" || len(activeRoom.nextTracks) != 2 || activeRoom.nextTracks[0].TrackID != "first" || activeRoom.nextTracks[1].TrackID != "last" {
 		t.Fatalf("selecting Up next changed the wrong tracks: queue=%+v prepared=%+v", queue, activeRoom.nextTracks)
 	}
 	if !activeRoom.selectUpNext(chatID, 1, "queued") || room.ChatCache.GetQueue(chatID)[1].TrackID != "queued" {
 		t.Fatal("queued track did not move to the front")
 	}
-	for _, want := range []string{"queued", "selected", "last"} {
+	for _, want := range []string{"queued", "selected", "first", "last"} {
 		room.ChatCache.RemoveCurrentSong(chatID)
 		if next := activeRoom.nextQueuedOrPrepared(chatID); next == nil || next.TrackID != want {
 			t.Fatalf("next track = %+v, want %q", next, want)
