@@ -24,6 +24,12 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
+const downloadingCardHTML = "📥 <b>Downloading your track...</b>\n\n" +
+	"<blockquote>Progress : 0.00%\n" +
+	"Speed    : 0.00 B/s\n" +
+	"Eta      : --:--\n" +
+	"Elapsed  : 0s</blockquote>"
+
 func playHandler(c *td.Client, m *td.Message) error {
 	if !playMode(c, m) {
 		return td.EndGroups
@@ -224,6 +230,9 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 		return err
 	}
 
+	if updater != nil {
+		_, _ = updater.EditText(c, downloadingCardHTML, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+	}
 	filePath, err := stream.DlCachedTrack(&saveCache, c, dlMsg)
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
@@ -369,6 +378,9 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	}
 
 	if saveCache.FilePath == "" {
+		if updater != nil {
+			_, _ = updater.EditText(c, downloadingCardHTML, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true})
+		}
 		pool := assistant.DefaultPool()
 		var (
 			dlResult string
