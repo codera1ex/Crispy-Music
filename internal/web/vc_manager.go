@@ -73,6 +73,7 @@ type VCRoom struct {
 	RoomID              int64
 	MuteNewParticipants bool
 	Participants        map[int64]*VCParticipant
+	adminMuted          map[int64]bool
 }
 type VCManager struct {
 	mu        sync.RWMutex
@@ -173,7 +174,7 @@ func (m *VCManager) JoinVC(bot *td.Client, client *Client) {
 		p.FirstName = "Listener"
 	}
 	room.mu.Lock()
-	p.IsAdminMuted = room.MuteNewParticipants && !p.IsAdmin
+	p.IsAdminMuted = room.adminMuted[userID] || (room.MuteNewParticipants && !p.IsAdmin)
 	previous := room.Participants[userID]
 	room.Participants[userID] = p
 	room.mu.Unlock()
@@ -463,7 +464,18 @@ func (m *VCManager) AdminMuteUser(bot *td.Client, client *Client, target int64, 
 	}
 	room := m.GetOrCreateRoom(client.RoomID)
 	room.mu.Lock()
+	if !muted {
+		delete(room.adminMuted, target)
+	}
 	if p := room.Participants[target]; p != nil {
+		if room.adminMuted == nil {
+			room.adminMuted = make(map[int64]bool)
+		}
+		if muted {
+			room.adminMuted[target] = true
+		} else {
+			delete(room.adminMuted, target)
+		}
 		p.IsAdminMuted = muted
 		if muted {
 			p.IsSpeaking = false
@@ -483,6 +495,7 @@ func (m *VCManager) AdminSetJoinMuted(bot *td.Client, client *Client, muted bool
 	room.mu.Lock()
 	room.MuteNewParticipants = muted
 	if !muted {
+		clear(room.adminMuted)
 		for _, p := range room.Participants {
 			if !p.IsAdmin {
 				p.IsAdminMuted = false

@@ -32,6 +32,10 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 	userID := SenderID(update.NewChatMember.MemberId)
 
 	if userID != client.Me().Id {
+		if isAdmin(update.OldChatMember.Status) || isAdmin(update.NewChatMember.Status) {
+			room.UpdateAdminCache(chatID, update.NewChatMember)
+			web.HubInstance.BroadcastChatSettings(client, chatID)
+		}
 		return gotdbot.EndGroups
 	}
 	if err := syncGroupAdminCommands(client, chatID, update.NewChatMember.Status); err != nil {

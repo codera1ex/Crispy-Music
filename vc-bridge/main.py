@@ -129,7 +129,7 @@ def create_app(
 
     def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not token_value:
-            return
+            raise HTTPException(status_code=503, detail="bridge authentication not configured")
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
         supplied = authorization[len("Bearer "):].strip()
@@ -137,7 +137,10 @@ def create_app(
             raise HTTPException(status_code=401, detail="invalid bearer token")
 
     @app.get("/health")
-    async def health() -> dict[str, Any]:
+    async def health(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        if not authorization:
+            return {"ok": True}
+        require_auth(authorization)
         entries = resolved_pool.all()
         return {
             "ok": True,

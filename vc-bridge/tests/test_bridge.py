@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,6 +152,26 @@ def test_auth_token_enforcement() -> None:
         assert ok.status_code == 200
 
 
+def test_missing_token_denies_controls_and_hides_profiles() -> None:
+    app, _, calls, _ = _make_test_app(token="")
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {"ok": True}
+        assert client.post("/vc/pause", json={"assistantId": "assistant-1", "chatId": -1001}).status_code == 503
+        assert client.post("/vc/pause", headers={"Authorization": "Bearer anything"},
+                           json={"assistantId": "assistant-1", "chatId": -1001}).status_code == 503
+        assert not calls.paused
+
+
+def test_health_profiles_require_valid_token() -> None:
+    app, _, _, _ = _make_test_app(token="bridge-secret")
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {"ok": True}
+        assert client.get("/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        response = client.get("/health", headers={"Authorization": "Bearer bridge-secret"})
+        assert response.status_code == 200
+        assert response.json()["sessions"][0]["userId"] == 9001
+
+
 def test_session_id_mapping_and_aliases() -> None:
     env = {
         "STRING_SESSION": "s1",
@@ -274,6 +295,10 @@ async def test_play_seek_leave_and_webhook_events() -> None:
                 self.chat_id = chat_id
 
         assert fake_calls.update_handler is not None
+        # A seek resets the start time. Ignore premature end events.
+        await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
+        assert not any(e["body"]["type"] == "track_end" for e in sink)
+        app.state.worker.active_calls[-100999].started_at -= 3
         await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
         assert any(e["body"]["type"] == "track_end" and e["body"]["trackId"] == "trk-1" for e in sink)
 
@@ -763,14 +788,16 @@ def test_assistant_muted_only_when_muted_by_admin() -> None:
     )
 
     with TestClient(app) as client:
-        r1 = client.get("/vc/participants", headers={"Authorization": "Bearer tok"}, params={"assistantId": "assistant-1", "chatId": -100123456})
+        r1 = client.post("/vc/participants", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1", "chatId": -100123456})
         assert r1.status_code == 200
-        assert r1.json()["assistantMuted"] is False
+        assert r1.json()["count"] == 1
+        assert asyncio.run(app.state.worker._inspect_vc_participants(pool.get("assistant-1"), -100123456)) == (1, False)
 
         calls.admin_muted = True
-        r2 = client.get("/vc/participants", headers={"Authorization": "Bearer tok"}, params={"assistantId": "assistant-1", "chatId": -100123456})
+        r2 = client.post("/vc/participants", headers={"Authorization": "Bearer tok"}, json={"assistantId": "assistant-1", "chatId": -100123456})
         assert r2.status_code == 200
-        assert r2.json()["assistantMuted"] is True
+        assert r2.json()["count"] == 1
+        assert asyncio.run(app.state.worker._inspect_vc_participants(pool.get("assistant-1"), -100123456)) == (1, True)
 
 
 

@@ -14,10 +14,26 @@ type partnerInviteStore struct {
 	passwords      map[int64][32]byte
 	admitted       map[int64]map[int64]bool
 	disabledPublic map[int64]bool
+	versions       map[int64]uint64
 	attempts       map[int64]struct {
 		count int
 		until time.Time
 	}
+}
+
+func (s *partnerInviteStore) policyVersion(roomID int64) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.versions[roomID]
+}
+
+// Called with mu held. Admissions are valid only for the current policy.
+func (s *partnerInviteStore) invalidateLocked(roomID int64) {
+	delete(s.admitted, roomID)
+	if s.versions == nil {
+		s.versions = make(map[int64]uint64)
+	}
+	s.versions[roomID]++
 }
 
 var partnerInvites = &partnerInviteStore{
@@ -41,10 +57,12 @@ func (s *partnerInviteStore) setPassword(roomID int64, password string) error {
 	if password == "" {
 		delete(s.passwords, roomID)
 		delete(s.disabledPublic, roomID)
+		s.invalidateLocked(roomID)
 		return nil
 	}
 	s.passwords[roomID] = sha256.Sum256([]byte(strings.TrimSpace(password)))
 	s.disabledPublic[roomID] = true
+	s.invalidateLocked(roomID)
 	return nil
 }
 
@@ -74,6 +92,7 @@ func (s *partnerInviteStore) setPublicAccess(roomID int64, allow bool) {
 	} else {
 		s.disabledPublic[roomID] = true
 	}
+	s.invalidateLocked(roomID)
 }
 
 func (s *partnerInviteStore) details(roomID int64) map[string]any {

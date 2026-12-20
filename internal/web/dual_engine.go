@@ -1345,13 +1345,15 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 	}
 
 	expectedToken := strings.TrimSpace(config.VCBridgeToken)
-	if expectedToken != "" {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		gotToken := strings.TrimPrefix(auth, "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(gotToken), []byte(expectedToken)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
+	if expectedToken == "" {
+		http.Error(w, "bridge authentication not configured", http.StatusServiceUnavailable)
+		return
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	gotToken, bearer := strings.CutPrefix(auth, "Bearer ")
+	if !bearer || subtle.ConstantTimeCompare([]byte(gotToken), []byte(expectedToken)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
 
 	var evt struct {

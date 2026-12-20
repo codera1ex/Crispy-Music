@@ -269,6 +269,10 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 			_ = cb.Answer(c, "Playlist not found.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
+		if !playlistOwnedBy(playlist, cb.SenderUserId) {
+			_ = cb.Answer(c, "You do not own this playlist.", &td.CallbackAnswerOpts{ShowAlert: true})
+			return nil
+		}
 		text, markup := buildPlaylistInfoView(c, playlist, cb.ChatId)
 		_ = cb.Answer(c, playlist.Name, nil)
 		_, _ = cb.EditMessageText(c, text, &td.EditMessageTextOpts{
@@ -282,6 +286,10 @@ func playlistCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error 
 		_ = cb.Answer(c, "", nil)
 		return nil
 	}
+}
+
+func playlistOwnedBy(playlist *store.Playlist, userID int64) bool {
+	return playlist != nil && userID > 0 && playlist.UserID == userID
 }
 
 func createPlaylistHandler(c *td.Client, m *td.Message) error {

@@ -1,8 +1,8 @@
 package web
 
 import (
-	"github.com/codera1ex/crispy-music/internal/config"
 	"errors"
+	"github.com/codera1ex/crispy-music/internal/config"
 	"strconv"
 	"strings"
 
@@ -44,6 +44,7 @@ func initializeTelegramSession(client *Client, msg ClientMessage, access telegra
 
 	accessErr := validateTelegramRoomAccess(client.RoomID, data, access)
 	if accessErr != nil && accessErr.Error() == "private_room_owner_required" && access.invites != nil {
+		version := access.invites.policyVersion(client.RoomID)
 		err := access.invites.checkRoomAccess(client.RoomID, data.User.ID, msg.Password)
 		if err != nil {
 			switch err.Error() {
@@ -62,6 +63,9 @@ func initializeTelegramSession(client *Client, msg ClientMessage, access telegra
 				return false
 			}
 		}
+		client.mu.Lock()
+		client.inviteVersion = version
+		client.mu.Unlock()
 		accessErr = nil
 	}
 	if err := accessErr; err != nil {

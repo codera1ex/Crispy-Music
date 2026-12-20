@@ -8,6 +8,7 @@ package bot
 
 import (
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/web"
 	"strings"
 
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -116,6 +117,7 @@ func addAuthHandler(c *td.Client, m *td.Message) error {
 			"✕ <b>ᴀᴜᴛʜᴏʀɪᴢᴀᴛɪᴏɴ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to save authorization right now. Please try again.</pre>",
 		)
 	}
+	web.HubInstance.BroadcastChatSettings(c, chatID)
 
 	return sendAuthCard(
 		c,
@@ -173,6 +175,7 @@ func removeAuthHandler(c *td.Client, m *td.Message) error {
 			"✕ <b>ʀᴇᴠᴏᴋᴇ ꜰᴀɪʟᴇᴅ</b>\n\n<pre>Unable to remove authorized access right now. Please try again.</pre>",
 		)
 	}
+	web.HubInstance.BroadcastChatSettings(c, chatID)
 
 	return sendAuthCard(
 		c,
