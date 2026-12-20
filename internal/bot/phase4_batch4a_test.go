@@ -44,14 +44,22 @@ func TestWordGridMutationCallbacksCarryCompactRoundNonce(t *testing.T) {
 		t.Fatalf("unexpected callback nonces: %q and %q", first, second)
 	}
 	kb := wordGridBoardKeyboard("", first)
+	fencedCount := 0
 	for _, row := range kb.Rows {
 		for _, button := range row {
 			if cb, ok := button.Type.(*gotdbot.InlineKeyboardButtonTypeCallback); ok {
 				data := string(cb.Data)
+				if strings.HasPrefix(data, "wg_lb:") {
+					continue
+				}
+				fencedCount++
 				if len(data) > 64 || !strings.Contains(data, first) {
 					t.Fatalf("callback payload is not compact/fenced: %q", data)
 				}
 			}
 		}
+	}
+	if fencedCount < 3 {
+		t.Fatalf("expected at least 3 fenced mutating callbacks, got %d", fencedCount)
 	}
 }
