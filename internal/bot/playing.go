@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,27 @@ func formatRequesterHTML(chatID int64, trackID, fallbackName string) string {
 		return fmt.Sprintf("<a href=\"tg://user?id=%d\">%s</a>", uid, escaped)
 	}
 	return escaped
+}
+
+var (
+	noiseBracketRe = regexp.MustCompile(`(?i)\s*[\(\[](?:official\s*(?:music\s*|lyric(?:al)?\s*)?(?:video|audio)|lyric(?:al)?\s*video|music\s*video|full\s*(?:song|video|audio)|4k|hd|8d\s*audio|slowed\s*(?:\+|&amp;|&)?\s*reverb|audio|video)[\)\]]`)
+	noisePipeRe    = regexp.MustCompile(`\s*\|.*$`)
+	multiSpaceRe   = regexp.MustCompile(`\s{2,}`)
+)
+
+func cleanDisplayTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "Untitled Track"
+	}
+	cleaned := noiseBracketRe.ReplaceAllString(trimmed, "")
+	cleaned = noisePipeRe.ReplaceAllString(cleaned, "")
+	cleaned = multiSpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = strings.TrimSpace(strings.Trim(cleaned, "-|"))
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
 }
 
 func formatRequesterPlain(fallbackName string) string {
@@ -263,7 +285,7 @@ func nowPlayingKeyboardWithProgress(paused, autoplay bool, botUsername string, c
 		Style: td.ButtonStyleDefault{},
 	}
 	skipBtn := td.InlineKeyboardButton{
-		Text:  "SKIP",
+		Text:  "sᴋɪᴘ",
 		Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("play_skip")},
 		Style: td.ButtonStyleDefault{},
 	}
@@ -314,7 +336,7 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 		_ = c.DeleteMessages(chatID, []int64{updater.Id}, &td.DeleteMessagesOpts{Revoke: true})
 	}
 
-	title := html.EscapeString(truncate(song.Name, 50))
+	title := html.EscapeString(truncate(cleanDisplayTitle(song.Name), 34))
 	titleHTML := fmt.Sprintf("<b>%s</b>", title)
 	if u := strings.TrimSpace(song.URL); u != "" {
 		titleHTML = fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(u), title)
@@ -358,7 +380,7 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 }
 
 func buildNowPlayingCaption(botName, botUsername string, chatID int64, song *utils.PlayerCache) string {
-	title := html.EscapeString(truncate(song.Name, 54))
+	title := html.EscapeString(truncate(cleanDisplayTitle(song.Name), 34))
 	titleHTML := fmt.Sprintf("<b>%s</b>", title)
 	if u := strings.TrimSpace(song.URL); u != "" {
 		titleHTML = fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(u), title)

@@ -503,10 +503,10 @@ func startKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
 
 func buildPrivateStartCaption(botName string, userID int64, userName string) string {
 	return fmt.Sprintf(
-		"✦ <b>ᴡᴇʟᴄᴏᴍᴇ,</b> <a href=\"tg://user?id=%d\">%s</a>!\n\n"+
-			"<b>%s || Music &amp; Voice Chat</b> lets you stream high-quality synchronized music via Telegram Web Player.\n\n"+
-			"<blockquote><b>✦ Supported Platforms</b>\n"+
-			"YouTube, Spotify, Apple Music, SoundCloud, Deezer, Twitch, and many more.</blockquote>",
+		"✦ <b>Welcome,</b> <a href=\"tg://user?id=%d\">%s</a>!\n\n"+
+			"<b>%s</b> · Stream synchronized high-quality music in Voice Chat and the Telegram Web Player.\n\n"+
+			"<blockquote><b>Supported Platforms</b>\n"+
+			"YouTube · Spotify · Apple Music · SoundCloud · Deezer · Twitch</blockquote>",
 		userID,
 		userName,
 		botName,
@@ -519,10 +519,10 @@ func buildPrivateStartRichHTML(banner, botName string, userID int64, userName st
 		imgPrefix = fmt.Sprintf("<img src=\"%s\"/>\n", html.EscapeString(banner))
 	}
 	return imgPrefix + fmt.Sprintf(
-		"<p>✦ <b>ᴡᴇʟᴄᴏᴍᴇ,</b> <a href=\"tg://user?id=%d\">%s</a>!</p>\n"+
-			"<p><b>%s || Music &amp; Voice Chat</b> lets you stream high-quality synchronized music via Telegram Web Player.</p>\n"+
-			"<blockquote><b>✦ Supported Platforms</b><br/>"+
-			"YouTube, Spotify, Apple Music, SoundCloud, Deezer, Twitch, and many more.</blockquote>",
+		"<p>✦ <b>Welcome,</b> <a href=\"tg://user?id=%d\">%s</a>!</p>\n"+
+			"<p><b>%s</b> · Stream synchronized high-quality music in Voice Chat and the Telegram Web Player.</p>\n"+
+			"<blockquote><b>Supported Platforms</b><br/>"+
+			"YouTube · Spotify · Apple Music · SoundCloud · Deezer · Twitch</blockquote>",
 		userID,
 		userName,
 		botName,
@@ -609,14 +609,12 @@ func editStartCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML 
 }
 
 func playStartLoadingAnimation(c *td.Client, chatID int64) {
-	msg, err := c.SendMessage(chatID, "✦ ʟᴏᴀᴅɪɴɢ.", nil)
+	msg, err := c.SendMessage(chatID, "<blockquote>✨ <b>Tuning your audio space…</b></blockquote>", &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+	})
 	if err != nil || msg == nil {
 		return
-	}
-
-	for _, frame := range []string{"✦ ʟᴏᴀᴅɪɴɢ..", "✦ ʟᴏᴀᴅɪɴɢ..."} {
-		time.Sleep(loadingFrameMs)
-		_, _ = msg.EditText(c, frame, nil)
 	}
 
 	time.Sleep(loadingFrameMs)

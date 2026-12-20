@@ -101,8 +101,7 @@ func formatHelpCommandTokens(usage string, aliases []string) string {
 
 func formatHelpTreePanel(botName, emoji, panelName, desc string, items []helpCommandItem) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("%s <b>—— %s ——</b> %s\n", emoji, html.EscapeString(resolveHelpBotName(botName)), emoji))
-	sb.WriteString(fmt.Sprintf("<b>%s</b>\n\n", html.EscapeString(panelName)))
+	sb.WriteString(fmt.Sprintf("%s <b>%s · %s</b>\n\n", emoji, html.EscapeString(resolveHelpBotName(botName)), html.EscapeString(panelName)))
 	sb.WriteString(fmt.Sprintf("<i>%s</i>\n\n", html.EscapeString(desc)))
 	sb.WriteString("<pre>")
 
@@ -290,14 +289,14 @@ func helpGroupCategoryKeyboard(groupKey string, page, totalPages int, botUsernam
 }
 
 func sendHelpMainMenu(c *td.Client, chatID int64) error {
-	botName, _ := botIdentity(c)
-	richMessage := &td.InputRichMessage{
-		Source: &td.RichMessageSourceHtml{
-			Text: helpMainRichHTML(botName),
-		},
+	if c == nil || chatID == 0 {
+		return nil
 	}
-	_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
-		ReplyMarkup: helpMenuKeyboard(),
+	botName, _ := botIdentity(c)
+	_, err := c.SendMessage(chatID, helpMainCaption(botName), &td.SendMessageOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           helpMenuKeyboard(),
 	})
 	return err
 }
@@ -353,6 +352,18 @@ func parseHelpCategoryPayload(data string) (key string, page int) {
 }
 
 func editHelpCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML string, markup td.ReplyMarkup) error {
+	if c == nil || chatID == 0 || messageID == 0 {
+		return nil
+	}
+	_, textErr := c.EditMessageText(chatID, messageID, captionHTML, &td.EditMessageTextOpts{
+		ParseMode:             "HTML",
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+	if textErr == nil || strings.Contains(strings.ToLower(textErr.Error()), "not modified") {
+		return nil
+	}
+
 	richMessage := &td.InputRichMessage{
 		Source: &td.RichMessageSourceHtml{
 			Text: richHTML,
@@ -361,7 +372,7 @@ func editHelpCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML s
 	_, err := c.EditMessageTextContent(chatID, &td.InputMessageRichMessage{Message: richMessage}, messageID, &td.EditMessageTextContentOpts{
 		ReplyMarkup: markup,
 	})
-	if err == nil {
+	if err == nil || strings.Contains(strings.ToLower(err.Error()), "not modified") {
 		return nil
 	}
 
@@ -369,6 +380,9 @@ func editHelpCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML s
 		ParseMode:   "HTML",
 		ReplyMarkup: markup,
 	})
+	if capErr != nil && strings.Contains(strings.ToLower(capErr.Error()), "not modified") {
+		return nil
+	}
 	return capErr
 }
 
@@ -383,7 +397,16 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	if data == "help_all" {
 		botName, _ := botIdentity(c)
 		_ = cb.Answer(c, "Commands", nil)
-		_ = editHelpCard(c, cb.ChatId, cb.MessageId, helpMainRichHTML(botName), helpMainCaption(botName), helpMenuKeyboard())
+		isTextMsg := false
+		if msg, getErr := c.GetMessage(cb.ChatId, cb.MessageId); getErr == nil && msg != nil {
+			_, isTextMsg = msg.Content.(*td.MessageText)
+		}
+		if isTextMsg {
+			_ = editHelpCard(c, cb.ChatId, cb.MessageId, helpMainRichHTML(botName), helpMainCaption(botName), helpMenuKeyboard())
+			return nil
+		}
+		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
+		_ = sendHelpMainMenu(c, cb.ChatId)
 		return nil
 	}
 
@@ -391,12 +414,14 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		_ = cb.Answer(c, "Home", nil)
 		botName, botUsername := botIdentity(c)
 		userID, userName := callbackUserDisplay(c, cb.SenderUserId)
-		_ = editStartCard(
+		banner := nextStartBanner()
+		_ = c.DeleteMessages(cb.ChatId, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
+		_ = sendStartBannerMessage(
 			c,
 			cb.ChatId,
-			cb.MessageId,
-			buildPrivateStartRichHTML(nextStartBanner(), botName, userID, userName),
+			banner,
 			buildPrivateStartCaption(botName, userID, userName),
+			buildPrivateStartRichHTML(banner, botName, userID, userName),
 			startKeyboard(botUsername),
 		)
 		return nil
