@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -252,37 +251,39 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 	}
 
 	title := html.EscapeString(truncate(song.Name, 50))
-	if strings.TrimSpace(song.URL) != "" {
-		title = fmt.Sprintf("<a href=\"%s\">%s</a>", html.EscapeString(song.URL), title)
+	titleHTML := fmt.Sprintf("<b>%s</b>", title)
+	if u := strings.TrimSpace(song.URL); u != "" {
+		titleHTML = fmt.Sprintf("<a href=\"%s\"><b>%s</b></a>", html.EscapeString(u), title)
 	}
 	if extraCount > 0 {
-		title = fmt.Sprintf("%s (+%d more)", title, extraCount)
+		titleHTML = fmt.Sprintf("%s (+%d more)", titleHTML, extraCount)
 	}
 
 	durValue := song.Duration
 	if extraCount > 0 && totalDuration > 0 {
 		durValue = totalDuration
 	}
-	durText := "<code>LIVE</code>"
+	durText := "LIVE"
 	if durValue > 0 {
-		durText = fmt.Sprintf("<code>%s</code> ϻɪηᴜᴛєѕ", utils.SecToMin(durValue))
+		durText = utils.SecToMin(durValue)
 	}
 
 	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
+	botName, botUsername := botIdentity(c)
 
 	caption := fmt.Sprintf(
-		"<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝑁𝑒𝑥𝑡 𝑠𝑜𝑛𝑔 𝑖𝑛 𝑞𝑢𝑒𝑢𝑒</b> · <code>#%d</code>\n\n"+
-			"<tg-emoji emoji-id=\"6138459571175296276\"> </tg-emoji> <b>𝑇𝑖𝑡𝑙𝑒 » :</b> %s\n"+
-			"<tg-emoji emoji-id=\"6147798595308359273\"> </tg-emoji> <b>𝐷𝑢𝑟𝑎𝑡𝑖𝑜𝑛 » :</b> %s\n"+
-			"<tg-emoji emoji-id=\"5276349185489127745\"> </tg-emoji> <b>𝐵𝑦 » :</b> %s\n\n"+
-			"<tg-emoji emoji-id=\"5269588370094310578\"> </tg-emoji> <b>𝑃𝑜𝑤𝑒𝑟𝑒𝑑 𝐵𝑦 ➛</b> @pplitsme",
+		"✦ <b>QUEUED</b> ✦ <i>via</i> <b>%s</b>\n\n"+
+			"🎶 %s\n\n"+
+			"<blockquote>┌─ #%d in queue\n"+
+			"│  ⏱ %s\n"+
+			"└─ %s</blockquote>",
+		html.EscapeString(resolveHelpBotName(botName)),
+		titleHTML,
 		queuePos,
-		title,
-		durText,
+		html.EscapeString(durText),
 		requester,
 	)
 
-	_, botUsername := botIdentity(c)
 	paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
 	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
@@ -504,41 +505,6 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 	caption := buildNowPlayingCaption(botName, chatID, song)
 	autoplay := room.ChatCache.GetAutoplay(chatID)
 	markup := nowPlayingKeyboard(false, autoplay, botUsername, chatID)
-	banner := prepareTrackBanner16x9(song)
-
-	if banner != "" && isAnimatedBanner(banner) {
-		if sentMsg, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			HasSpoiler:  true,
-			ReplyMarkup: markup,
-		}); err == nil {
-			if sentMsg != nil {
-				setNowPlayingMessageID(chatID, sentMsg.Id)
-			}
-			return nil
-		}
-	}
-
-	if banner != "" {
-		if sentMsg, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
-			ParseMode:   "HTML",
-			Width:       bannerWidth,
-			Height:      bannerHeight,
-			HasSpoiler:  true,
-			ReplyMarkup: markup,
-		}); err == nil {
-			if sentMsg != nil {
-				setNowPlayingMessageID(chatID, sentMsg.Id)
-			}
-			return nil
-		} else {
-			slog.Warn("[NowPlaying] SendPhoto failed; falling back to text card", "banner", banner, "error", err)
-		}
-	}
 
 	sentMsg, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
