@@ -136,21 +136,75 @@ func (c *boundedTTLCache) len() int {
 	return len(c.items)
 }
 
+type negativeCacheEntry struct {
+	err error
+}
+
+func (c *boundedTTLCache) setWithTTL(key string, value any, ttl time.Duration) {
+	if key == "" || value == nil || ttl <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now()
+	if existing, ok := c.items[key]; ok {
+		existing.value = value
+		existing.expiresAt = now.Add(ttl)
+		c.order.MoveToFront(existing.element)
+		return
+	}
+
+	c.evictExpiredLocked(now)
+	for len(c.items) >= c.maxEntries {
+		oldest := c.order.Back()
+		if oldest == nil {
+			break
+		}
+		if e, ok := oldest.Value.(*lookupCacheEntry); ok {
+			c.removeEntryLocked(e)
+		} else {
+			c.order.Remove(oldest)
+		}
+	}
+
+	entry := &lookupCacheEntry{
+		key:       key,
+		value:     value,
+		expiresAt: now.Add(ttl),
+	}
+	entry.element = c.order.PushFront(entry)
+	c.items[key] = entry
+}
+
 // do fetches key from cache if fresh, otherwise coalesces concurrent lookups via singleflight.
 func (c *boundedTTLCache) do(key string, fn func() (any, error)) (any, error) {
+	return c.doWithNegativeTTL(key, 0, fn)
+}
+
+// doWithNegativeTTL is like do, but caches non-nil errors for negTTL when negTTL > 0.
+func (c *boundedTTLCache) doWithNegativeTTL(key string, negTTL time.Duration, fn func() (any, error)) (any, error) {
 	if key == "" {
 		return fn()
 	}
 	if val, ok := c.get(key); ok {
+		if neg, isNeg := val.(negativeCacheEntry); isNeg {
+			return nil, neg.err
+		}
 		return val, nil
 	}
 	val, err, _ := c.flight.Do(key, func() (any, error) {
 		if cached, ok := c.get(key); ok {
+			if neg, isNeg := cached.(negativeCacheEntry); isNeg {
+				return nil, neg.err
+			}
 			return cached, nil
 		}
 		res, fetchErr := fn()
 		if fetchErr == nil && res != nil {
 			c.set(key, res)
+		} else if fetchErr != nil && negTTL > 0 {
+			c.setWithTTL(key, negativeCacheEntry{err: fetchErr}, negTTL)
 		}
 		return res, fetchErr
 	})

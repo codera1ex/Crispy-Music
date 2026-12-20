@@ -305,7 +305,13 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 	req.InviteLink = freshLink
 	retryAcc, retryErr := pool.PlayWithFailover(ctx, req, nil)
 	if retryErr != nil && isInviteRetryableError(retryErr) {
+		if retryAcc == nil {
+			retryAcc = acc
+		}
 		return retryAcc, fmt.Errorf("ASSISTANT_BANNED: %w", retryErr)
+	}
+	if retryAcc == nil && retryErr != nil {
+		retryAcc = acc
 	}
 	return retryAcc, retryErr
 }
@@ -575,8 +581,6 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 
 	EmptyVCGrace.OnNewTrackRequested(chatID)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 
 	tStart := time.Now()
 	snap := snapshotFromTrack(song, requesterID)
@@ -602,9 +606,12 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	var outcome = OutcomeStartedVCAssistant
 	needCommit := true
 
+	leaseCtx, cancelLease := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelLease()
+
 	if localEngine == session.EngineVCAssistant && localHandle != nil {
 		// Already holding vc_assistant lease -> keep lease and switch/start track cleanly.
-		if _, err := session.Default().RenewHeartbeat(ctx, localHandle, localAssistant, &snap); err == nil {
+		if _, err := session.Default().RenewHeartbeat(leaseCtx, localHandle, localAssistant, &snap); err == nil {
 			handle = localHandle
 			needCommit = false
 		}
@@ -612,7 +619,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	if handle == nil {
 		var acquireErr error
-		handle, _, acquireErr = session.Default().TryAcquireStarting(ctx, session.AcquireRequest{
+		handle, _, acquireErr = session.Default().TryAcquireStarting(leaseCtx, session.AcquireRequest{
 			ChatID:                chatID,
 			Engine:                session.EngineVCAssistant,
 			Track:                 snap,
@@ -637,7 +644,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 				// No active Mini App listeners -> cleanly close WebApp music session & take over with VC Assistant.
 				Manager.StopWebAppForTakeover(bot, chatID)
-				takeoverHandle, _, takeoverErr := session.Default().TakeoverFromWebApp(ctx, chatID, conflict.Current, snap)
+				takeoverHandle, _, takeoverErr := session.Default().TakeoverFromWebApp(leaseCtx, chatID, conflict.Current, snap)
 				if takeoverErr != nil {
 					return nil, takeoverErr
 				}
@@ -721,38 +728,20 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 
 	tVC := time.Now()
-	acc, playErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
+	playCtx, cancelPlay := context.WithTimeout(context.Background(), 50*time.Second)
+	acc, playErr := playVCWithInviteRecovery(playCtx, bot, pool, assistant.PlayRequest{
 		ChatID:   chatID,
 		TrackID:  songCopy.TrackID,
 		Title:    songCopy.Name,
 		FilePath: songCopy.FilePath,
 		Duration: songCopy.Duration,
 	})
+	cancelPlay()
 	vcJoinMs := time.Since(tVC).Milliseconds()
 	if playErr != nil {
 		category := assistant.ClassifyVCFailure(playErr)
 		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", playErr)
-		if category == "telegram_server_error" && acc != nil {
-			leaveCtx, cancelLeave := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = pool.Driver().Leave(leaveCtx, acc.ID, chatID)
-			cancelLeave()
-			time.Sleep(1 * time.Second)
-			if retryAcc, retryErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
-				ChatID:   chatID,
-				TrackID:  songCopy.TrackID,
-				Title:    songCopy.Name,
-				FilePath: songCopy.FilePath,
-				Duration: songCopy.Duration,
-			}); retryErr == nil && retryAcc != nil {
-				acc = retryAcc
-				playErr = nil
-			} else if retryErr != nil {
-				playErr = retryErr
-				category = assistant.ClassifyVCFailure(playErr)
-				log.Warn("[VC] StartGroupVCPlayback retry after TelegramServerError failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "error", playErr)
-			}
-		}
-		if playErr != nil && (category == "banned" || category == "kicked") {
+		if category == "banned" || category == "kicked" {
 			var banUserID int64
 			var banAssistantID, banUsername string
 			if acc != nil {
@@ -765,13 +754,16 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 			stillBanned := activeRoom.vcBanned
 			activeRoom.mu.Unlock()
 			if category == "banned" && !stillBanned {
-				if retryAcc, retryErr := playVCWithInviteRecovery(ctx, bot, pool, assistant.PlayRequest{
+				retryCtx, cancelRetry := context.WithTimeout(context.Background(), 50*time.Second)
+				retryAcc, retryErr := playVCWithInviteRecovery(retryCtx, bot, pool, assistant.PlayRequest{
 					ChatID:   chatID,
 					TrackID:  songCopy.TrackID,
 					Title:    songCopy.Name,
 					FilePath: songCopy.FilePath,
 					Duration: songCopy.Duration,
-				}); retryErr == nil && retryAcc != nil {
+				})
+				cancelRetry()
+				if retryErr == nil && retryAcc != nil {
 					acc = retryAcc
 					playErr = nil
 				}
@@ -800,22 +792,28 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		return nil, fmt.Errorf("vc_%s: %w", category, playErr)
 	}
 	if !activeRoom.isCurrentGen(gen) {
-		_ = pool.Driver().Stop(ctx, acc.ID, chatID)
-		_ = pool.Driver().Leave(ctx, acc.ID, chatID)
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
+		_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
+		cancelStop()
 		pool.MarkInactive(acc.ID, chatID)
 		return nil, errors.New("playback superseded by newer request")
 	}
 	log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", songCopy.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "playback_start_ms", time.Since(tStart).Milliseconds())
 
+	commitCtx, cancelCommit := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelCommit()
 	if needCommit {
-		if _, commitErr := session.Default().Commit(ctx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
-			_ = pool.Driver().Stop(ctx, acc.ID, chatID)
-			_ = pool.Driver().Leave(ctx, acc.ID, chatID)
+		if _, commitErr := session.Default().Commit(commitCtx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
+			stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
+			_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
+			cancelStop()
 			pool.MarkInactive(acc.ID, chatID)
 			return nil, commitErr
 		}
 	} else {
-		_, _ = session.Default().RenewHeartbeat(ctx, handle, acc.ID, &snap)
+		_, _ = session.Default().RenewHeartbeat(commitCtx, handle, acc.ID, &snap)
 	}
 	committed = true
 

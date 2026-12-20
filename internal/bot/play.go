@@ -432,6 +432,9 @@ func formatVCStartError(err error) string {
 		if strings.Contains(upperMsg, "CHANNEL_INVALID") || strings.Contains(upperMsg, "PEER_ID_INVALID") || strings.Contains(upperMsg, "USER_NOT_PARTICIPANT") {
 			return "⚠ <b>ɢʀᴏᴜᴘ ɴᴏᴛ ʀᴇᴀᴄʜᴀʙʟᴇ ʙʏ ᴀssɪsᴛᴀɴᴛ</b>\n\n<blockquote>The Voice Chat assistant could not access this group.\nMake sure the assistant account is added to the group and try <code>/play</code> again.</blockquote>"
 		}
+		if strings.Contains(upperMsg, "TELEGRAM_SERVER_ERROR") || strings.Contains(upperMsg, "TELEGRAMSERVERERROR") {
+			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Telegram Voice Chat returned a temporary internal error. Please try /play again in a few seconds.</blockquote>"
+		}
 		if ce.Kind == assistant.ErrKindTransient {
 			return "⏳ <b>ᴛᴇᴍᴘᴏʀᴀʀʏ ᴠᴄ ᴇʀʀᴏʀ</b>\n\n<blockquote>Voice Chat connection timed out or hit a rate limit. Please try <code>/play</code> again shortly.</blockquote>"
 		}

@@ -260,7 +260,7 @@ func (a *apiData) getTrackCached() (*utils.TrackInfo, error) {
 	if vid := extractVideoID(strings.TrimPrefix(trimmed, "yt:")); vid != "" {
 		keyTarget = "https://www.youtube.com/watch?v=" + vid
 	}
-	val, err := lookupCache.do("apitrack:"+keyTarget, func() (any, error) {
+	val, err := lookupCache.doWithNegativeTTL("apitrack:"+keyTarget, 45*time.Second, func() (any, error) {
 		return a.getTrack()
 	})
 	if err != nil || val == nil {
