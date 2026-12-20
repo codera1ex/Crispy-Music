@@ -68,6 +68,17 @@ func formatRequesterHTML(chatID int64, trackID, fallbackName string) string {
 	return escaped
 }
 
+func formatRequesterPlain(fallbackName string) string {
+	name := strings.TrimSpace(fallbackName)
+	if name == "" {
+		name = "Listener"
+	}
+	if name == utils.AutoPlay {
+		return "🔁 Autoplay"
+	}
+	return html.EscapeString(name)
+}
+
 func formatUserMention(userID int64, displayName string) string {
 	name := strings.TrimSpace(displayName)
 	if name == "" {
@@ -321,15 +332,15 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 		durText = utils.SecToMin(durValue)
 	}
 
-	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
+	requester := formatRequesterPlain(song.User)
 	botName, botUsername := botIdentity(c)
 
 	caption := fmt.Sprintf(
 		"🎵 <b>Queue by %s</b>\n\n"+
 			"▸ %s\n\n"+
-			"<blockquote>┌ Position  #%d in queue\n"+
+			"<pre>┌ Position  #%d in queue\n"+
 			"├ Duration  %s\n"+
-			"└ For       %s</blockquote>",
+			"└ For       %s</pre>",
 		formatBotBrandLink(botName, botUsername),
 		titleHTML,
 		queuePos,
@@ -363,17 +374,14 @@ func buildNowPlayingCaption(botName, botUsername string, chatID int64, song *uti
 		platform = "Audio"
 	}
 
-	requester := formatRequesterHTML(chatID, song.TrackID, song.User)
-	if strings.TrimSpace(song.User) == utils.AutoPlay {
-		requester = "🔁 Autoplay"
-	}
+	requester := formatRequesterPlain(song.User)
 
 	return fmt.Sprintf(
 		"🎧 <b>—— %s ——</b> 🎧\n\n"+
 			"▸ %s\n\n"+
-			"<blockquote>┌ Duration  %s\n"+
+			"<pre>┌ Duration  %s\n"+
 			"├ Platform  %s\n"+
-			"└ For       %s</blockquote>",
+			"└ For       %s</pre>",
 		formatBotBrandLink(botName, botUsername),
 		titleHTML,
 		html.EscapeString(durTag),

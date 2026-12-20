@@ -25,10 +25,10 @@ import (
 )
 
 const downloadingCardHTML = "📥 <b>Preparing your track...</b>\n\n" +
-	"<blockquote>Progress : 0.00%\n" +
+	"<pre>Progress : 0.00%\n" +
 	"Speed    : 0.00 B/s\n" +
 	"Eta      : --:--\n" +
-	"Elapsed  : 0s</blockquote>"
+	"Elapsed  : 0s</pre>"
 
 func playHandler(c *td.Client, m *td.Message) error {
 	if !playMode(c, m) {
