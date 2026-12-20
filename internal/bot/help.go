@@ -88,22 +88,13 @@ func resolveHelpBotName(botName string) string {
 }
 
 func formatHelpCommandTokens(usage string, aliases []string) string {
-	var cmdPart string
-	if strings.HasPrefix(usage, "/") {
-		cmdPart = fmt.Sprintf("<code>%s</code>", html.EscapeString(usage))
-	} else {
-		cmdPart = fmt.Sprintf("<b>%s</b>", html.EscapeString(usage))
-	}
+	cmdPart := html.EscapeString(usage)
 	if len(aliases) == 0 {
 		return cmdPart
 	}
 	aliasParts := make([]string, 0, len(aliases))
 	for _, a := range aliases {
-		if strings.HasPrefix(a, "/") {
-			aliasParts = append(aliasParts, fmt.Sprintf("<code>%s</code>", html.EscapeString(a)))
-		} else {
-			aliasParts = append(aliasParts, html.EscapeString(a))
-		}
+		aliasParts = append(aliasParts, html.EscapeString(a))
 	}
 	return fmt.Sprintf("%s (%s)", cmdPart, strings.Join(aliasParts, ", "))
 }
@@ -113,7 +104,7 @@ func formatHelpTreePanel(botName, emoji, panelName, desc string, items []helpCom
 	sb.WriteString(fmt.Sprintf("%s <b>—— %s ——</b> %s\n", emoji, html.EscapeString(resolveHelpBotName(botName)), emoji))
 	sb.WriteString(fmt.Sprintf("<b>%s</b>\n\n", html.EscapeString(panelName)))
 	sb.WriteString(fmt.Sprintf("<i>%s</i>\n\n", html.EscapeString(desc)))
-	sb.WriteString("<blockquote>")
+	sb.WriteString("<pre>")
 
 	for i, it := range items {
 		prefix := "├"
@@ -126,7 +117,7 @@ func formatHelpTreePanel(botName, emoji, panelName, desc string, items []helpCom
 			prefix = "└"
 		}
 		sb.WriteString(fmt.Sprintf(
-			"%s %s — %s",
+			"%s %s  %s",
 			prefix,
 			formatHelpCommandTokens(it.Usage, it.Aliases),
 			html.EscapeString(it.Desc),
@@ -135,7 +126,7 @@ func formatHelpTreePanel(botName, emoji, panelName, desc string, items []helpCom
 			sb.WriteByte('\n')
 		}
 	}
-	sb.WriteString("</blockquote>")
+	sb.WriteString("</pre>")
 	return sb.String()
 }
 

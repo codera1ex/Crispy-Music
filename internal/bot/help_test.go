@@ -49,6 +49,12 @@ func TestHelpCaptionsUnder1024AndDynamicBotName(t *testing.T) {
 		if !strings.Contains(text, botName) || strings.Contains(text, "Crispy Music") {
 			t.Fatalf("panel %s did not use dynamic botName=%q: %s", name, botName, text)
 		}
+		if !strings.Contains(text, "<pre>") || !strings.Contains(text, "</pre>") {
+			t.Fatalf("panel %s expected plain <pre>...</pre> block: %s", name, text)
+		}
+		if strings.Contains(text, "<blockquote>") || strings.Contains(text, "<code>") {
+			t.Fatalf("panel %s should not contain <blockquote> or <code> tags: %s", name, text)
+		}
 		if n := plainCaptionLen(text); n >= 1024 {
 			t.Fatalf("panel %s exceeds 1024 plain chars (%d): %s", name, n, text)
 		}
