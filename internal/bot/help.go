@@ -17,11 +17,12 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
-const helpCommandsPerPage = 5
+const helpCommandsPerPage = 20
 
 type helpCommandItem struct {
-	Usage string
-	Desc  string
+	Usage   string
+	Aliases []string
+	Desc    string
 }
 
 type helpCategoryDef struct {
@@ -34,15 +35,15 @@ type helpCategoryDef struct {
 var helpCategories = map[string]helpCategoryDef{
 	"help_user": {
 		Title: "User Commands",
-		Desc:  "Play music, manage the queue, and view room status.",
+		Desc:  "Play music, manage the queue, and open the room player.",
 		Emoji: "🎵",
 		Items: []helpCommandItem{
-			{Usage: "/play [song or link]", Desc: "Play a song or queue a track in voice chat."},
-			{Usage: "/fplay [song or link]", Desc: "Play a track immediately ahead of the queue."},
-			{Usage: "/player", Desc: "Open the synchronized Mini App room player."},
-			{Usage: "/queue", Desc: "View the current track and upcoming queue."},
-			{Usage: "/ping", Desc: "Check bot latency, uptime, and system stats."},
-			{Usage: "/privacy", Desc: "Read data handling and privacy details."},
+			{Usage: "/play", Aliases: []string{"/p"}, Desc: "Play or queue a song/link in VC"},
+			{Usage: "/fplay", Aliases: []string{"/fp"}, Desc: "Play immediately ahead of queue"},
+			{Usage: "/player", Desc: "Open the Mini App room player"},
+			{Usage: "/queue", Desc: "View current & upcoming tracks"},
+			{Usage: "/ping", Desc: "Check latency, uptime & stats"},
+			{Usage: "/privacy", Desc: "Read data & privacy details"},
 		},
 	},
 	"help_admin": {
@@ -50,17 +51,17 @@ var helpCategories = map[string]helpCategoryDef{
 		Desc:  "Control room playback, DJs, and group settings.",
 		Emoji: "🛡️",
 		Items: []helpCommandItem{
-			{Usage: "/pause", Desc: "Pause current room playback."},
-			{Usage: "/resume", Desc: "Resume paused room playback."},
-			{Usage: "/skip", Desc: "Skip to the next queued track."},
-			{Usage: "/stop", Desc: "Stop playback and clear the room queue."},
-			{Usage: "/seek [seconds]", Desc: "Jump forward in the current track."},
-			{Usage: "/remove [position]", Desc: "Remove a queued track by index or range."},
-			{Usage: "/loop [0-10]", Desc: "Set repeat count for the current track."},
-			{Usage: "/settings", Desc: "Open group playback and room settings."},
-			{Usage: "/auth / /removeauth", Desc: "Grant or revoke DJ playback permissions."},
-			{Usage: "/auths", Desc: "List all authorized DJs in this group."},
-			{Usage: "/reload", Desc: "Refresh the group administrator cache."},
+			{Usage: "/pause", Desc: "Pause room playback"},
+			{Usage: "/resume", Desc: "Resume paused playback"},
+			{Usage: "/skip", Desc: "Skip to the next track"},
+			{Usage: "/stop", Aliases: []string{"/end"}, Desc: "Stop playback & clear queue"},
+			{Usage: "/seek", Desc: "Jump forward in current track"},
+			{Usage: "/remove", Desc: "Remove a track by position"},
+			{Usage: "/loop", Desc: "Repeat current track (0-10)"},
+			{Usage: "/settings", Desc: "Open group playback settings"},
+			{Usage: "/auth", Aliases: []string{"/removeauth"}, Desc: "Grant or revoke DJ access"},
+			{Usage: "/auths", Desc: "List authorized group DJs"},
+			{Usage: "/reload", Desc: "Refresh group admin cache"},
 		},
 	},
 	"help_playlist": {
@@ -68,34 +69,51 @@ var helpCategories = map[string]helpCategoryDef{
 		Desc:  "Create and manage your personal saved playlists.",
 		Emoji: "📀",
 		Items: []helpCommandItem{
-			{Usage: "/createplaylist [name]", Desc: "Create a new personal playlist."},
-			{Usage: "/deleteplaylist [id]", Desc: "Delete one of your saved playlists."},
-			{Usage: "/addtoplaylist [id] [url]", Desc: "Save a track to your playlist."},
-			{Usage: "/removefromplaylist [id] [num]", Desc: "Remove a saved track from a playlist."},
-			{Usage: "/playlistinfo [id]", Desc: "View tracks saved inside a playlist."},
-			{Usage: "/myplaylists", Desc: "List all of your saved playlists."},
+			{Usage: "/createplaylist", Desc: "Create a new personal playlist"},
+			{Usage: "/deleteplaylist", Desc: "Delete a saved playlist"},
+			{Usage: "/addtoplaylist", Aliases: []string{"/addtoplist"}, Desc: "Save a track to a playlist"},
+			{Usage: "/removefromplaylist", Aliases: []string{"/rmplist"}, Desc: "Remove a track from a playlist"},
+			{Usage: "/playlistinfo", Aliases: []string{"/plistinfo"}, Desc: "View tracks in a playlist"},
+			{Usage: "/myplaylists", Aliases: []string{"/myplist"}, Desc: "List your saved playlists"},
 		},
 	},
 }
 
-const helpBotName = "Crispy Music"
+func resolveHelpBotName(botName string) string {
+	trimmed := strings.TrimSpace(botName)
+	if trimmed == "" {
+		return "Music Bot"
+	}
+	return trimmed
+}
 
-func formatHelpTreePanel(emoji, panelName, desc string, items []helpCommandItem) string {
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("%s <b>—— %s ——</b> %s\n", emoji, html.EscapeString(helpBotName), emoji))
-	sb.WriteString(fmt.Sprintf("<b>%s</b>\n\n", html.EscapeString(panelName)))
-	sb.WriteString(fmt.Sprintf("<i>%s</i>\n\n", html.EscapeString(desc)))
-	sb.WriteString(`<pre><code class="language-copy">`)
-
-	maxUsage := 0
-	for _, it := range items {
-		if len(it.Usage) > maxUsage {
-			maxUsage = len(it.Usage)
+func formatHelpCommandTokens(usage string, aliases []string) string {
+	var cmdPart string
+	if strings.HasPrefix(usage, "/") {
+		cmdPart = fmt.Sprintf("<code>%s</code>", html.EscapeString(usage))
+	} else {
+		cmdPart = fmt.Sprintf("<b>%s</b>", html.EscapeString(usage))
+	}
+	if len(aliases) == 0 {
+		return cmdPart
+	}
+	aliasParts := make([]string, 0, len(aliases))
+	for _, a := range aliases {
+		if strings.HasPrefix(a, "/") {
+			aliasParts = append(aliasParts, fmt.Sprintf("<code>%s</code>", html.EscapeString(a)))
+		} else {
+			aliasParts = append(aliasParts, html.EscapeString(a))
 		}
 	}
-	if maxUsage > 28 {
-		maxUsage = 28
-	}
+	return fmt.Sprintf("%s (%s)", cmdPart, strings.Join(aliasParts, ", "))
+}
+
+func formatHelpTreePanel(botName, emoji, panelName, desc string, items []helpCommandItem) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("%s <b>—— %s ——</b> %s\n", emoji, html.EscapeString(resolveHelpBotName(botName)), emoji))
+	sb.WriteString(fmt.Sprintf("<b>%s</b>\n\n", html.EscapeString(panelName)))
+	sb.WriteString(fmt.Sprintf("<i>%s</i>\n\n", html.EscapeString(desc)))
+	sb.WriteString("<blockquote>")
 
 	for i, it := range items {
 		prefix := "├"
@@ -107,27 +125,23 @@ func formatHelpTreePanel(emoji, panelName, desc string, items []helpCommandItem)
 		if len(items) == 1 {
 			prefix = "└"
 		}
-		pad := maxUsage - len(it.Usage) + 3
-		if pad < 2 {
-			pad = 2
-		}
 		sb.WriteString(fmt.Sprintf(
-			"%s %s%s%s",
+			"%s %s — %s",
 			prefix,
-			html.EscapeString(it.Usage),
-			strings.Repeat(" ", pad),
+			formatHelpCommandTokens(it.Usage, it.Aliases),
 			html.EscapeString(it.Desc),
 		))
 		if i < len(items)-1 {
 			sb.WriteByte('\n')
 		}
 	}
-	sb.WriteString("</code></pre>")
+	sb.WriteString("</blockquote>")
 	return sb.String()
 }
 
-func helpMainCaption() string {
+func helpMainCaption(botName string) string {
 	return formatHelpTreePanel(
+		botName,
 		"✦",
 		"Command Guide",
 		"Select a category below to explore commands and group games.",
@@ -140,8 +154,8 @@ func helpMainCaption() string {
 	)
 }
 
-func helpMainRichHTML() string {
-	return helpMainCaption()
+func helpMainRichHTML(botName string) string {
+	return helpMainCaption(botName)
 }
 
 func helpMenuKeyboard() *td.ReplyMarkupInlineKeyboard {
@@ -285,9 +299,10 @@ func helpGroupCategoryKeyboard(groupKey string, page, totalPages int, botUsernam
 }
 
 func sendHelpMainMenu(c *td.Client, chatID int64) error {
+	botName, _ := botIdentity(c)
 	richMessage := &td.InputRichMessage{
 		Source: &td.RichMessageSourceHtml{
-			Text: helpMainRichHTML(),
+			Text: helpMainRichHTML(botName),
 		},
 	}
 	_, err := c.SendRichMessage(chatID, richMessage, &td.SendMessageOpts{
@@ -296,7 +311,7 @@ func sendHelpMainMenu(c *td.Client, chatID int64) error {
 	return err
 }
 
-func renderCategoryPage(def helpCategoryDef, requestedPage int) (captionHTML, richHTML string, page, totalPages int) {
+func renderCategoryPage(botName string, def helpCategoryDef, requestedPage int) (captionHTML, richHTML string, page, totalPages int) {
 	total := len(def.Items)
 	totalPages = (total + helpCommandsPerPage - 1) / helpCommandsPerPage
 	if totalPages < 1 {
@@ -330,7 +345,7 @@ func renderCategoryPage(def helpCategoryDef, requestedPage int) (captionHTML, ri
 		desc = "Available commands and usage."
 	}
 
-	out := formatHelpTreePanel(emoji, panelTitle, desc, def.Items[startIdx:endIdx])
+	out := formatHelpTreePanel(botName, emoji, panelTitle, desc, def.Items[startIdx:endIdx])
 	return out, out, page, totalPages
 }
 
@@ -375,8 +390,9 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if data == "help_all" {
+		botName, _ := botIdentity(c)
 		_ = cb.Answer(c, "Commands", nil)
-		_ = editHelpCard(c, cb.ChatId, cb.MessageId, helpMainRichHTML(), helpMainCaption(), helpMenuKeyboard())
+		_ = editHelpCard(c, cb.ChatId, cb.MessageId, helpMainRichHTML(botName), helpMainCaption(botName), helpMenuKeyboard())
 		return nil
 	}
 
@@ -396,13 +412,14 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	key, requestedPage := parseHelpCategoryPayload(data)
+	botName, _ := botIdentity(c)
 
 	if key == "help_sys" {
 		if !isDevUserID(cb.SenderUserId) {
 			_ = cb.Answer(c, "Owner & developers only.", &td.CallbackAnswerOpts{ShowAlert: true})
 			return nil
 		}
-		captionHTML, kb := buildAdminCmdsCard(requestedPage)
+		captionHTML, kb := buildAdminCmdsCard(botName, requestedPage)
 		_ = cb.Answer(c, "Admin Commands", nil)
 		_ = editAdminCard(c, cb.ChatId, cb.MessageId, captionHTML, kb)
 		return nil
@@ -414,34 +431,22 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			targetKey = "help_admin"
 		}
 		def := helpCategories[targetKey]
-		captionHTML, richHTML, page, totalPages := renderCategoryPage(def, requestedPage)
+		captionHTML, richHTML, page, totalPages := renderCategoryPage(botName, def, requestedPage)
 		_, botUsername := botIdentity(c)
 		_ = cb.Answer(c, fmt.Sprintf("Page %d/%d", page, totalPages), nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, captionHTML, helpGroupCategoryKeyboard(key, page, totalPages, botUsername))
 		return nil
 	}
 
-	if key == "help_games" {
-		capHTML, richHTML := buildGamesHelpCard()
+	if key == "help_games" || key == "help_games_chat" {
+		capHTML, richHTML := buildGamesHelpCard(botName)
 		_ = cb.Answer(c, "Games", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpGamesKeyboard())
 		return nil
 	}
 
-	if key == "help_games_chat" {
-		capHTML, richHTML := buildChatGamesHelpCard()
-		_ = cb.Answer(c, "On Chat Games", nil)
-		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpChatGamesKeyboard())
-		return nil
-	}
-
-	if key == "help_games_web" {
-		_ = cb.Answer(c, "Web Games are coming soon. Stay tuned!", &td.CallbackAnswerOpts{ShowAlert: false})
-		return nil
-	}
-
 	if key == "help_mafia" {
-		capHTML, richHTML := buildMafiaHelpCard()
+		capHTML, richHTML := buildMafiaHelpCard(botName)
 		_ = cb.Answer(c, "Mafia", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpMafiaKeyboard())
 		return nil
@@ -491,7 +496,7 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if key == "help_mafia_rules" {
-		rulesHTML := buildMafiaRulesCard()
+		rulesHTML := buildMafiaRulesCard(botName)
 		_ = cb.Answer(c, "Mafia Rules", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
 			Rows: [][]td.InlineKeyboardButton{
@@ -507,8 +512,8 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 		return nil
 	}
 
-	if key == "help_wordgrid_rules" {
-		rulesHTML := buildWordGridHelpRulesCard()
+	if key == "help_wordgrid_rules" || key == "help_wg_rules" {
+		rulesHTML := buildWordGridHelpRulesCard(botName)
 		_ = cb.Answer(c, "Word Grid Rules", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
 			Rows: [][]td.InlineKeyboardButton{
@@ -526,31 +531,14 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 
 	if key == "help_wordgrid" {
 		_, botUsername := botIdentity(c)
-		capHTML, richHTML := buildWordGridHelpCard()
+		capHTML, richHTML := buildWordGridHelpCard(botName)
 		_ = cb.Answer(c, "Word Grid", nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, capHTML, helpWordGridKeyboard(botUsername))
 		return nil
 	}
 
-	if key == "help_wg_rules" {
-		rulesHTML := buildWordGridRulesHTML()
-		_ = cb.Answer(c, "Word Grid Rules", nil)
-		_ = editHelpCard(c, cb.ChatId, cb.MessageId, rulesHTML, rulesHTML, &td.ReplyMarkupInlineKeyboard{
-			Rows: [][]td.InlineKeyboardButton{
-				{
-					{
-						Text:  "« ʙᴀᴄᴋ",
-						Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_wordgrid")},
-						Style: td.ButtonStylePrimary{},
-					},
-				},
-			},
-		})
-		return nil
-	}
-
 	if def, ok := helpCategories[key]; ok {
-		captionHTML, richHTML, page, totalPages := renderCategoryPage(def, requestedPage)
+		captionHTML, richHTML, page, totalPages := renderCategoryPage(botName, def, requestedPage)
 		_ = cb.Answer(c, def.Title, nil)
 		_ = editHelpCard(c, cb.ChatId, cb.MessageId, richHTML, captionHTML, helpCategoryKeyboard(key, page, totalPages, false))
 		return nil
@@ -560,28 +548,30 @@ func helpCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	return nil
 }
 
-func buildWordGridHelpCard() (captionHTML, richHTML string) {
+func buildWordGridHelpCard(botName string) (captionHTML, richHTML string) {
 	capHTML := formatHelpTreePanel(
+		botName,
 		"🎮",
 		"Word Grid & Coin Economy",
-		"8x8 word-hunt rounds, Daily Challenges, 1v1 Blitz Duels & coin rewards.",
+		"8x8 word-hunt rounds, Daily Challenges, 1v1 Duels & coins.",
 		[]helpCommandItem{
 			{Usage: "/new", Desc: "Start an 8x8 Word Grid round"},
-			{Usage: "/grid", Desc: "Re-post the active board image"},
-			{Usage: "/hint", Desc: "Unlock a private letter + coordinate hint"},
-			{Usage: "/define <word>", Desc: "Look up a Word Grid word definition"},
-			{Usage: "/scorecard", Desc: "Show the last completed round scorecard"},
-			{Usage: "/endgame", Desc: "Stop the active round (admins/starter)"},
-			{Usage: "/wgsettings", Desc: "Configure duration, difficulty, hints & categories"},
-			{Usage: "/gridquiet", Desc: "Toggle invalid-guess alerts"},
-			{Usage: "/daily", Desc: "Play today's shared Daily Challenge (IST)"},
-			{Usage: "/enddaily", Desc: "Pause your active Daily Challenge session"},
-			{Usage: "/duel [wager]", Desc: "Challenge a player to a 60s 1v1 Blitz Duel"},
-			{Usage: "/accept", Desc: "Accept a pending 1v1 duel challenge"},
-			{Usage: "/leaderboard", Desc: "View Group, Global & Daily Top 10"},
-			{Usage: "/badges", Desc: "View unlocked badges & progress"},
-			{Usage: "/mystats", Desc: "View your personal Word Grid stats"},
-			{Usage: "/balance (/coins) · /topcoins", Desc: "Coin wallet & rankings"},
+			{Usage: "/grid", Desc: "Re-post active board image"},
+			{Usage: "/hint", Desc: "Private letter + cell hint"},
+			{Usage: "/define", Desc: "Look up word definition"},
+			{Usage: "/scorecard", Desc: "Last completed scorecard"},
+			{Usage: "/endgame", Desc: "Stop active round (admin)"},
+			{Usage: "/wgsettings", Desc: "Duration, difficulty & topics"},
+			{Usage: "/gridquiet", Aliases: []string{"/wgquiet"}, Desc: "Toggle invalid alerts"},
+			{Usage: "/daily", Desc: "Shared Daily Challenge (IST)"},
+			{Usage: "/enddaily", Desc: "Pause Daily session"},
+			{Usage: "/duel", Desc: "Challenge to 1v1 Blitz Duel"},
+			{Usage: "/accept", Desc: "Accept pending duel"},
+			{Usage: "/leaderboard", Aliases: []string{"/top"}, Desc: "Group, Global & Daily Top 10"},
+			{Usage: "/badges", Desc: "Unlocked badges & progress"},
+			{Usage: "/mystats", Desc: "Personal Word Grid stats"},
+			{Usage: "/balance", Aliases: []string{"/coins", "/wallet"}, Desc: "Coin wallet"},
+			{Usage: "/topcoins", Aliases: []string{"/rich"}, Desc: "Coin rankings"},
 		},
 	)
 	return capHTML, capHTML
@@ -600,7 +590,7 @@ func helpWordGridKeyboard(_ string) *td.ReplyMarkupInlineKeyboard {
 			{
 				{
 					Text:  "« ʙᴀᴄᴋ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
 					Style: td.ButtonStylePrimary{},
 				},
 			},
@@ -608,49 +598,11 @@ func helpWordGridKeyboard(_ string) *td.ReplyMarkupInlineKeyboard {
 	}
 }
 
-func buildGamesHelpCard() (captionHTML, richHTML string) {
+func buildGamesHelpCard(botName string) (captionHTML, richHTML string) {
 	capHTML := formatHelpTreePanel(
+		botName,
 		"🎮",
-		"Games Hub",
-		"Choose how you want to play with your group or solo.",
-		[]helpCommandItem{
-			{Usage: "On Chat Games", Desc: "Play interactive multiplayer games in group chat"},
-			{Usage: "On Web Games", Desc: "Interactive Mini App games (coming soon)"},
-		},
-	)
-	return capHTML, capHTML
-}
-
-func helpGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
-	return &td.ReplyMarkupInlineKeyboard{
-		Rows: [][]td.InlineKeyboardButton{
-			{
-				{
-					Text:  "ᴏɴ ᴄʜᴀᴛ ɢᴀᴍᴇꜱ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
-					Style: td.ButtonStyleDefault{},
-				},
-				{
-					Text:  "ᴏɴ ᴡᴇʙ ɢᴀᴍᴇꜱ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_web")},
-					Style: td.ButtonStyleDefault{},
-				},
-			},
-			{
-				{
-					Text:  "« ʙᴀᴄᴋ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_all")},
-					Style: td.ButtonStylePrimary{},
-				},
-			},
-		},
-	}
-}
-
-func buildChatGamesHelpCard() (captionHTML, richHTML string) {
-	capHTML := formatHelpTreePanel(
-		"💬",
-		"On Chat Games",
+		"Games",
 		"Pick a group game below to view its rules and commands.",
 		[]helpCommandItem{
 			{Usage: "Word Grid", Desc: "8x8 word-hunt puzzle, daily challenges & 1v1 Duels"},
@@ -660,7 +612,7 @@ func buildChatGamesHelpCard() (captionHTML, richHTML string) {
 	return capHTML, capHTML
 }
 
-func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
+func helpGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 	return &td.ReplyMarkupInlineKeyboard{
 		Rows: [][]td.InlineKeyboardButton{
 			{
@@ -678,7 +630,7 @@ func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 			{
 				{
 					Text:  "« ʙᴀᴄᴋ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_all")},
 					Style: td.ButtonStylePrimary{},
 				},
 			},
@@ -686,19 +638,20 @@ func helpChatGamesKeyboard() *td.ReplyMarkupInlineKeyboard {
 	}
 }
 
-func buildMafiaHelpCard() (captionHTML, richHTML string) {
+func buildMafiaHelpCard(botName string) (captionHTML, richHTML string) {
 	capHTML := formatHelpTreePanel(
+		botName,
 		"🎭",
 		"Mafia (Group Social Deduction)",
 		"Secret roles & night actions in DM; discussion & voting in group chat.",
 		[]helpCommandItem{
-			{Usage: "/mafia", Desc: "Open a new Mafia lobby in the group"},
+			{Usage: "/mafia", Desc: "Open a new Mafia lobby in group"},
 			{Usage: "/join", Desc: "Join the open Mafia lobby"},
 			{Usage: "/leave", Desc: "Leave the active lobby or match"},
-			{Usage: "/startgame", Desc: "Start the match early (4+ players)"},
-			{Usage: "/status", Desc: "View alive players and current phase"},
-			{Usage: "/profile", Desc: "View your Mafia coin balance & buffs"},
-			{Usage: "/cancel", Desc: "Cancel the active lobby or match"},
+			{Usage: "/startgame", Desc: "Start match early (4+ players)"},
+			{Usage: "/status", Desc: "View alive players & phase"},
+			{Usage: "/profile", Desc: "View Mafia coin balance & buffs"},
+			{Usage: "/cancel", Desc: "Cancel active lobby or match"},
 		},
 	)
 	return capHTML, capHTML
@@ -729,7 +682,7 @@ func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 			{
 				{
 					Text:  "« ʙᴀᴄᴋ",
-					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games_chat")},
+					Type:  &td.InlineKeyboardButtonTypeCallback{Data: []byte("help_games")},
 					Style: td.ButtonStylePrimary{},
 				},
 			},
@@ -737,8 +690,9 @@ func helpMafiaKeyboard() *td.ReplyMarkupInlineKeyboard {
 	}
 }
 
-func buildWordGridHelpRulesCard() string {
+func buildWordGridHelpRulesCard(botName string) string {
 	return formatHelpTreePanel(
+		botName,
 		"🧩",
 		"Word Grid — Rules & Scoring",
 		"Find hidden words across all 8 directions before the timer ends.",
@@ -751,8 +705,9 @@ func buildWordGridHelpRulesCard() string {
 	)
 }
 
-func buildMafiaRulesCard() string {
+func buildMafiaRulesCard(botName string) string {
 	return formatHelpTreePanel(
+		botName,
 		"🎭",
 		"Mafia — Rules & Phases",
 		"Outsmart rivals across Night DM actions and Day group trials.",

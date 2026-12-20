@@ -29,20 +29,20 @@ import (
 
 const (
 	adminBannerFile     = "admin_bg.png"
-	adminCmdsPerPage    = 4
+	adminCmdsPerPage    = 12
 	maxAdminCaptionRoom = 10
 )
 
 var adminCommandDocs = []helpCommandItem{
-	{Usage: "/admin", Desc: "Open the interactive owner & sudo command center."},
-	{Usage: "/stats", Desc: "Inspect live Go memory, CPU, goroutines, and database counts."},
-	{Usage: "/av", Desc: "List active voice rooms, playing tracks, and queue lengths."},
-	{Usage: "/logger [on|off]", Desc: "Toggle playback event logging to the configured log chat."},
-	{Usage: "/fsub [@channel | on | off]", Desc: "Configure or toggle lightweight Force-Sub channel gate."},
-	{Usage: "/broadcast [-users|-groups] [-fwd] [-pin]", Desc: "Deliver messages with confirmation preview and live progress."},
-	{Usage: "/addsudo [reply | id | @user]", Desc: "Grant persistent sudo privileges (Owner only)."},
-	{Usage: "/rmsudo [reply | id | @user]", Desc: "Revoke persistent sudo privileges (Owner only)."},
-	{Usage: "/sudolist", Desc: "View the owner and all configured or added sudoers."},
+	{Usage: "/admin", Desc: "Open owner & sudo command center"},
+	{Usage: "/stats", Desc: "Live memory, CPU & DB counts"},
+	{Usage: "/av", Desc: "List active voice rooms & queues"},
+	{Usage: "/logger", Desc: "Toggle playback event logging"},
+	{Usage: "/fsub", Aliases: []string{"/forcesub"}, Desc: "Configure Force-Sub gate"},
+	{Usage: "/broadcast", Desc: "Deliver messages to users/groups"},
+	{Usage: "/addsudo", Desc: "Grant persistent sudo (Owner)"},
+	{Usage: "/rmsudo", Aliases: []string{"/delsudo"}, Desc: "Revoke persistent sudo (Owner)"},
+	{Usage: "/sudolist", Aliases: []string{"/sudos"}, Desc: "View owner & sudoers"},
 }
 
 func editAdminCard(c *td.Client, chatID, messageID int64, textHTML string, markup td.ReplyMarkup) error {
@@ -480,7 +480,7 @@ func buildMaintenanceCard(cleaned bool, res cacheScanResult) (string, td.ReplyMa
 	return caption, kb
 }
 
-func buildAdminCmdsCard(page int) (string, td.ReplyMarkup) {
+func buildAdminCmdsCard(botName string, page int) (string, td.ReplyMarkup) {
 	total := len(adminCommandDocs)
 	totalPages := (total + adminCmdsPerPage - 1) / adminCmdsPerPage
 	if totalPages < 1 {
@@ -499,15 +499,16 @@ func buildAdminCmdsCard(page int) (string, td.ReplyMarkup) {
 		end = total
 	}
 
-	items := make([]helpCommandItem, 0, end-start)
-	for _, item := range adminCommandDocs[start:end] {
-		items = append(items, helpCommandItem{Usage: item.Usage, Desc: item.Desc})
+	panelTitle := "Owner & Sudo Commands"
+	if totalPages > 1 {
+		panelTitle = fmt.Sprintf("Owner & Sudo Commands (%d/%d)", page, totalPages)
 	}
 	caption := formatHelpTreePanel(
+		botName,
 		"📚",
-		fmt.Sprintf("Owner & Sudo Commands (%d/%d)", page, totalPages),
+		panelTitle,
 		"Restricted administrative and diagnostic commands.",
-		items,
+		adminCommandDocs[start:end],
 	)
 
 	var rows [][]td.InlineKeyboardButton
@@ -851,7 +852,8 @@ func adminCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 			}
 		}
 		_ = cb.Answer(c, fmt.Sprintf("Page %d", page), nil)
-		caption, kb := buildAdminCmdsCard(page)
+		botName, _ := botIdentity(c)
+		caption, kb := buildAdminCmdsCard(botName, page)
 		_ = editAdminCard(c, cb.ChatId, cb.MessageId, caption, kb)
 
 	default:

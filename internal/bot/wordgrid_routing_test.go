@@ -396,7 +396,7 @@ func TestCanCloseWordGridCardAuthorization(t *testing.T) {
 }
 
 func TestWordGridHelpCardAndAllTimeLeaderboardTab(t *testing.T) {
-	capHTML, _ := buildWordGridHelpCard()
+	capHTML, _ := buildWordGridHelpCard("Melody Music")
 	for _, cmd := range []string{"/new", "/grid", "/hint", "/define", "/scorecard", "/endgame", "/daily", "/enddaily", "/duel", "/accept", "/leaderboard", "/badges", "/mystats", "/wgsettings"} {
 		if !strings.Contains(capHTML, cmd) {
 			t.Fatalf("buildWordGridHelpCard missing command %q", cmd)

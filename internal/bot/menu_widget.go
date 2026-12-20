@@ -43,7 +43,7 @@ func isGroupHelpAdmin(c *td.Client, m *td.Message) bool {
 func helpHandler(c *td.Client, m *td.Message) error {
 	if !m.IsPrivate() {
 		deleteCmd(c, m)
-		_, botUsername := botIdentity(c)
+		botName, botUsername := botIdentity(c)
 
 		groupKey := "help_guser"
 		categoryKey := "help_user"
@@ -52,7 +52,7 @@ func helpHandler(c *td.Client, m *td.Message) error {
 			categoryKey = "help_admin"
 		}
 
-		captionHTML, _, page, totalPages := renderCategoryPage(helpCategories[categoryKey], 1)
+		captionHTML, _, page, totalPages := renderCategoryPage(botName, helpCategories[categoryKey], 1)
 		_, err := c.SendMessage(m.ChatId, captionHTML, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
