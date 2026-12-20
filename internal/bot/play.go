@@ -24,7 +24,7 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
-const downloadingCardHTML = "📥 <b>Downloading your track...</b>\n\n" +
+const downloadingCardHTML = "📥 <b>Preparing your track...</b>\n\n" +
 	"<blockquote>Progress : 0.00%\n" +
 	"Speed    : 0.00 B/s\n" +
 	"Eta      : --:--\n" +
