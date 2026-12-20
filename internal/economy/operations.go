@@ -80,7 +80,7 @@ func (o operation) matches(e LedgerEntry) bool {
 		kind = e.Type
 	}
 	reason := e.Reason
-	if reason == "" && e.ProtocolVersion == 0 {
+	if reason == "" {
 		if e.Type == "credit" {
 			reason = "wordgrid_round_reward"
 		} else {
@@ -93,8 +93,12 @@ func (o operation) matches(e LedgerEntry) bool {
 }
 
 func creditOperation(r CreditRequest) operation {
+	reason := strings.TrimSpace(r.Reason)
+	if reason == "" {
+		reason = "wordgrid_round_reward"
+	}
 	return operation{id: r.RewardID, kind: "credit", typ: "credit", user: r.UserID,
-		chat: r.ChatID, game: r.GameID, amount: r.RequestedCoins, reason: r.Reason, bypass: r.BypassCaps, meta: r.Meta}
+		chat: r.ChatID, game: r.GameID, amount: r.RequestedCoins, reason: reason, bypass: r.BypassCaps, meta: r.Meta}
 }
 
 func spendOperation(r SpendRequest) operation {

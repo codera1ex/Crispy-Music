@@ -1,52 +1,33 @@
 package stream
 
 import (
-	"sync"
 	"time"
+
+	"github.com/codera1ex/crispy-music/internal/stream/cooldown"
 )
 
 // providerCooldown allows a provider to recover without blocking fallback traffic.
 type providerCooldown struct {
-	mu        sync.Mutex
-	until     time.Time
-	failures  int
+	tracker   *cooldown.Tracker
 	threshold int
 	ttl       time.Duration
 	now       func() time.Time
 }
 
+func (c *providerCooldown) ensure() *cooldown.Tracker {
+	if c.tracker == nil {
+		c.tracker = cooldown.New(c.threshold, c.ttl, c.now)
+	}
+	return c.tracker
+}
+
 func (c *providerCooldown) active() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.until.IsZero() {
-		return false
-	}
-	if !c.now().Before(c.until) {
-		c.until, c.failures = time.Time{}, 0
-		return false
-	}
-	return true
+	return c.ensure().Active()
 }
 
 func (c *providerCooldown) record(failed bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// In-flight requests must not extend or clear an already open cooldown.
-	if !c.until.IsZero() && c.now().Before(c.until) {
-		return
-	}
-	if !c.until.IsZero() {
-		c.until, c.failures = time.Time{}, 0
-	}
-	if !failed {
-		c.failures = 0
-		return
-	}
-	c.failures++
-	if c.failures >= c.threshold {
-		c.until = c.now().Add(c.ttl)
-	}
+	c.ensure().Record(failed)
 }
 
-var oneGrabCooldown = providerCooldown{threshold: 1, ttl: 75 * time.Second, now: time.Now}
-var typeTubeMetaCooldown = providerCooldown{threshold: 2, ttl: 75 * time.Second, now: time.Now}
+var oneGrabCooldown = providerCooldown{tracker: cooldown.New(1, 75*time.Second, time.Now), threshold: 1, ttl: 75 * time.Second, now: time.Now}
+var typeTubeMetaCooldown = providerCooldown{tracker: cooldown.New(2, 75*time.Second, time.Now), threshold: 2, ttl: 75 * time.Second, now: time.Now}

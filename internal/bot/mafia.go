@@ -151,10 +151,11 @@ func awardMafiaWinners(result mafia.GameResult) {
 					"player_count": result.PlayerCount,
 				},
 			}
-			if _, err := s.CreditRoundReward(ctx, req); err != nil {
-				slog.Warn("[Mafia][Economy] Credit failed; enqueuing retry",
+			if res, err := s.CreditRoundReward(ctx, req); err != nil || res.Frozen {
+				slog.Warn("[Mafia][Economy] Credit failed or wallet frozen; enqueuing retry",
 					"reward_id", req.RewardID,
 					"user_id", uid,
+					"frozen", res.Frozen,
 					"error", err,
 				)
 				enqueueEconomyRetry(req)

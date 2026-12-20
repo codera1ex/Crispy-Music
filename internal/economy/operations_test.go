@@ -80,3 +80,30 @@ func TestAdminAdjustmentStableID(t *testing.T) {
 		t.Fatalf("ledger: %+v", entries)
 	}
 }
+
+func TestEmptyReasonMatchesReconciliation(t *testing.T) {
+	op := creditOperation(CreditRequest{
+		RewardID:       "daily_reward:2026-12-20:7",
+		UserID:         7,
+		ChatID:         -100,
+		GameID:         "daily-2026-12-20",
+		RequestedCoins: 10,
+	})
+	entry := op.entry()
+	reconciled := operationFromEntry(entry)
+	if !reconciled.matches(entry) {
+		t.Fatalf("reconciled operation %+v did not match entry %+v", reconciled, entry)
+	}
+	if op.reason != "wordgrid_round_reward" {
+		t.Fatalf("expected default reason wordgrid_round_reward, got %q", op.reason)
+	}
+
+	// Pre-existing v1 pending ledger row written with empty reason before Batch 3D.
+	legacyV1 := entry
+	legacyV1.Reason = ""
+	legacyV1.ProtocolVersion = operationProtocol
+	reconciledLegacy := operationFromEntry(legacyV1)
+	if !reconciledLegacy.matches(legacyV1) {
+		t.Fatalf("reconciled operation %+v did not match pre-existing empty-reason v1 entry %+v", reconciledLegacy, legacyV1)
+	}
+}

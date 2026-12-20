@@ -8,6 +8,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/store"
 
 	"github.com/AshokShau/gotdbot"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -697,7 +699,7 @@ func rollbackDuelWager(duel *games.DuelSession) {
 }
 
 func refundWordGridHintCoins(chatID, userID int64, gameID, attemptID string, hintNum int, amount int64) {
-	if userID <= 0 || amount <= 0 || gameID == "" {
+	if userID <= 0 || amount <= 0 || gameID == "" || attemptID == "" {
 		return
 	}
 	s, _ := getEconomyStoreAndCfg()
@@ -706,6 +708,31 @@ func refundWordGridHintCoins(chatID, userID int64, gameID, attemptID string, hin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
 	defer cancel()
+	debitID := "hint:" + attemptID
+	entry, err := s.LedgerOperation(ctx, debitID)
+	if err != nil {
+		if !errors.Is(err, mongo.ErrNoDocuments) {
+			slog.Warn("[Economy][Hint] Debit lookup failed before refund", "reward_id", debitID, "error", err)
+		}
+		return
+	}
+	if entry.Status == economy.LedgerStatusPending {
+		if _, spendErr := s.Spend(ctx, economy.SpendRequest{
+			RewardID: debitID,
+			UserID:   userID,
+			ChatID:   chatID,
+			Amount:   amount,
+			Reason:   "wordgrid_hint",
+			Meta:     map[string]any{"game_id": gameID, "hint_num": hintNum},
+		}); errors.Is(spendErr, economy.ErrInsufficientBalance) || errors.Is(spendErr, economy.ErrWalletFrozen) {
+			return
+		} else if spendErr != nil {
+			slog.Warn("[Economy][Hint] Pending debit check failed before refund", "reward_id", debitID, "error", spendErr)
+			return
+		}
+	} else if entry.Status != "" && entry.Status != economy.LedgerStatusApplied {
+		return
+	}
 	req := economy.CreditRequest{
 		RewardID:       "hint_refund:" + attemptID,
 		UserID:         userID,
