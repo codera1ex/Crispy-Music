@@ -35,6 +35,8 @@ type Client struct {
 	writeMu          sync.Mutex
 	sendMu           sync.Mutex
 	doneOnce         sync.Once
+	shutdownOnce     sync.Once
+	closed           bool
 	Conn             *websocket.Conn
 	RoomID           int64
 	UserID           int64
@@ -68,17 +70,28 @@ func (c *Client) startWriter() {
 	c.done = make(chan struct{})
 	c.shutdown = make(chan struct{})
 	go func() {
-		defer c.markWriterClosed()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Error("WebSocket writer panicked", "error", recovered)
+				if c.Conn != nil {
+					_ = c.Conn.Close()
+				}
+			}
+			c.markWriterClosed()
+		}()
 		for {
 			select {
 			case payload := <-c.outbox:
 				if err := c.writeMessage(payload); err != nil {
-					_ = c.Conn.Close()
+					if c.Conn != nil {
+						_ = c.Conn.Close()
+					}
+					c.discardPendingMessages()
 					return
 				}
 			case <-c.shutdown:
 				// Close admission before draining messages accepted before shutdown.
-				c.markWriterClosed()
+				c.stopAccepting()
 				for {
 					select {
 					case payload := <-c.outbox:
@@ -86,6 +99,7 @@ func (c *Client) startWriter() {
 							if c.Conn != nil {
 								_ = c.Conn.Close()
 							}
+							c.discardPendingMessages()
 							return
 						}
 					default:
@@ -99,7 +113,21 @@ func (c *Client) startWriter() {
 
 func (c *Client) markWriterClosed() {
 	c.sendMu.Lock()
+	c.closed = true
 	c.doneOnce.Do(func() { close(c.done) })
+	c.sendMu.Unlock()
+}
+
+func (c *Client) stopAccepting() {
+	c.sendMu.Lock()
+	c.closed = true
+	c.sendMu.Unlock()
+}
+
+func (c *Client) shutdownWriter() {
+	c.sendMu.Lock()
+	c.closed = true
+	c.shutdownOnce.Do(func() { close(c.shutdown) })
 	c.sendMu.Unlock()
 }
 
@@ -109,10 +137,22 @@ func (c *Client) writeMessage(payload string) error {
 	if c.Conn == nil {
 		return nil
 	}
-	_ = c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
 	err := websocket.Message.Send(c.Conn, payload)
 	_ = c.Conn.SetWriteDeadline(time.Time{})
 	return err
+}
+
+func (c *Client) discardPendingMessages() {
+	for {
+		select {
+		case <-c.outbox:
+		default:
+			return
+		}
+	}
 }
 
 func (c *Client) SendMessage(payload string) error {
@@ -121,10 +161,8 @@ func (c *Client) SendMessage(payload string) error {
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	select {
-	case <-c.done:
+	if c.closed {
 		return errors.New("connection closed")
-	default:
 	}
 	select {
 	case c.outbox <- payload:
@@ -682,7 +720,7 @@ func handleWebSocket(bot *td.Client, ws *websocket.Conn, cancelCleanup func(int6
 
 	client.startWriter()
 	defer func() {
-		close(client.shutdown)
+		client.shutdownWriter()
 		if HubInstance.Unregister(bot, client) {
 			HubInstance.BroadcastRoomState(bot, client.RoomID)
 		}

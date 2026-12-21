@@ -127,7 +127,7 @@ func TestReplacementNoticeArrivesBeforeSocketClose(t *testing.T) {
 		defer close(finished)
 		client := &Client{Conn: ws, RoomID: -99050, UserID: 42}
 		client.startWriter()
-		defer close(client.shutdown)
+		defer client.shutdownWriter()
 		hub.claimSession(client, false)
 		ready <- client
 		var message string
@@ -225,14 +225,14 @@ func TestSingleWriterPreservesOrderAndShutsDown(t *testing.T) {
 		for i := range 50 {
 			if err := client.SendMessage(fmt.Sprint(i)); err != nil {
 				finished <- err
-				close(client.shutdown)
+				client.shutdownWriter()
 				return
 			}
 		}
 		var acknowledgment string
 		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 		err := websocket.Message.Receive(ws, &acknowledgment)
-		close(client.shutdown)
+		client.shutdownWriter()
 		select {
 		case <-client.done:
 			if err == nil && client.SendMessage("after shutdown") == nil {
@@ -286,7 +286,7 @@ func TestConcurrentSendAndWriterShutdownDoNotAcceptAfterExit(t *testing.T) {
 			}()
 		}
 		close(start)
-		close(client.shutdown)
+		client.shutdownWriter()
 		senders.Wait()
 		<-client.done
 		if err := client.SendMessage("after exit"); err == nil {
