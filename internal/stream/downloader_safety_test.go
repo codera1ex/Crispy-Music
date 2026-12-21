@@ -54,6 +54,9 @@ func TestDownloadTelegramFileCancelsAsyncDownloadOnTimeout(t *testing.T) {
 	if err == nil || time.Since(started) > 300*time.Millisecond {
 		t.Fatalf("expected bounded timeout, err=%v elapsed=%s", err, time.Since(started))
 	}
+	if strings.Contains(err.Error(), "45s") {
+		t.Fatalf("timeout error reported configured maximum instead of actual elapsed time: %v", err)
+	}
 	if cancels.Load() == 0 {
 		t.Fatal("expected CancelDownloadFile to run on timeout")
 	}
@@ -90,6 +93,28 @@ func TestDownloadTelegramFileBoundsGetRemoteFileWait(t *testing.T) {
 	}
 	close(release)
 	waitForDownloadSlots(t, 0)
+}
+
+func TestDownloadTelegramFileInactiveStateFailsFast(t *testing.T) {
+	restoreTDDownloadHooks(t)
+	waitForDownloadSlots(t, 0)
+	telegramDownloadTimeout = time.Second
+	var cancels atomic.Int32
+	tgGetRemoteFile = func(*td.Client, string) (*td.File, error) { return &td.File{Id: 31}, nil }
+	tgStartDownload = func(*td.Client, int32) (*td.File, error) { return &td.File{Id: 31, Local: &td.LocalFile{}}, nil }
+	tgGetFile = func(*td.Client, int32) (*td.File, error) { return &td.File{Id: 31, Local: &td.LocalFile{}}, nil }
+	tgCancelDownload = func(*td.Client, int32) error { cancels.Add(1); return nil }
+	started := time.Now()
+	_, err := downloadTelegramFile(&utils.PlayerCache{TrackID: "dead-file"}, &td.Client{})
+	if !errors.Is(err, ErrTelegramDownloadInactive) {
+		t.Fatalf("expected inactive sentinel, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 800*time.Millisecond {
+		t.Fatalf("inactive download did not fail fast: %s", elapsed)
+	}
+	if cancels.Load() == 0 {
+		t.Fatal("expected inactive download cancellation")
+	}
 }
 
 func TestDownloadFileRejectsInvalidMediaAndRemovesPart(t *testing.T) {

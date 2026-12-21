@@ -26,6 +26,8 @@ import (
 
 var downloadFlights singleflight.Group
 
+var cacheHedgeDelay = 1500 * time.Millisecond
+
 func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Message) (path string, err error) {
 	return dlCachedTrack(cached, bot, message, false)
 }
@@ -91,28 +93,124 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 	}
 
 	var cacheLookupMs int64
-	if cached.Platform != utils.Telegram && config.CacheChannelID != 0 && bot != nil {
-		tCache := time.Now()
-		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), 25*time.Second)
-		channelPath, hit := TryDownloadFromCacheChannel(lookupCtx, cached, bot)
+	tDl := time.Now()
+	freshUpstream := false
+	resolved := false
+	if cached.Platform != utils.Telegram && config.CacheChannelID != 0 && store.Instance != nil && (bot != nil || DlBot != nil) {
+		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), channelDownloadTimeout)
+		rec, _, lookupErr := store.Instance.FindCachedTrackMatch(lookupCtx, cached.TrackID, cached.Name, cached.Channel)
 		cancelLookup()
-		cacheLookupMs = time.Since(tCache).Milliseconds()
-		if hit && channelPath != "" {
-			slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheLookupMs, "download_ms", 0, "source", "cache_channel")
-			disk.Fresh(channelPath)
-			return resolveOutput(channelPath)
+		if lookupErr == nil && rec != nil && rec.ChannelID != 0 && (rec.MessageID > 0 || rec.FileID != "") {
+			tCache := time.Now()
+			type outcome struct {
+				path string
+				err  error
+			}
+			cacheCtx, cancelCache := context.WithTimeout(context.Background(), channelDownloadTimeout)
+			defer cancelCache()
+			cacheCh := make(chan outcome, 1)
+			go func() {
+				p, ok := tryDownloadCachedRecord(cacheCtx, cached, bot, rec)
+				if !ok {
+					cacheCh <- outcome{err: errors.New("cache miss")}
+				} else {
+					cacheCh <- outcome{path: p}
+				}
+			}()
+			var upstreamCh chan outcome
+			var timer *time.Timer
+			var timerCh <-chan time.Time
+			upstreamDone := false
+			var upstreamErr error
+			startUpstream := func() {
+				if upstreamCh != nil {
+					return
+				}
+				upstreamCh = make(chan outcome, 1)
+				go func() {
+					dlBot := bot
+					if DlBot != nil {
+						dlBot = DlBot
+					}
+					p, e := upstreamDownloader(cached, dlBot)
+					upstreamCh <- outcome{path: p, err: e}
+				}()
+			}
+			timer = time.NewTimer(cacheHedgeDelay)
+			defer timer.Stop()
+			timerCh = timer.C
+			for {
+				select {
+				case winner := <-cacheCh:
+					cacheCh = nil
+					if winner.err == nil && winner.path != "" {
+						cancelCache()
+						if timer != nil {
+							timer.Stop()
+						}
+						cacheLookupMs = time.Since(tCache).Milliseconds()
+						slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheLookupMs, "download_ms", 0, "source", "cache_channel")
+						disk.Fresh(winner.path)
+						return resolveOutput(winner.path)
+					}
+					if timer != nil {
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						timer = nil
+						timerCh = nil
+					}
+					if upstreamDone {
+						err = upstreamErr
+						resolved = true
+						goto downloadResolved
+					}
+					startUpstream()
+				case <-timerCh:
+					timer = nil
+					timerCh = nil
+					startUpstream()
+				case winner := <-upstreamCh:
+					upstreamCh = nil
+					upstreamDone = true
+					upstreamErr = winner.err
+					if winner.err == nil && winner.path != "" {
+						cancelCache()
+						if timer != nil {
+							timer.Stop()
+						}
+						cacheLookupMs = time.Since(tCache).Milliseconds()
+						path = winner.path
+						freshUpstream = !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
+						resolved = true
+						goto downloadResolved
+					}
+					if timer != nil {
+						timer.Stop()
+						timer = nil
+						timerCh = nil
+					}
+					// Upstream failure still permits a cache result within its budget.
+					if cacheCh == nil {
+						err = winner.err
+						resolved = true
+						goto downloadResolved
+					}
+				}
+			}
 		}
 	}
 
-	tDl := time.Now()
-	freshUpstream := false
-	if cached.Platform == utils.Telegram {
+	if !resolved && cached.Platform == utils.Telegram {
 		if message != nil {
 			path, err = downloadTelegramMessage(message, bot)
 		} else {
 			path, err = downloadTelegramFile(cached, bot)
 		}
-	} else {
+	} else if !resolved {
 		dlBot := bot
 		if DlBot != nil {
 			dlBot = DlBot
@@ -120,6 +218,8 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 		path, err = upstreamDownloader(cached, dlBot)
 		freshUpstream = err == nil && path != "" && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
 	}
+
+downloadResolved:
 	downloadMs := time.Since(tDl).Milliseconds()
 	slog.Info("[PlaybackTiming]", "track_id", cached.TrackID, "cache_lookup_ms", cacheLookupMs, "download_ms", downloadMs, "source", "upstream")
 
@@ -133,8 +233,16 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 	}
 
 	finalPath, convErr := resolveOutput(path)
-	if convErr == nil && freshUpstream && finalPath != "" && config.CacheChannelID != 0 && bot != nil {
-		EnqueueChannelUpload(bot, cached, finalPath)
+	if convErr == nil && freshUpstream && finalPath != "" && config.CacheChannelID != 0 && (bot != nil || DlBot != nil) {
+		if cacheNeedsHeal(store.NormalizeTrackKey(cached.TrackID, cached.Name, cached.Channel)) {
+			uploadBot := bot
+			if DlBot != nil {
+				uploadBot = DlBot
+			}
+			defaultUploader.enqueue(uploadBot, cached, finalPath, true)
+		} else {
+			EnqueueChannelUpload(bot, cached, finalPath)
+		}
 	}
 	return finalPath, convErr
 }
@@ -214,6 +322,7 @@ func downloadTelegramFile(cached *utils.PlayerCache, bot *td.Client) (string, er
 }
 
 func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache, bot *td.Client) (string, error) {
+	startTime := time.Now()
 	if bot == nil {
 		return "", fmt.Errorf("telegram client is nil")
 	}
@@ -223,8 +332,13 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 	select {
 	case tgDownloadSem <- struct{}{}:
 	case <-ctx.Done():
-		slog.Warn("[TelegramDL] Download concurrency limit reached", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
-		return "", fmt.Errorf("telegram file download timed out waiting for slot: %w", ctx.Err())
+		elapsed := time.Since(startTime)
+		attrs := []any{"track_id", cached.TrackID, "elapsed", elapsed}
+		if deadline, ok := ctx.Deadline(); ok {
+			attrs = append(attrs, "deadline_remaining", time.Until(deadline))
+		}
+		slog.Warn("[TelegramDL] Download concurrency limit reached", attrs...)
+		return "", fmt.Errorf("telegram file download timed out waiting for slot after %s: %w", elapsed, ctx.Err())
 	}
 	remoteResult := make(chan struct {
 		file *td.File
@@ -274,6 +388,8 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 		}
 		startedID <- started.Id
 		file = started
+		inactivePolls := 0
+		var lastProgress int64 = -1
 		for {
 			if file.Local != nil && file.Local.IsDownloadingCompleted {
 				remoteResult <- struct {
@@ -305,6 +421,37 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 				}{err: err}
 				return
 			}
+			if file == nil || file.Local == nil {
+				inactivePolls++
+				if inactivePolls >= 2 {
+					_ = tgCancelDownload(bot, started.Id)
+					remoteResult <- struct {
+						file *td.File
+						err  error
+					}{file: file, err: ErrTelegramDownloadInactive}
+					return
+				}
+				continue
+			}
+			progress := file.Local.DownloadedSize + file.Local.DownloadedPrefixSize
+			if progress > lastProgress {
+				lastProgress = progress
+				inactivePolls = 0
+			} else if !file.Local.IsDownloadingActive && !file.Local.IsDownloadingCompleted {
+				inactivePolls++
+			} else {
+				inactivePolls = 0
+			}
+			if !file.Local.IsDownloadingActive && !file.Local.IsDownloadingCompleted && inactivePolls >= 2 {
+				if cancelErr := tgCancelDownload(bot, started.Id); cancelErr != nil {
+					slog.Warn("[TelegramDL] CancelDownloadFile failed after inactive download", "track_id", cached.TrackID, "error", cancelErr)
+				}
+				remoteResult <- struct {
+					file *td.File
+					err  error
+				}{file: file, err: fmt.Errorf("%w: track_id=%s file_id=%d", ErrTelegramDownloadInactive, cached.TrackID, started.Id)}
+				return
+			}
 		}
 	}()
 
@@ -326,7 +473,12 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 		}
 		return res.file.Local.Path, nil
 	case <-ctx.Done():
-		slog.Warn("[TelegramDL] file.Download timed out", "track_id", cached.TrackID, "timeout", telegramDownloadTimeout)
+		elapsed := time.Since(startTime)
+		attrs := []any{"track_id", cached.TrackID, "elapsed", elapsed}
+		if deadline, ok := ctx.Deadline(); ok {
+			attrs = append(attrs, "deadline_remaining", time.Until(deadline))
+		}
+		slog.Warn("[TelegramDL] file.Download timed out", attrs...)
 		select {
 		case fileID := <-startedID:
 			if cancelErr := tgCancelDownload(bot, fileID); cancelErr != nil {
@@ -334,7 +486,7 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 			}
 		default:
 		}
-		return "", fmt.Errorf("telegram file download timed out after %s: %w", telegramDownloadTimeout, ctx.Err())
+		return "", fmt.Errorf("telegram file download timed out after %s: %w", elapsed, ctx.Err())
 	}
 }
 

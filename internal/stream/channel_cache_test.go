@@ -34,14 +34,24 @@ type fakeChannelTransfer struct {
 	uploadFile    string
 	uploadStarted chan struct{}
 	uploadRelease <-chan struct{}
+	downloadFn    func(context.Context, *td.Client, *store.CachedTrack) (string, error)
+	uploadFn      func(context.Context, *td.Client, int64, string, *utils.PlayerCache, string, string) (int64, string, error)
+	clientsMu     sync.Mutex
+	clients       []*td.Client
 }
 
-func (f *fakeChannelTransfer) DownloadFromChannel(_ context.Context, _ *td.Client, _ *store.CachedTrack) (string, error) {
+func (f *fakeChannelTransfer) DownloadFromChannel(ctx context.Context, client *td.Client, rec *store.CachedTrack) (string, error) {
 	f.dlCalls.Add(1)
+	f.clientsMu.Lock()
+	f.clients = append(f.clients, client)
+	f.clientsMu.Unlock()
+	if f.downloadFn != nil {
+		return f.downloadFn(ctx, client, rec)
+	}
 	return f.dlPath, f.dlErr
 }
 
-func (f *fakeChannelTransfer) UploadToChannel(_ context.Context, _ *td.Client, _ int64, _ string, _ *utils.PlayerCache, _, _ string) (int64, string, error) {
+func (f *fakeChannelTransfer) UploadToChannel(ctx context.Context, client *td.Client, channelID int64, filePath string, cached *utils.PlayerCache, trackKey, fileHash string) (int64, string, error) {
 	f.uploadCalls.Add(1)
 	if f.uploadStarted != nil {
 		select {
@@ -51,6 +61,9 @@ func (f *fakeChannelTransfer) UploadToChannel(_ context.Context, _ *td.Client, _
 	}
 	if f.uploadRelease != nil {
 		<-f.uploadRelease
+	}
+	if f.uploadFn != nil {
+		return f.uploadFn(ctx, client, channelID, filePath, cached, trackKey, fileHash)
 	}
 	if f.uploadErr != nil {
 		return 0, "", f.uploadErr
