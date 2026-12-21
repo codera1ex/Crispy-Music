@@ -93,23 +93,26 @@ func TestIdleRoomCleanupPreservesActiveRoomsAndBoundsChurn(t *testing.T) {
 	t.Cleanup(func() { HubInstance = previousHub })
 	HubInstance = &Hub{clients: make(map[int64][]*Client)}
 	now := time.Now()
-	for id := int64(1); id <= 13; id++ {
+	for id := int64(1); id <= 14; id++ {
 		r := &RoomState{RoomID: id, Status: "stopped"}
 		r.lastAccessUnixNano.Store(now.Add(-time.Hour).UnixNano())
 		m.rooms[id] = r
 	}
+	recent := m.rooms[14]
+	recent.lastAccessUnixNano.Store(now.Add(-time.Minute).UnixNano())
 	playing := m.rooms[1]
 	playing.Status = "playing"
 	paused := m.rooms[2]
 	paused.Status = "paused"
 	leased := m.rooms[3]
+	leased.activeEngine = session.EngineVCAssistant
 	leased.leaseHandle = &session.LeaseHandle{LeaseToken: "active"}
 	connected := m.rooms[4]
 	HubInstance.clients[4] = []*Client{{RoomID: 4, UserID: 99}}
 	if evicted := m.pruneIdleRooms(now, 30*time.Minute); evicted != 9 {
 		t.Fatalf("evicted %d rooms, want 9", evicted)
 	}
-	if len(m.rooms) != 4 || m.rooms[1] != playing || m.rooms[2] != paused || m.rooms[3] != leased || m.rooms[4] != connected {
+	if len(m.rooms) != 5 || m.rooms[1] != playing || m.rooms[2] != paused || m.rooms[3] != leased || m.rooms[4] != connected || m.rooms[14] != recent {
 		t.Fatalf("cleanup removed active room state: %#v", m.rooms)
 	}
 }

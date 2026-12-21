@@ -83,6 +83,7 @@ func (c *Client) startWriter() {
 			select {
 			case payload := <-c.outbox:
 				if err := c.writeMessage(payload); err != nil {
+					c.stopAccepting()
 					if c.Conn != nil {
 						_ = c.Conn.Close()
 					}
@@ -96,6 +97,7 @@ func (c *Client) startWriter() {
 					select {
 					case payload := <-c.outbox:
 						if err := c.writeMessage(payload); err != nil {
+							c.stopAccepting()
 							if c.Conn != nil {
 								_ = c.Conn.Close()
 							}

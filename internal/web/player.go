@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,33 +197,16 @@ func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, pro
 		accessed int64
 	}
 	m.mu.RLock()
-	roomCount := len(m.rooms)
 	candidates := make([]candidate, 0)
 	for id, r := range m.rooms {
 		accessed := r.lastAccessUnixNano.Load()
-		if accessed != 0 && (accessed < cutoff || roomCount > idleRoomHighWater) {
+		if accessed != 0 && accessed < cutoff {
 			candidates = append(candidates, candidate{id: id, room: r, accessed: accessed})
 		}
 	}
 	m.mu.RUnlock()
-	slices.SortFunc(candidates, func(a, b candidate) int {
-		if a.accessed < b.accessed {
-			return -1
-		}
-		if a.accessed > b.accessed {
-			return 1
-		}
-		if a.id < b.id {
-			return -1
-		}
-		if a.id > b.id {
-			return 1
-		}
-		return 0
-	})
 
 	evicted := 0
-	needHighWaterEviction := roomCount - idleRoomHighWater
 	for _, item := range candidates {
 		if len(protectedIDs) != 0 && item.id == protectedIDs[0] {
 			continue
@@ -233,7 +215,8 @@ func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, pro
 			continue
 		}
 		item.room.mu.Lock()
-		idle := item.room.Status != "playing" && item.room.Status != "paused" && item.room.leaseHandle == nil
+		idle := item.room.Status != "playing" && item.room.Status != "paused" &&
+			item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil
 		item.room.mu.Unlock()
 		if !idle || item.room.lastAccessUnixNano.Load() != item.accessed {
 			continue
@@ -241,16 +224,24 @@ func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, pro
 		m.mu.Lock()
 		if m.rooms[item.id] == item.room && item.room.lastAccessUnixNano.Load() == item.accessed {
 			item.room.mu.Lock()
-			idle = item.room.Status != "playing" && item.room.Status != "paused" && item.room.leaseHandle == nil
-			item.room.mu.Unlock()
+			idle = item.room.Status != "playing" && item.room.Status != "paused" &&
+				item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil
 			pastTTL := item.accessed < cutoff
-			if idle && (pastTTL || needHighWaterEviction > 0) && (HubInstance == nil || len(HubInstance.GetListeners(item.id)) == 0) {
-				delete(m.rooms, item.id)
-				evicted++
-				if needHighWaterEviction > 0 {
-					needHighWaterEviction--
+			if idle && pastTTL {
+				noConnectedClients := HubInstance == nil
+				if HubInstance != nil {
+					HubInstance.mu.RLock()
+					noConnectedClients = len(HubInstance.clients[item.id]) == 0
+				}
+				if noConnectedClients {
+					delete(m.rooms, item.id)
+					evicted++
+				}
+				if HubInstance != nil {
+					HubInstance.mu.RUnlock()
 				}
 			}
+			item.room.mu.Unlock()
 		}
 		m.mu.Unlock()
 	}
