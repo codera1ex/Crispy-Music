@@ -158,7 +158,7 @@ func sendActionFeedback(c *td.Client, chatID, userID int64, userName, actionText
 	}
 	_, botUsername := botIdentity(c)
 	text := fmt.Sprintf("%s ʙʏ %s", actionText, formatUserMention(userID, userName))
-	_, _ = c.SendMessage(chatID, text, &td.SendMessageOpts{
+	_, _ = SendHTML(c, chatID, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           actionFeedbackKeyboard(botUsername),
@@ -371,7 +371,7 @@ func sendQueuedTrackCard(c *td.Client, updater *td.Message, chatID int64, song *
 	)
 
 	paused := web.Manager.GetRoomStateData(c, chatID).Playback.Status == "paused"
-	_, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+	_, err := SendHTML(c, chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           queuedTrackKeyboard(paused, botUsername, chatID),
@@ -674,7 +674,7 @@ func sendNowPlayingCard(c *td.Client, reply *td.Message, chatID int64, song *uti
 	autoplay := room.ChatCache.GetAutoplay(chatID)
 	markup := nowPlayingKeyboard(false, autoplay, botUsername, chatID)
 
-	sentMsg, err := c.SendMessage(chatID, caption, &td.SendMessageOpts{
+	sentMsg, err := SendHTML(c, chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,
@@ -715,7 +715,7 @@ func sendQueueCompleteCard(c *td.Client, chatID int64) error {
 	}
 	row = append(row, closeBtn)
 
-	_, err := c.SendMessage(chatID, text, &td.SendMessageOpts{
+	_, err := SendHTML(c, chatID, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           &td.ReplyMarkupInlineKeyboard{Rows: [][]td.InlineKeyboardButton{row}},
@@ -779,7 +779,7 @@ func sendPlayGuideCard(c *td.Client, m *td.Message) error {
 		}
 	}
 
-	_, err := c.SendMessage(m.ChatId, caption, &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,
@@ -1076,7 +1076,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, err := c.SendMessage(
+		_, err := SendHTML(c, 
 			chatID,
 			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
 			&td.SendMessageOpts{
@@ -1090,7 +1090,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 
 	song := room.ChatCache.GetPlayingTrack(chatID)
 	if song == nil {
-		_, err := c.SendMessage(
+		_, err := SendHTML(c, 
 			chatID,
 			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
 			&td.SendMessageOpts{
@@ -1151,7 +1151,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if sentMsg == nil || sendErr != nil {
-		sentMsg, sendErr = c.SendMessage(chatID, caption, &td.SendMessageOpts{
+		sentMsg, sendErr = SendHTML(c, chatID, caption, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,

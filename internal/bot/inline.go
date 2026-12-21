@@ -408,7 +408,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 
 	c.Logger.Debug("handleInlinePlay started", "userId", userID, "trackID", trackID, "inlineMsgID", inlineMsgID)
 
-	updater, err := c.SendMessage(userID, "✦ <b>VIXIE MUSIC</b> · <i>Syncing your queue &amp; playback…</i>", &td.SendMessageOpts{
+	updater, err := SendHTML(c, userID, "✦ <b>VIXIE MUSIC</b> · <i>Syncing your queue &amp; playback…</i>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})

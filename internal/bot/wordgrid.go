@@ -117,7 +117,7 @@ func initWordGridPersistenceAndNotify(c *gotdbot.Client) {
 			if chatID >= 0 || restored[chatID] {
 				continue
 			}
-			if _, err := c.SendMessage(chatID, wordGridRestartNotice, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
+			if _, err := SendHTML(c, chatID, wordGridRestartNotice, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
 				slog.Warn("[WordGrid] Failed to send restart expiry notice", "chat_id", chatID, "error", err)
 			}
 		}
@@ -206,11 +206,11 @@ func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	if !isGroupHelpAdmin(c, m) {
-		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can toggle Word Grid quiet mode.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can toggle Word Grid quiet mode.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -226,7 +226,7 @@ func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	} else {
 		text = "🔊 <b>Word Grid Quiet Mode: OFF</b>\nAll candidate guesses will receive feedback replies."
 	}
-	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -263,11 +263,11 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	if m.SenderID() <= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -277,14 +277,14 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	err := startWordGridRound(c, m.ChatId, m.SenderID(), m.Id)
 	if err != nil {
 		if errors.Is(err, errDuelConflictInChat) {
-			_, sendErr := c.SendMessage(m.ChatId, "⚔️ A <b>1v1 Blitz Duel</b> is currently pending or active in this chat. Finish it before starting <code>/new</code>.", &gotdbot.SendMessageOpts{
+			_, sendErr := SendHTML(c, m.ChatId, "⚔️ A <b>1v1 Blitz Duel</b> is currently pending or active in this chat. Finish it before starting <code>/new</code>.", &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
 			return sendErr
 		}
 		if errors.Is(err, games.ErrGameAlreadyActive) {
-			_, sendErr := c.SendMessage(m.ChatId, "🧩 A <b>Word Grid</b> round is already running in this chat. Use <code>/endgame</code> to finish it.", &gotdbot.SendMessageOpts{
+			_, sendErr := SendHTML(c, m.ChatId, "🧩 A <b>Word Grid</b> round is already running in this chat. Use <code>/endgame</code> to finish it.", &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
@@ -293,13 +293,13 @@ func newWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		var cdErr *games.CooldownError
 		if errors.As(err, &cdErr) {
 			secs := int(cdErr.Remaining.Seconds()) + 1
-			_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ <b>ᴡᴏʀᴅ ɢʀɪᴅ · ᴄᴏᴏʟᴅᴏᴡɴ</b>\n\n<pre>┌ Wait : %ds\n└ Try /new again soon</pre>", secs), &gotdbot.SendMessageOpts{
+			_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⏳ <b>ᴡᴏʀᴅ ɢʀɪᴅ · ᴄᴏᴏʟᴅᴏᴡɴ</b>\n\n<pre>┌ Wait : %ds\n└ Try /new again soon</pre>", secs), &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
 			return sendErr
 		}
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not start Word Grid right now. Please try again.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Could not start Word Grid right now. Please try again.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	return nil
@@ -312,7 +312,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -320,13 +320,13 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if !ok {
 		if remaining > 0 {
 			secs := int(remaining.Seconds()) + 1
-			_, err := c.SendMessage(m.ChatId, fmt.Sprintf("⏳ Please wait <b>%ds</b> before re-posting the grid.", secs), &gotdbot.SendMessageOpts{
+			_, err := SendHTML(c, m.ChatId, fmt.Sprintf("⏳ Please wait <b>%ds</b> before re-posting the grid.", secs), &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
 			return err
 		}
-		_, err := c.SendMessage(m.ChatId, "ℹ No active <b>Word Grid</b> round in this chat. Start one with <code>/new</code>.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ No active <b>Word Grid</b> round in this chat. Start one with <code>/new</code>.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -356,7 +356,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		}
 		if sendErr != nil {
 			boardIsText = true
-			msg, sendErr = c.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{
+			msg, sendErr = SendHTML(c, chatID, caption, &gotdbot.SendMessageOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           markup,
@@ -428,7 +428,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 
 	if sendErr != nil {
 		boardIsText = true
-		msg, sendErr = c.SendMessage(chatID, caption, &gotdbot.SendMessageOpts{
+		msg, sendErr = SendHTML(c, chatID, caption, &gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,
@@ -486,11 +486,11 @@ func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	if !isGroupHelpAdmin(c, m) && !games.DefaultManager.IsStarter(m.ChatId, m.SenderID()) {
-		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins or Starter Only</b> · Only group administrators or the player who started the round can end it.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "⛔ <b>Admins or Starter Only</b> · Only group administrators or the player who started the round can end it.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -499,7 +499,7 @@ func endWordGridHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	summary, ok := games.DefaultManager.EndGame(m.ChatId)
 	if !ok || summary == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ No active <b>Word Grid</b> round in this chat.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ No active <b>Word Grid</b> round in this chat.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -844,7 +844,7 @@ func processWordGridGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word strin
 	guessMu.Unlock()
 
 	if replyText != "" {
-		_, _ = c.SendMessage(m.ChatId, replyText, &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, m.ChatId, replyText, &gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -977,7 +977,7 @@ func postWordGridSummary(c *gotdbot.Client, summary *games.RoundSummary) {
 		text += "\n\n" + badgeNote
 	}
 	_ = settleWordGridRound(summary)
-	_, _ = c.SendMessage(summary.ChatID, text, &gotdbot.SendMessageOpts{
+	_, _ = SendHTML(c, summary.ChatID, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           playAgainKeyboard(botUsername),
@@ -1040,12 +1040,12 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1073,7 +1073,7 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		default:
 			msg = "⚠ Could not unlock a hint right now."
 		}
-		_, sendErr := c.SendMessage(m.ChatId, msg, &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, msg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1090,7 +1090,7 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			"Starts with <code>%c</code> at <b>Row %d, Col %d</b> (%d letters)!",
 		hintNum, cost, firstChar, pw.StartRow+1, pw.StartCol+1, len(pw.Word),
 	)
-	if _, dmErr := c.SendMessage(uid, dmText, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); dmErr != nil {
+	if _, dmErr := SendHTML(c, uid, dmText, &gotdbot.SendMessageOpts{ParseMode: "HTML"}); dmErr != nil {
 		games.DefaultManager.RollbackHintPurchase(m.ChatId, uid, purchase)
 		refundWordGridHintCoins(m.ChatId, uid, purchase.GameID, purchase.AttemptID, hintNum, cost)
 		startHint := "Start me in DM first so I can send private hints without spoilers (no coins were charged)."
@@ -1098,14 +1098,14 @@ func hintHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if botUsername != "" {
 			startHint = fmt.Sprintf("Start me in DM first (<a href=\"https://t.me/%s?start=rules\">open DM</a>) so I can send private hints without spoilers (no coins were charged).", html.EscapeString(botUsername))
 		}
-		_, sendErr := c.SendMessage(m.ChatId, "💡 "+startHint, &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "💡 "+startHint, &gotdbot.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return sendErr
 	}
-	_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("💡 Sent <b>Hint #%d</b> to your DM! (-%d 🪙)", hintNum, cost), &gotdbot.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("💡 Sent <b>Hint #%d</b> to your DM! (-%d 🪙)", hintNum, cost), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -1137,7 +1137,7 @@ func defineWordHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	word := strings.TrimSpace(Args(m))
 	if word == "" {
-		_, err := c.SendMessage(m.ChatId, "📖 Usage: <code>/define &lt;word&gt;</code>", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "📖 Usage: <code>/define &lt;word&gt;</code>", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1146,7 +1146,7 @@ func defineWordHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	def, ok := games.LookupDefinition(word)
 	if !ok {
-		_, err := c.SendMessage(m.ChatId, fmt.Sprintf("📖 <code>%s</code> — not found in the Word Grid dictionary.", html.EscapeString(strings.ToUpper(word))), &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, fmt.Sprintf("📖 <code>%s</code> — not found in the Word Grid dictionary.", html.EscapeString(strings.ToUpper(word))), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1154,7 +1154,7 @@ func defineWordHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	text := fmt.Sprintf("📖 <b>%s</b>\n%s", html.EscapeString(strings.ToUpper(word)), html.EscapeString(def))
-	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -1167,7 +1167,7 @@ func myStatsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	ss := games.DefaultManager.StatsStore()
 	if ss == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Word Grid stats are currently unavailable.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Word Grid stats are currently unavailable.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1190,7 +1190,7 @@ func myStatsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	defer cancel()
 	st, err := ss.GetPlayerStats(ctx, targetID)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load stats right now.", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Could not load stats right now.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1216,7 +1216,7 @@ func myStatsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		st.BestStreak,
 		st.DailyStreak,
 	)
-	_, err = c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -1230,7 +1230,7 @@ func scorecardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	ss := games.DefaultManager.StatsStore()
 	if ss == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Word Grid scorecard is currently unavailable.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Word Grid scorecard is currently unavailable.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1253,7 +1253,7 @@ func scorecardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	defer cancel()
 	st, err := ss.GetPlayerStats(ctx, targetID)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load scorecard right now.", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Could not load scorecard right now.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1295,7 +1295,7 @@ func scorecardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		}
 	}
 
-	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("🪪 <b>%s</b> · Score: <b>%d</b> · Rank: <b>#%d</b>", html.EscapeString(targetName), st.TotalPoints, globalRank), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, fmt.Sprintf("🪪 <b>%s</b> · Score: <b>%d</b> · Rank: <b>#%d</b>", html.EscapeString(targetName), st.TotalPoints, globalRank), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -1331,7 +1331,7 @@ func sendWordGridRulesDM(c *gotdbot.Client, chatID int64) error {
 	if c == nil || chatID == 0 {
 		return nil
 	}
-	_, err := c.SendMessage(chatID, buildWordGridRulesHTML(), &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, chatID, buildWordGridRulesHTML(), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})

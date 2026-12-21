@@ -621,7 +621,7 @@ func adminPanelHandler(c *td.Client, m *td.Message) error {
 		text += "\n\n⚠️ <code>ADMIN_WEBAPP_URL</code> is not configured."
 	}
 
-	_, err := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,

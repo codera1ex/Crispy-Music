@@ -248,7 +248,7 @@ func sendForceSubPrompt(c *td.Client, chatID, userID int64, userName string, cfg
 		html.EscapeString(targetName),
 	)
 
-	_, _ = c.SendMessage(chatID, caption, &td.SendMessageOpts{
+	_, _ = SendHTML(c, chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           forceSubPromptMarkup(cfg),
@@ -403,7 +403,7 @@ func buildForceSubAdminCard(c *td.Client, cfg store.ForceSubSettings, notice str
 func forceSubCommandHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -462,7 +462,7 @@ func forceSubCommandHandler(c *td.Client, m *td.Message) error {
 	}
 
 	caption, markup := buildForceSubAdminCard(c, cfg, notice)
-	_, err := c.SendMessage(m.ChatId, caption, &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,

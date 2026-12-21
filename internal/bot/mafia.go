@@ -617,12 +617,12 @@ func mafiaHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -635,7 +635,7 @@ func mafiaHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	_, err := mafia.DefaultManager.CreateRoom(m.ChatId, uid, botUsername, dispatcher)
 	if err != nil {
 		if errors.Is(err, mafia.ErrGameAlreadyActive) {
-			_, sendErr := c.SendMessage(m.ChatId, "🎭 A Mafia game is already active in this chat. Use <code>/status</code> to check it or <code>/join</code> to enter.", &gotdbot.SendMessageOpts{
+			_, sendErr := SendHTML(c, m.ChatId, "🎭 A Mafia game is already active in this chat. Use <code>/status</code> to check it or <code>/join</code> to enter.", &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
@@ -658,12 +658,12 @@ func mafiaJoinHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -674,14 +674,14 @@ func mafiaJoinHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	_, username := mafiaUserInfo(c, uid)
 	_, count, err := mafia.DefaultManager.JoinRoom(m.ChatId, uid, name, username)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return sendErr
 	}
 
-	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ <b>%s</b> joined the Mafia game! (%d players)", html.EscapeString(name), count), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, fmt.Sprintf("✅ <b>%s</b> joined the Mafia game! (%d players)", html.EscapeString(name), count), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 	})
 	return err
@@ -692,24 +692,24 @@ func mafiaStartGameHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	room, ok := mafia.DefaultManager.GetRoom(m.ChatId)
 	if !ok {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ No active Mafia game. Send <code>/mafia</code> to start one.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ No active Mafia game. Send <code>/mafia</code> to start one.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
 	if err := room.Start(uid, isGroupHelpAdmin(c, m)); err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -723,19 +723,19 @@ func mafiaStatusHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	room, ok := mafia.DefaultManager.GetRoom(m.ChatId)
 	if !ok {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ No active Mafia game in this chat. Send <code>/mafia</code> to start one.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ No active Mafia game in this chat. Send <code>/mafia</code> to start one.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
 	statusText, statusKB := formatMafiaStatusCard(room.StatusHTML())
-	_, err := c.SendMessage(m.ChatId, statusText, &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, statusText, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -749,12 +749,12 @@ func mafiaLeaveHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -763,13 +763,13 @@ func mafiaLeaveHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	msg, err := mafia.DefaultManager.LeaveRoom(m.ChatId, uid)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ "+html.EscapeString(mafiaCallbackErrorText(err)), &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ "+html.EscapeString(mafiaCallbackErrorText(err)), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return sendErr
 	}
-	_, err = c.SendMessage(m.ChatId, "🚪 "+html.EscapeString(msg), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, "🚪 "+html.EscapeString(msg), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -782,7 +782,7 @@ func mafiaProfileHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -790,7 +790,7 @@ func mafiaProfileHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	name := firstName(c, m)
 	text, kb := buildMafiaProfileCard(c, uid, name, "mafia_", "")
-	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -1173,24 +1173,24 @@ func mafiaCancelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaGroupOnlyMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, mafiaAnonSenderMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	room, ok := mafia.DefaultManager.GetRoom(m.ChatId)
 	if !ok {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ No active Mafia game to cancel.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ No active Mafia game to cancel.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
 	if err := room.Cancel(uid, isGroupHelpAdmin(c, m)); err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⛔ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⛔ "+html.EscapeString(err.Error())+".", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1274,7 +1274,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 					return
 				}
 			}
-			_, _ = c.SendMessage(chatID, statusText, &gotdbot.SendMessageOpts{
+			_, _ = SendHTML(c, chatID, statusText, &gotdbot.SendMessageOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           statusKB,
@@ -1881,7 +1881,7 @@ func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload stri
 	rawID := strings.TrimPrefix(payload, "mafia_join_")
 	targetChatID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 	if err != nil || targetChatID >= 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Invalid Mafia lobby link.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ Invalid Mafia lobby link.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 
@@ -1897,7 +1897,7 @@ func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload stri
 
 	room, count, joinErr := mafia.DefaultManager.JoinRoom(targetChatID, uid, name, username)
 	if joinErr != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ <b>Could not join Mafia:</b>\n<pre>%s.</pre>", html.EscapeString(joinErr.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠️ <b>Could not join Mafia:</b>\n<pre>%s.</pre>", html.EscapeString(joinErr.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 
@@ -1924,7 +1924,7 @@ func handleMafiaDeepLinkJoin(c *gotdbot.Client, m *gotdbot.Message, payload stri
 			},
 		}
 	}
-	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           kb,
@@ -1983,7 +1983,7 @@ func notifyOptedInMafiaPlayers(c *gotdbot.Client, chatID int64, botUsername stri
 			if uid <= 0 || joined[uid] {
 				continue
 			}
-			_, _ = c.SendMessage(uid, text, &gotdbot.SendMessageOpts{
+			_, _ = SendHTML(c, uid, text, &gotdbot.SendMessageOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,

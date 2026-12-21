@@ -230,7 +230,7 @@ func broadcastRunningKeyboard() td.ReplyMarkup {
 func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -239,7 +239,7 @@ func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if !broadcastInProgress.Load() {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>There is no broadcast currently running.</pre>", &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>There is no broadcast currently running.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -248,7 +248,7 @@ func cancelBroadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	broadcastCancelFlag.Store(true)
-	_, err := c.SendMessage(m.ChatId, "🛑 <b>sᴛᴏᴘᴘɪɴɢ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>The running broadcast worker will halt after the current batch.</pre>", &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, "🛑 <b>sᴛᴏᴘᴘɪɴɢ ʙʀᴏᴀᴅᴄᴀsᴛ</b>\n\n<pre>The running broadcast worker will halt after the current batch.</pre>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           closeOnlyKeyboard(),
@@ -284,7 +284,7 @@ func parseBroadcastCommand(rawArgs string) (audience string, forwardMode bool, p
 
 func broadcastHandler(c *td.Client, m *td.Message) error {
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -293,7 +293,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if broadcastInProgress.Load() {
-		_, err := c.SendMessage(m.ChatId, "⏳ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n<pre>Another broadcast is currently active. Stop it or wait for completion before starting a new one.</pre>", &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "⏳ <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n<pre>Another broadcast is currently active. Stop it or wait for completion before starting a new one.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           sudoPanelBackKeyboard(),
@@ -313,7 +313,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 
 	if reply == nil && inlineText == "" {
 		deleteCmd(c, m)
-		_, err := c.SendMessage(m.ChatId, buildBroadcastGuideHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, buildBroadcastGuideHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           sudoPanelBackKeyboard(),
@@ -370,7 +370,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 	}
 
 	if len(targets) == 0 {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>ɴᴏ ʀᴇᴄɪᴘɪᴇɴᴛs ꜰᴏᴜɴᴅ</b>\n\n<pre>There are zero stored targets matching the selected audience.</pre>", &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ <b>ɴᴏ ʀᴇᴄɪᴘɪᴇɴᴛs ꜰᴏᴜɴᴅ</b>\n\n<pre>There are zero stored targets matching the selected audience.</pre>", &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -432,7 +432,7 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 		sourceDesc,
 	)
 
-	_, err := c.SendMessage(m.ChatId, previewHTML, &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, previewHTML, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           broadcastPreviewKeyboard(token),
@@ -592,12 +592,12 @@ func sendBroadcastPayload(c *td.Client, targetChatID int64, p *pendingBroadcast)
 		return 0, nil
 	}
 
-	msg, err := c.SendMessage(targetChatID, p.InlineText, &td.SendMessageOpts{
+	msg, err := SendHTML(c, targetChatID, p.InlineText, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})
 	if err != nil && isHTMLParseError(err) {
-		msg, err = c.SendMessage(targetChatID, p.InlineText, &td.SendMessageOpts{
+		msg, err = SendHTML(c, targetChatID, p.InlineText, &td.SendMessageOpts{
 			DisableWebPagePreview: true,
 		})
 	}

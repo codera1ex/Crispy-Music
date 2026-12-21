@@ -201,7 +201,7 @@ func restrictedAccessCardHTML() string {
 func addSudoHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	if !isOwner(c, m) {
-		_, err := c.SendMessage(m.ChatId, ownerOnlyCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, ownerOnlyCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -215,7 +215,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 			"<pre>Reply to a user or provide a user ID, mention, or username to grant sudo access.\n" +
 			"✦ /addsudo 123456789\n" +
 			"✦ /addsudo @username</pre>"
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -232,7 +232,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 				"<pre>%s is already the configured bot owner and holds full system access.</pre>",
 			targetMention,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -249,7 +249,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 				"This user is already configured as a permanent sudo developer.</pre>",
 			targetMention, targetID,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -277,7 +277,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 				"This user already has sudo access.</pre>",
 			targetMention, targetID,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -291,7 +291,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 				"<pre>Could not persist sudoer to %s.</pre>",
 			sudoStorePath,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -308,7 +308,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 			"User now has access to admin telemetry, room controls, and broadcast tools.</pre>",
 		targetMention, targetID, actorMention,
 	)
-	_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           closeOnlyKeyboard(),
@@ -319,7 +319,7 @@ func addSudoHandler(c *td.Client, m *td.Message) error {
 func rmSudoHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	if !isOwner(c, m) {
-		_, err := c.SendMessage(m.ChatId, ownerOnlyCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, ownerOnlyCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -333,7 +333,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 			"<pre>Reply to a user or provide a user ID, mention, or username to revoke sudo access.\n" +
 			"✦ /rmsudo 123456789\n" +
 			"✦ /delsudo @username</pre>"
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -350,7 +350,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 				"<pre>%s is the configured bot owner and cannot be removed from sudo access.</pre>",
 			targetMention,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -367,7 +367,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 				"Remove this ID from DEVS in environment configuration to revoke access.</pre>",
 			targetMention, targetID,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -392,7 +392,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 				"<pre>%s (%d) is not currently a sudo user.</pre>",
 			targetMention, targetID,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -406,7 +406,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 				"<pre>Could not update %s while removing %s.</pre>",
 			sudoStorePath, targetMention,
 		)
-		_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -422,7 +422,7 @@ func rmSudoHandler(c *td.Client, m *td.Message) error {
 			"Sudo privileges have been removed.</pre>",
 		targetMention, targetID, actorMention,
 	)
-	_, sendErr := c.SendMessage(m.ChatId, text, &td.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           closeOnlyKeyboard(),
@@ -503,7 +503,7 @@ func sudoPanelBackKeyboard() td.ReplyMarkup {
 func sudoListHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -511,7 +511,7 @@ func sudoListHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	_, err := c.SendMessage(m.ChatId, buildSudoManagerHTML(c, false), &td.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, buildSudoManagerHTML(c, false), &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           sudoPanelBackKeyboard(),

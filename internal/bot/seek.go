@@ -20,7 +20,7 @@ import (
 )
 
 func sendSeekCard(c *td.Client, chatID int64, text string) error {
-	_, err := c.SendMessage(chatID, text, &td.SendMessageOpts{
+	_, err := SendHTML(c, chatID, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           closeOnlyKeyboard(),

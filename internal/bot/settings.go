@@ -231,13 +231,13 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 
 	if !isGroupHelpAdmin(c, m) {
-		_, _ = c.SendMessage(chatID, "⛔ <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b> — Only group admins can access playback settings.", replyOpts)
+		_, _ = SendHTML(c, chatID, "⛔ <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b> — Only group admins can access playback settings.", replyOpts)
 		return td.EndGroups
 	}
 
 	playModeStr, adminMode, cmdDelete, language, chatEnabled, autoDelete, cleanMinutes, err := loadChatSettingsSnapshot(chatID)
 	if err != nil {
-		_, _ = c.SendMessage(chatID, "⚠ Unable to load settings right now. Please try again later.", replyOpts)
+		_, _ = SendHTML(c, chatID, "⚠ Unable to load settings right now. Please try again later.", replyOpts)
 		return td.EndGroups
 	}
 
@@ -269,7 +269,7 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 		}
 	}
 
-	_, err = c.SendMessage(chatID, caption, &td.SendMessageOpts{
+	_, err = SendHTML(c, chatID, caption, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           markup,

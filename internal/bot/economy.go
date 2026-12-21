@@ -362,7 +362,7 @@ func balanceHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	s, cfg := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>Coins System</b> is currently offline (database unavailable).", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ <b>Coins System</b> is currently offline (database unavailable).", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -379,7 +379,7 @@ func balanceHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	w, err := s.GetWallet(ctx, uid)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load your wallet right now. Please try again.", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Could not load your wallet right now. Please try again.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -412,7 +412,7 @@ func balanceHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		}
 	}
 
-	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, b.String(), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -426,7 +426,7 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	s, _ := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ <b>Coins System</b> is currently offline.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ <b>Coins System</b> is currently offline.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -438,7 +438,7 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	wallets, err := s.TopWallets(ctx, 10)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Could not load top coin holders right now.", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Could not load top coin holders right now.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -446,7 +446,7 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	if len(wallets) == 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "🪙 <b>Global Coin Leaderboard</b>\n\n<pre>No coin balances recorded yet. Play Word Grid with /new!</pre>", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "🪙 <b>Global Coin Leaderboard</b>\n\n<pre>No coin balances recorded yet. Play Word Grid with /new!</pre>", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -465,7 +465,7 @@ func topCoinsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		fmt.Fprintf(&b, "%s <b>%s</b> — <code>%d</code> 🪙\n", prefix, html.EscapeString(name), w.Balance)
 	}
 
-	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, b.String(), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -478,12 +478,12 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
 		return err
 	}
 	s, cfg := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -499,7 +499,7 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		}
 	}
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_inspect &lt;user_id&gt;</code> (or reply to a user).", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "Usage: <code>/eco_inspect &lt;user_id&gt;</code> (or reply to a user).", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -508,7 +508,7 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	w, err := s.GetWallet(ctx, uid)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Inspect failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠ Inspect failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	entries, _ := s.GetLedger(ctx, uid, 10)
@@ -535,7 +535,7 @@ func ecoInspectHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		b.WriteString("</pre>")
 	}
 
-	_, err = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+	_, err = SendHTML(c, m.ChatId, b.String(), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -548,22 +548,22 @@ func ecoFreezeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
 		return err
 	}
 	s, _ := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	parts := strings.Fields(Args(m))
 	if len(parts) < 1 {
-		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_freeze &lt;user_id&gt; &lt;reason&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "Usage: <code>/eco_freeze &lt;user_id&gt; &lt;reason&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || uid <= 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	reason := strings.TrimSpace(strings.Join(parts[1:], " "))
@@ -574,10 +574,10 @@ func ecoFreezeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := s.FreezeWallet(ctx, uid, reason); err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Freeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠ Freeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("🧊 Frozen wallet for <code>%d</code> (%s).", uid, html.EscapeString(reason)), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	_, err = SendHTML(c, m.ChatId, fmt.Sprintf("🧊 Frozen wallet for <code>%d</code> (%s).", uid, html.EscapeString(reason)), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	return err
 }
 
@@ -586,32 +586,32 @@ func ecoUnfreezeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
 		return err
 	}
 	s, _ := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	parts := strings.Fields(Args(m))
 	if len(parts) < 1 {
-		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_unfreeze &lt;user_id&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "Usage: <code>/eco_unfreeze &lt;user_id&gt;</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || uid <= 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := s.UnfreezeWallet(ctx, uid); err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Unfreeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠ Unfreeze failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ Unfrozen wallet for <code>%d</code>.", uid), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	_, err = SendHTML(c, m.ChatId, fmt.Sprintf("✅ Unfrozen wallet for <code>%d</code>.", uid), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	return err
 }
 
@@ -620,27 +620,27 @@ func ecoAdjustHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &gotdbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: closeOnlyKeyboard()})
 		return err
 	}
 	s, _ := getEconomyStoreAndCfg()
 	if s == nil {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Economy store unavailable.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	parts := strings.Fields(Args(m))
 	if len(parts) < 2 {
-		_, err := c.SendMessage(m.ChatId, "Usage: <code>/eco_adjust &lt;user_id&gt; &lt;+/-amount&gt; [reason]</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "Usage: <code>/eco_adjust &lt;user_id&gt; &lt;+/-amount&gt; [reason]</code>", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	uid, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || uid <= 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Invalid <code>user_id</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	delta, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || delta == 0 {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠ Invalid non-zero <code>amount</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠ Invalid non-zero <code>amount</code>.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
 	reason := strings.TrimSpace(strings.Join(parts[2:], " "))
@@ -652,10 +652,10 @@ func ecoAdjustHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	defer cancel()
 	newBal, err := s.AdminAdjustWithID(ctx, fmt.Sprintf("admin_adjust:%d:%d", m.ChatId, m.Id), uid, delta, reason)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠ Adjust failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠ Adjust failed: <code>%s</code>", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-	_, err = c.SendMessage(m.ChatId, fmt.Sprintf("✅ Adjusted <code>%d</code> by <code>%+d</code> 🪙 (%s). New balance: <code>%d</code> 🪙.", uid, delta, html.EscapeString(reason), newBal), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	_, err = SendHTML(c, m.ChatId, fmt.Sprintf("✅ Adjusted <code>%d</code> by <code>%+d</code> 🪙 (%s). New balance: <code>%d</code> 🪙.", uid, delta, html.EscapeString(reason), newBal), &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	return err
 }
 

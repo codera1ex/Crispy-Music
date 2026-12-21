@@ -530,7 +530,7 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 		if updater != nil && updater.Id != 0 {
 			_, _ = updater.EditText(c, msgText, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
 		} else {
-			_, _ = c.SendMessage(chatId, msgText, &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
+			_, _ = SendHTML(c, chatId, msgText, &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
 		}
 		return nil
 	}
