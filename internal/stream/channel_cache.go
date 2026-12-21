@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	channelDownloadTimeout = 4 * time.Second
+	channelDownloadTimeout = 6 * time.Second
 	defaultUploadInterval  = 1500 * time.Millisecond
 	uploadQueueCapacity    = 64
 )
@@ -72,7 +72,8 @@ var (
 		if targetChatID == 0 {
 			targetChatID = channelID
 		}
-		fwd, err := c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
+		_, _ = c.GetChat(targetChatID)
+                fwd, err := c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
 		if err != nil {
 			return "", "", err
 		}
@@ -123,7 +124,9 @@ func tryFetchFromClient(ctx context.Context, c *td.Client, rec *store.CachedTrac
 
 	var fileIDErr error
 	if rec.FileID != "" {
-		p, err := fetchChannelByFileIDFn(ctx, c, rec.FileID)
+		fidCtx, cancelFID := context.WithTimeout(ctx, 1500*time.Millisecond)
+           p, err := fetchChannelByFileIDFn(fidCtx, c, rec.FileID)
+           cancelFID()
 		if err == nil && p != "" {
 			return p, "file_id", nil
 		}

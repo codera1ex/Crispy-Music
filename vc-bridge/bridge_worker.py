@@ -258,8 +258,10 @@ class WebhookEmitter:
 
 
 def _build_media_stream(source: str, position_sec: float = 0.0) -> Any:
-    af_filter = os.getenv("VC_FFMPEG_AF", "").strip()
+    af_filter = os.getenv("VC_FFMPEG_AF", "aresample=48000:async=1,alimiter=limit=0.891:attack=5:release=50").strip()
     parts: list[str] = []
+    if source.startswith(("http://", "https://")):
+        parts.append("-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5")
     if position_sec > 0:
         parts.append(f"-ss {int(position_sec)}")
     if af_filter:

@@ -11,7 +11,6 @@ import (
 // CustomEmojiIDs maps Unicode emojis (and same-type variants) to Telegram custom_emoji_id values.
 var CustomEmojiIDs = map[string]string{
 	// Sparkles / Star
-	"✦":  "5886685105065300941",
 	"✨":  "5890925363067886150",
 
 	// Warnings / Alerts
@@ -21,11 +20,9 @@ var CustomEmojiIDs = map[string]string{
 	// Coins & Checks
 	"🪙":  "5904462880941545555",
 	"✅":  "5774022692642492953",
-	"✓":  "5774022692642492953",
 	"✔️": "5774022692642492953",
 
 	// Cross / Block / Stop
-	"✕":  "5316660455744223443",
 	"❌":  "5316660455744223443",
 	"🚫":  "5316660455744223443",
 	"⛔":  "5319112319429523945",
@@ -177,4 +174,35 @@ func EditHTML(msg *gotdbot.Message, c *gotdbot.Client, text string, opts *gotdbo
 // ApplyEmojiCaption rewrites mapped custom emojis for photo/animation captions.
 func ApplyEmojiCaption(caption string) string {
 	return ApplyCustomEmojis(caption)
+}
+
+// ReplyHTML applies mapped custom emojis to HTML reply text while preserving
+// inline keyboard buttons and callback alerts.
+func ReplyHTML(m *gotdbot.Message, c *gotdbot.Client, text string, opts *gotdbot.SendMessageOpts) (*gotdbot.Message, error) {
+	formatted := ApplyCustomEmojis(text)
+	if opts == nil {
+		opts = &gotdbot.SendMessageOpts{ParseMode: gotdbot.ParseModeHTML}
+	} else {
+		copyOpts := *opts
+		if copyOpts.ParseMode == "" {
+			copyOpts.ParseMode = gotdbot.ParseModeHTML
+		}
+		opts = &copyOpts
+	}
+	return m.ReplyText(c, formatted, opts)
+}
+
+// EditChatHTML applies mapped custom emojis to direct client EditMessageText calls.
+func EditChatHTML(c *gotdbot.Client, chatID int64, messageID int64, text string, opts *gotdbot.EditMessageTextOpts) (*gotdbot.Message, error) {
+	formatted := ApplyCustomEmojis(text)
+	if opts == nil {
+		opts = &gotdbot.EditMessageTextOpts{ParseMode: gotdbot.ParseModeHTML}
+	} else {
+		copyOpts := *opts
+		if copyOpts.ParseMode == "" {
+			copyOpts.ParseMode = gotdbot.ParseModeHTML
+		}
+		opts = &copyOpts
+	}
+	return c.EditMessageText(chatID, messageID, formatted, opts)
 }
