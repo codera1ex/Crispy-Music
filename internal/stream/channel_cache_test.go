@@ -25,13 +25,15 @@ import (
 )
 
 type fakeChannelTransfer struct {
-	dlPath      string
-	dlErr       error
-	dlCalls     atomic.Int32
-	uploadCalls atomic.Int32
-	uploadErr   error
-	uploadMsgID int64
-	uploadFile  string
+	dlPath        string
+	dlErr         error
+	dlCalls       atomic.Int32
+	uploadCalls   atomic.Int32
+	uploadErr     error
+	uploadMsgID   int64
+	uploadFile    string
+	uploadStarted chan struct{}
+	uploadRelease <-chan struct{}
 }
 
 func (f *fakeChannelTransfer) DownloadFromChannel(_ context.Context, _ *td.Client, _ *store.CachedTrack) (string, error) {
@@ -41,6 +43,15 @@ func (f *fakeChannelTransfer) DownloadFromChannel(_ context.Context, _ *td.Clien
 
 func (f *fakeChannelTransfer) UploadToChannel(_ context.Context, _ *td.Client, _ int64, _ string, _ *utils.PlayerCache, _, _ string) (int64, string, error) {
 	f.uploadCalls.Add(1)
+	if f.uploadStarted != nil {
+		select {
+		case f.uploadStarted <- struct{}{}:
+		default:
+		}
+	}
+	if f.uploadRelease != nil {
+		<-f.uploadRelease
+	}
 	if f.uploadErr != nil {
 		return 0, "", f.uploadErr
 	}
@@ -120,9 +131,14 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	uploadStarted := make(chan struct{}, 1)
+	uploadRelease := make(chan struct{})
+	var releaseUpload sync.Once
 	fake := &fakeChannelTransfer{
-		uploadMsgID: 901,
-		uploadFile:  "CQACAg-901",
+		uploadMsgID:   901,
+		uploadFile:    "CQACAg-901",
+		uploadStarted: uploadStarted,
+		uploadRelease: uploadRelease,
 	}
 	uploader := newChannelUploader(fake, 5*time.Millisecond)
 	uploader.sleepFn = func(time.Duration) {}
@@ -134,14 +150,22 @@ func TestBackgroundChannelUploadQueueDeduplication(t *testing.T) {
 		Duration: 243,
 	}
 
-	// Enqueue same track twice concurrently -> second enqueue is deduplicated.
+	// Hold the first job inside the transfer so the duplicate is guaranteed to
+	// overlap its in-flight reservation rather than racing worker completion.
 	defer waitUploaderIdle(t, uploader)
+	defer releaseUpload.Do(func() { close(uploadRelease) })
 	if ok := uploader.Enqueue(&td.Client{}, track, localAudio); !ok {
 		t.Fatal("expected first enqueue to succeed")
+	}
+	select {
+	case <-uploadStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first upload did not reach the controlled in-flight point")
 	}
 	if ok := uploader.Enqueue(&td.Client{}, track, localAudio); ok {
 		t.Fatal("expected duplicate enqueue while in-flight to be deduplicated")
 	}
+	releaseUpload.Do(func() { close(uploadRelease) })
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
