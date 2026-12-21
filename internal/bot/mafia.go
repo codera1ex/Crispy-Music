@@ -1159,7 +1159,7 @@ func handleMafiaBuyCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 	_ = cb.Answer(c, fmt.Sprintf("Purchased %s for %d coins! (Owned: %d)", mafia.BuffDisplayName(buff), res.Price, res.Inventory.Count(buff)), nil)
 	text, kb := buildMafiaStoreItemCard(uid, itemKey, prefix, backCallback)
 	go func() {
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           kb,
@@ -1266,7 +1266,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		statusText, statusKB := formatMafiaStatusCard(room.StatusHTML())
 		go func() {
 			if cb.MessageId != 0 {
-				if _, err := c.EditMessageText(chatID, cb.MessageId, statusText, &gotdbot.EditMessageTextOpts{
+				if _, err := EditChatHTML(c, chatID, cb.MessageId, statusText, &gotdbot.EditMessageTextOpts{
 					ParseMode:             "HTML",
 					DisableWebPagePreview: true,
 					ReplyMarkup:           statusKB,
@@ -1303,7 +1303,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 					ParseMode:   "HTML",
 					ReplyMarkup: tdKB,
 				}); capErr != nil {
-					_, _ = c.EditMessageText(chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
+					_, _ = EditChatHTML(c, chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
 						ParseMode:   "HTML",
 						ReplyMarkup: tdKB,
 					})
@@ -1334,7 +1334,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			_, lobbyKB, _ := formatMafiaGroupMessage("Registration Open", nil)
 			tdKB := toMafiaTDKeyboard(lobbyKB)
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
+				_, _ = EditChatHTML(c, chatID, cb.MessageId, lobbyText, &gotdbot.EditMessageTextOpts{
 					ParseMode:   "HTML",
 					ReplyMarkup: tdKB,
 				})
@@ -1369,7 +1369,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		cancel()
 		text, kb := buildMafiaGroupSettingsCard(gs)
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1412,7 +1412,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, msg, nil)
 		if chatID > 0 {
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, "⏭ <b>Vote skipped.</b>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = EditChatHTML(c, chatID, cb.MessageId, "⏭ <b>Vote skipped.</b>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		}
 		return nil
@@ -1449,7 +1449,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, msg, nil)
 		if chatID > 0 {
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, fmt.Sprintf("✅ <b>%s</b>", html.EscapeString(msg)), &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = EditChatHTML(c, chatID, cb.MessageId, fmt.Sprintf("✅ <b>%s</b>", html.EscapeString(msg)), &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		}
 		return nil
@@ -1519,13 +1519,13 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 			}
 			_ = cb.Answer(c, "Subscribed! We'll DM you when the next game opens.", nil)
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔔 <b>Notification Enabled</b>\n\n<pre>You will be notified when the next Mafia game opens in this group.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = EditChatHTML(c, chatID, cb.MessageId, "🔔 <b>Notification Enabled</b>\n\n<pre>You will be notified when the next Mafia game opens in this group.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		} else {
 			_ = ns.Unsubscribe(ctx, targetChatID, uid)
 			_ = cb.Answer(c, "Okay, we won't notify you.", nil)
 			go func() {
-				_, _ = c.EditMessageText(chatID, cb.MessageId, "🔕 <b>No Problem</b>\n\n<pre>You won't be notified for the next game.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = EditChatHTML(c, chatID, cb.MessageId, "🔕 <b>No Problem</b>\n\n<pre>You won't be notified for the next game.</pre>", &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 			}()
 		}
 		return nil
@@ -1553,7 +1553,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Mode switched!", nil)
 		tdKB := toMafiaTDKeyboard(kb)
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:   "HTML",
 				ReplyMarkup: tdKB,
 			})
@@ -1597,7 +1597,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		_ = cb.Answer(c, "Action recorded!", nil)
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 		}()
 		return nil
 
@@ -1636,7 +1636,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		tdKB := toMafiaTDKeyboard(kb)
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:   "HTML",
 				ReplyMarkup: tdKB,
 			})
@@ -1670,7 +1670,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		}
 		_ = cb.Answer(c, "Revenge choice locked!", nil)
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, confirmMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 		}()
 		return nil
 
@@ -1679,7 +1679,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		name, _ := mafiaUserInfo(c, uid)
 		text, kb := buildMafiaProfileCard(c, uid, name, "mafia_", "")
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1691,7 +1691,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Buff Store", nil)
 		text, kb := buildMafiaStoreCard(uid, "mafia_", "mafia:profile")
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1704,7 +1704,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Buff Details", nil)
 		text, kb := buildMafiaStoreItemCard(uid, itemKey, "mafia_", "mafia:store")
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1720,7 +1720,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, "Mafia Roles", nil)
 		text, kb := buildMafiaRolesBrowserCard("mafia:", "mafia:profile")
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1733,7 +1733,7 @@ func mafiaCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		_ = cb.Answer(c, string(roleName), nil)
 		text, kb := buildMafiaRoleDetailCard(roleName, "mafia:roles")
 		go func() {
-			_, _ = c.EditMessageText(chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, chatID, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           kb,
@@ -1866,7 +1866,7 @@ func refreshMafiaLobbyMessage(c *gotdbot.Client, chatID int64) {
 				return
 			}
 		}
-		_, _ = c.EditMessageText(chatID, msgID, lobbyText, &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, chatID, msgID, lobbyText, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           tdKB,

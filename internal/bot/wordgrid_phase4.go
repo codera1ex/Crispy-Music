@@ -161,7 +161,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -173,7 +173,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	dm := getDailyManager()
 	if dm == nil {
 		userMu.Unlock()
-		_, err := c.SendMessage(m.ChatId, "ℹ️ Daily Challenge is initializing, please try again shortly.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "ℹ️ Daily Challenge is initializing, please try again shortly.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 
@@ -183,7 +183,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	cancel()
 	userMu.Unlock()
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Could not start today's Daily Challenge.", &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ Could not start today's Daily Challenge.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -218,7 +218,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			streak,
 			formatCountdown(res.Countdown),
 		)
-		_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 			ParseMode:   "HTML",
 			ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			ReplyMarkup: dailyCompletedKeyboard(uid),
@@ -268,7 +268,7 @@ func dailyChallengeHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		sendErr = pngErr
 	}
 	if sendErr != nil {
-		msg, sendErr = c.SendMessage(m.ChatId, caption, &gotdbot.SendMessageOpts{
+		msg, sendErr = SendHTML(c, m.ChatId, caption, &gotdbot.SendMessageOpts{
 			ParseMode:   "HTML",
 			ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			ReplyMarkup: dailyBoardKb,
@@ -295,7 +295,7 @@ func endDailyHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 	uid := m.SenderID()
 	if uid <= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -307,13 +307,13 @@ func endDailyHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	dm := getDailyManager()
 	if dm == nil || !dm.CancelSessionInChat(uid, m.ChatId) {
-		_, err := c.SendMessage(m.ChatId, "ℹ️ You don't have an active Daily Challenge session in this chat. Start one with /daily.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "ℹ️ You don't have an active Daily Challenge session in this chat. Start one with /daily.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
-	_, err := c.SendMessage(m.ChatId, fmt.Sprintf("<b>Daily Challenge paused/ended</b> for <b>%s</b>.\n<i>Use /daily anytime today to resume or restart.</i>", html.EscapeString(firstName(c, m))), &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, fmt.Sprintf("<b>Daily Challenge paused/ended</b> for <b>%s</b>.\n<i>Use /daily anytime today to resume or restart.</i>", html.EscapeString(firstName(c, m))), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -343,7 +343,7 @@ func handleDailyEndCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuer
 	}
 	_ = cb.Answer(c, "Daily Challenge paused.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
 	_, _ = c.EditMessageReplyMarkup(cb.ChatId, cb.MessageId, nil)
-	_, _ = c.SendMessage(cb.ChatId, fmt.Sprintf("<b>Daily Challenge paused/ended</b> for <b>%s</b>.\n<i>Use /daily anytime today to resume or restart.</i>", html.EscapeString(actorName)), &gotdbot.SendMessageOpts{
+	_, _ = SendHTML(c, cb.ChatId, fmt.Sprintf("<b>Daily Challenge paused/ended</b> for <b>%s</b>.\n<i>Use /daily anytime today to resume or restart.</i>", html.EscapeString(actorName)), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 	})
 	return nil
@@ -374,18 +374,18 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 		return
 	}
 	if res.PersistError != nil {
-		_, _ = c.SendMessage(m.ChatId, "⚠️ Could not save your completion. Please try the final word again.", nil)
+		_, _ = SendHTML(c, m.ChatId, "⚠️ Could not save your completion. Please try the final word again.", nil)
 		return
 	}
 	if res.ExpiredYesterday {
-		_, _ = c.SendMessage(m.ChatId, "⏳ Yesterday's Daily Challenge expired at IST midnight. Send <code>/daily</code> to start today's puzzle!", &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, m.ChatId, "⏳ Yesterday's Daily Challenge expired at IST midnight. Send <code>/daily</code> to start today's puzzle!", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return
 	}
 	if res.AlreadyFound {
-		_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("♻️ <code>%s</code> already found (%d/%d).", html.EscapeString(res.Word), res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, m.ChatId, fmt.Sprintf("♻️ <code>%s</code> already found (%d/%d).", html.EscapeString(res.Word), res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -413,7 +413,7 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 		if len(res.NewBadges) > 0 {
 			fmt.Fprintf(&b, "\n🏅 <b>New Badge Unlocked:</b> %s", games.FormatUnlockedBadgesInline(res.NewBadges))
 		}
-		_, _ = c.SendMessage(m.ChatId, b.String(), &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, m.ChatId, b.String(), &gotdbot.SendMessageOpts{
 			ParseMode:   "HTML",
 			ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			ReplyMarkup: dailyCompletedKeyboard(uid),
@@ -429,7 +429,7 @@ func processDailyGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) 
 	if res.IsBonus {
 		prefix = "✨"
 	}
-	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> (+%d pts) — %d/%d found", prefix, html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
+	_, _ = SendHTML(c, m.ChatId, fmt.Sprintf("%s <b>%s</b> (+%d pts) — %d/%d found", prefix, html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -629,10 +629,10 @@ func leaderboardHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	text, activeTab, err := buildLeaderboardHTML(ctx, m.ChatId, Args(m))
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load leaderboard.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ Failed to load leaderboard.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		ReplyMarkup: leaderboardTabKeyboard(activeTab, m.ChatId < 0),
@@ -653,12 +653,12 @@ func handleLeaderboardCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 		return nil
 	}
 
-	_, editErr := c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+	_, editErr := EditChatHTML(c, cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: leaderboardTabKeyboard(activeTab, cb.ChatId < 0),
 	})
 	if editErr != nil && !strings.Contains(strings.ToLower(editErr.Error()), "message is not modified") {
-		_, _ = c.SendMessage(cb.ChatId, text, &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, cb.ChatId, text, &gotdbot.SendMessageOpts{
 			ParseMode:   "HTML",
 			ReplyMarkup: leaderboardTabKeyboard(activeTab, cb.ChatId < 0),
 		})
@@ -672,7 +672,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, wordGridPrivateMsg, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	dm := getDuelManager()
@@ -682,14 +682,14 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	challengerID := m.SenderID()
 	challengerName := firstName(c, m)
 	if challengerID <= 0 {
-		_, err := c.SendMessage(m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, wordGridAnonSenderMsg, &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
 		return err
 	}
 	if games.DefaultManager.HasActiveGame(m.ChatId) {
-		_, err := c.SendMessage(m.ChatId, "🧩 A group <b>Word Grid</b> round is currently active in this chat. Finish it before starting a <code>/duel</code>.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "🧩 A group <b>Word Grid</b> round is currently active in this chat. Finish it before starting a <code>/duel</code>.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -712,14 +712,14 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		}
 		if v, err := strconv.ParseInt(f, 10, 64); err == nil {
 			if hasWagerArg {
-				_, sendErr := c.SendMessage(m.ChatId, "ℹ Please specify at most one wager amount (0–100 coins).", &gotdbot.SendMessageOpts{
+				_, sendErr := SendHTML(c, m.ChatId, "ℹ Please specify at most one wager amount (0–100 coins).", &gotdbot.SendMessageOpts{
 					ParseMode: "HTML",
 					ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 				})
 				return sendErr
 			}
 			if v < games.DuelMinWager || v > games.DuelMaxWager {
-				_, sendErr := c.SendMessage(m.ChatId, "ℹ Wager must be between 0 and 100 coins.", &gotdbot.SendMessageOpts{
+				_, sendErr := SendHTML(c, m.ChatId, "ℹ Wager must be between 0 and 100 coins.", &gotdbot.SendMessageOpts{
 					ParseMode: "HTML",
 					ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 				})
@@ -738,7 +738,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	if opponentID == 0 && opponentUsername == "" {
-		_, err := c.SendMessage(m.ChatId, "⚔️ <b>1v1 Blitz Duel</b>\nReply to a player with <code>/duel [wager]</code> or use <code>/duel @username [wager]</code> (0–100 coins).", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "⚔️ <b>1v1 Blitz Duel</b>\nReply to a player with <code>/duel [wager]</code> or use <code>/duel @username [wager]</code> (0–100 coins).", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -759,7 +759,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if opponentID > 0 {
 		if u, uErr := c.GetUser(opponentID); uErr == nil && u != nil {
 			if _, isBot := u.Type.(*gotdbot.UserTypeBot); isBot {
-				_, sendErr := c.SendMessage(m.ChatId, "ℹ You cannot challenge a bot to a duel.", &gotdbot.SendMessageOpts{
+				_, sendErr := SendHTML(c, m.ChatId, "ℹ You cannot challenge a bot to a duel.", &gotdbot.SendMessageOpts{
 					ParseMode: "HTML",
 					ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 				})
@@ -771,7 +771,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if cu, cErr := c.GetUser(challengerID); cErr == nil && cu != nil && cu.Usernames != nil {
 			for _, uname := range cu.Usernames.ActiveUsernames {
 				if strings.EqualFold(uname, opponentUsername) {
-					_, sendErr := c.SendMessage(m.ChatId, "ℹ You cannot duel yourself.", &gotdbot.SendMessageOpts{
+					_, sendErr := SendHTML(c, m.ChatId, "ℹ You cannot duel yourself.", &gotdbot.SendMessageOpts{
 						ParseMode: "HTML",
 						ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 					})
@@ -784,7 +784,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	if wager > 0 {
 		s, cfg := getEconomyStoreAndCfg()
 		if !cfg.CoinsEnabled {
-			_, sendErr := c.SendMessage(m.ChatId, "🧪 Coins are currently in observation mode — only free duels (<code>/duel</code> without wager) are enabled.", &gotdbot.SendMessageOpts{
+			_, sendErr := SendHTML(c, m.ChatId, "🧪 Coins are currently in observation mode — only free duels (<code>/duel</code> without wager) are enabled.", &gotdbot.SendMessageOpts{
 				ParseMode: "HTML",
 				ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 			})
@@ -795,7 +795,7 @@ func duelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 			w, wErr := s.GetWallet(ctx, challengerID)
 			cancel()
 			if wErr != nil || w.Balance < wager {
-				_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("🪙 You need at least <code>%d</code> coins to wager in a duel.", wager), &gotdbot.SendMessageOpts{
+				_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("🪙 You need at least <code>%d</code> coins to wager in a duel.", wager), &gotdbot.SendMessageOpts{
 					ParseMode: "HTML",
 					ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 				})
@@ -819,14 +819,14 @@ func sendDuelChallenge(
 		return nil
 	}
 	sess, err := dm.CreateChallenge(chatID, challengerID, challengerName, opponentID, opponentName, opponentUsername, wager, func(expired *games.DuelSession) {
-		_, _ = c.SendMessage(expired.ChatID, "⌛ Duel challenge expired without acceptance.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, _ = SendHTML(c, expired.ChatID, "⌛ Duel challenge expired without acceptance.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	})
 	if err != nil {
 		opts := &gotdbot.SendMessageOpts{ParseMode: "HTML"}
 		if replyToMsgID > 0 {
 			opts.ReplyTo = &gotdbot.InputMessageReplyToMessage{MessageId: replyToMsgID}
 		}
-		_, sendErr := c.SendMessage(chatID, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), opts)
+		_, sendErr := SendHTML(c, chatID, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), opts)
 		return sendErr
 	}
 
@@ -882,7 +882,7 @@ func sendDuelChallenge(
 	if replyToMsgID > 0 {
 		opts.ReplyTo = &gotdbot.InputMessageReplyToMessage{MessageId: replyToMsgID}
 	}
-	_, sendErr := c.SendMessage(chatID, text, opts)
+	_, sendErr := SendHTML(c, chatID, text, opts)
 	return sendErr
 }
 
@@ -899,7 +899,7 @@ func acceptDuelHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	sess, err := startAcceptedDuel(c, m.ChatId, "", accepterID, accepterName, accepterUser)
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{
+		_, sendErr := SendHTML(c, m.ChatId, fmt.Sprintf("⚠️ %s", html.EscapeString(err.Error())), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -968,7 +968,7 @@ func handleDuelDeclineCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 		return nil
 	}
 	_ = cb.Answer(c, "❌ Duel declined.", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-	_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, fmt.Sprintf("❌ <b>Duel Cancelled</b> by %s.", html.EscapeString(actorName)), &gotdbot.EditMessageTextOpts{
+	_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, fmt.Sprintf("❌ <b>Duel Cancelled</b> by %s.", html.EscapeString(actorName)), &gotdbot.EditMessageTextOpts{
 		ParseMode: "HTML",
 	})
 	return nil
@@ -1101,7 +1101,7 @@ func postDuelBoard(c *gotdbot.Client, sess *games.DuelSession) error {
 	}
 	if sendErr != nil {
 		boardIsText = true
-		msg, sendErr = c.SendMessage(sess.ChatID, caption, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		msg, sendErr = SendHTML(c, sess.ChatID, caption, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	}
 	if msg != nil && msg.Id != 0 {
 		if dm := getDuelManager(); dm != nil {
@@ -1132,7 +1132,7 @@ func processDuelGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) {
 	}
 	if res.AlreadyFound {
 		guessMu.Unlock()
-		_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("♻️ %s already found <code>%s</code>!", html.EscapeString(name), html.EscapeString(res.Word)), &gotdbot.SendMessageOpts{
+		_, _ = SendHTML(c, m.ChatId, fmt.Sprintf("♻️ %s already found <code>%s</code>!", html.EscapeString(name), html.EscapeString(res.Word)), &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -1148,7 +1148,7 @@ func processDuelGuessAsync(c *gotdbot.Client, m *gotdbot.Message, word string) {
 	if res.IsBonus {
 		prefix = "✨"
 	}
-	_, _ = c.SendMessage(m.ChatId, fmt.Sprintf("%s <b>%s</b> found <code>%s</code> (+%d pts) · <code>%d/%d</code>", prefix, html.EscapeString(name), html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
+	_, _ = SendHTML(c, m.ChatId, fmt.Sprintf("%s <b>%s</b> found <code>%s</code> (+%d pts) · <code>%d/%d</code>", prefix, html.EscapeString(name), html.EscapeString(res.Word), res.Points, res.TargetsFound, res.TotalTargets), &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})
@@ -1165,7 +1165,7 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 	if summary.BoardSummary != nil && summary.BoardMsgID > 0 {
 		finalCaption := "⚔️ <b>1v1 Blitz Duel Complete</b> — All target words revealed."
 		if summary.BoardIsText {
-			_, _ = c.EditMessageText(summary.ChatID, summary.BoardMsgID, finalCaption, &gotdbot.EditMessageTextOpts{
+			_, _ = EditChatHTML(c, summary.ChatID, summary.BoardMsgID, finalCaption, &gotdbot.EditMessageTextOpts{
 				ParseMode: "HTML",
 			})
 		} else {
@@ -1182,7 +1182,7 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 				if _, capErr := c.EditMessageCaption(summary.ChatID, summary.BoardMsgID, finalCaption, &gotdbot.EditMessageCaptionOpts{
 					ParseMode: "HTML",
 				}); capErr != nil {
-					_, _ = c.EditMessageText(summary.ChatID, summary.BoardMsgID, finalCaption, &gotdbot.EditMessageTextOpts{
+					_, _ = EditChatHTML(c, summary.ChatID, summary.BoardMsgID, finalCaption, &gotdbot.EditMessageTextOpts{
 						ParseMode: "HTML",
 					})
 				}
@@ -1246,7 +1246,7 @@ func postDuelSummary(c *gotdbot.Client, summary *games.DuelSummary) {
 		},
 	}
 
-	_, _ = c.SendMessage(summary.ChatID, b.String(), &gotdbot.SendMessageOpts{
+	_, _ = SendHTML(c, summary.ChatID, b.String(), &gotdbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: kb,
 	})
@@ -1417,10 +1417,10 @@ func badgesHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 
 	text, kb, err := buildBadgesView(ctx, uid, targetName, "summary")
 	if err != nil {
-		_, sendErr := c.SendMessage(m.ChatId, "⚠️ Failed to load achievements.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, sendErr := SendHTML(c, m.ChatId, "⚠️ Failed to load achievements.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return sendErr
 	}
-	_, sendErr := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, sendErr := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: kb,
 		ReplyTo:     &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -1467,7 +1467,7 @@ func handleBadgesCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery)
 		return nil
 	}
 	_ = cb.Answer(c, "", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-	_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
+	_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, text, &gotdbot.EditMessageTextOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: kb,
 	})
@@ -1512,7 +1512,7 @@ func handleMyStatsCallback(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQuery
 		st.DailyStreak,
 	)
 	_ = cb.Answer(c, "📊 Loaded your stats", &gotdbot.CallbackAnswerOpts{ShowAlert: false})
-	_, _ = c.SendMessage(cb.ChatId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+	_, _ = SendHTML(c, cb.ChatId, text, &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
 
@@ -1530,7 +1530,7 @@ func wordGridGuideHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		"• <code>/define &lt;word&gt;</code> — Look up any Word Grid word\n" +
 		"• <code>/leaderboard</code> — Group, Global &amp; Daily Top 10 rankings\n" +
 		"• <code>/badges</code> · <code>/mystats</code> · <code>/balance</code> — Badges, stats &amp; coin wallet"
-	_, err := c.SendMessage(m.ChatId, text, &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, text, &gotdbot.SendMessageOpts{
 		ParseMode: "HTML",
 		ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 	})

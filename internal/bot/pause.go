@@ -21,12 +21,12 @@ func pauseHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, _ = m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
+		_, _ = ReplyHTML(m, c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return nil
 	}
 
 	if _, err := web.Manager.Pause(c, chatID); err != nil {
-		_, _ = m.ReplyText(c, "⚠ Unable to pause playback. Try again shortly.", replyOpts)
+		_, _ = ReplyHTML(m, c, "⚠ Unable to pause playback. Try again shortly.", replyOpts)
 		return nil
 	}
 
@@ -42,12 +42,12 @@ func resumeHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, _ = m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
+		_, _ = ReplyHTML(m, c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return nil
 	}
 
 	if _, err := web.Manager.Resume(c, chatID); err != nil {
-		_, _ = m.ReplyText(c, "⚠ Unable to resume playback. Try again shortly.", replyOpts)
+		_, _ = ReplyHTML(m, c, "⚠ Unable to resume playback. Try again shortly.", replyOpts)
 		return nil
 	}
 

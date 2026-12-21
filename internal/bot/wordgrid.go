@@ -148,7 +148,7 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 			if snap.BoardMessageID != 0 {
 				expiredMsg := "⏱ <b>Round ended while the bot was restarting.</b>\nSend /new to start a fresh round!"
 				if snap.BoardIsText {
-					_, _ = c.EditMessageText(snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
+					_, _ = EditChatHTML(c, snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageTextOpts{ParseMode: "HTML"})
 				} else {
 					_, _ = c.EditMessageCaption(snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageCaptionOpts{ParseMode: "HTML"})
 				}
@@ -898,7 +898,7 @@ func editWordGridBoardCaptionOnly(c *gotdbot.Client, summary *games.RoundSummary
 	caption := formatWordGridBoardHTML(summary)
 	markup := wordGridBoardKeyboardForClient(c, summary.GameID)
 	if summary.BoardIsText {
-		_, err := c.EditMessageText(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
+		_, err := EditChatHTML(c, summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,
@@ -935,7 +935,7 @@ func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keep
 	}
 
 	if summary.BoardIsText {
-		_, err := c.EditMessageText(summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
+		_, err := EditChatHTML(c, summary.ChatID, summary.BoardMessageID, caption, &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,

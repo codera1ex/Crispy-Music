@@ -409,7 +409,7 @@ func pingHandler(c *td.Client, m *td.Message) error {
 
 	start := time.Now()
 
-	msg, err := m.ReplyText(c, "✦ ᴘɪɴɢɪɴɢ...", replyOpts)
+	msg, err := ReplyHTML(m, c, "✦ ᴘɪɴɢɪɴɢ...", replyOpts)
 	if err != nil {
 		return err
 	}
@@ -609,7 +609,7 @@ func editStartCard(c *td.Client, chatID, messageID int64, richHTML, captionHTML 
 }
 
 func playStartLoadingAnimation(c *td.Client, chatID int64) {
-	msg, err := c.SendMessage(chatID, "<blockquote>✨ <b>Tuning your audio space…</b></blockquote>", &td.SendMessageOpts{
+	msg, err := SendHTML(c, chatID, "<blockquote>✨ <b>Tuning your audio space…</b></blockquote>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})

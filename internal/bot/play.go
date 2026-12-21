@@ -125,7 +125,7 @@ func replyOrEditHTML(c *td.Client, m, updater *td.Message, text string, markup t
 		return updater, err
 	}
 	if m != nil && c != nil {
-		return m.ReplyText(c, text, &td.SendMessageOpts{
+		return ReplyHTML(m, c, text, &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,
@@ -160,7 +160,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 	if isReply {
 		rMsg, err = getRepliedMessage(c, m)
 		if err != nil {
-			_, err = m.ReplyText(c, "⚠ <b>Invalid Reply</b> · Unable to read the replied message.", replyOpts)
+			_, err = ReplyHTML(m, c, "⚠ <b>Invalid Reply</b> · Unable to read the replied message.", replyOpts)
 			return err
 		}
 	}
@@ -174,17 +174,17 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 	if strings.HasPrefix(input, "tgpl_") {
 		playlist, err := store.Instance.GetPlaylist(input)
 		if err != nil {
-			_, err = m.ReplyText(c, "✕ <b>Playlist Not Found</b> · Check the playlist ID and try again.", replyOpts)
+			_, err = ReplyHTML(m, c, "✕ <b>Playlist Not Found</b> · Check the playlist ID and try again.", replyOpts)
 			return err
 		}
 
 		tracks := store.ConvertSongsToTracks(playlist.Songs)
 		if len(tracks) == 0 {
-			_, err = m.ReplyText(c, "✕ <b>Empty Playlist</b> · Add tracks before starting playback.", replyOpts)
+			_, err = ReplyHTML(m, c, "✕ <b>Empty Playlist</b> · Add tracks before starting playback.", replyOpts)
 			return err
 		}
 
-		updater, err := m.ReplyText(c, "🔎 <b>Loading playlist…</b>", replyOpts)
+		updater, err := ReplyHTML(m, c, "🔎 <b>Loading playlist…</b>", replyOpts)
 		if err != nil {
 			c.Logger.Warn("failed to send message", "error", err)
 			return td.EndGroups
@@ -197,7 +197,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 		rMsg, err = utils.GetMessage(c, input)
 		if err != nil {
 			c.Logger.Warn("failed to parse message", "error", err.Error())
-			_, err = m.ReplyText(c, "✕ <b>Invalid Link</b> · Unable to resolve that Telegram message link.", replyOpts)
+			_, err = ReplyHTML(m, c, "✕ <b>Invalid Link</b> · Unable to resolve that Telegram message link.", replyOpts)
 			return err
 		}
 	}
@@ -211,7 +211,7 @@ func handlePlay(c *td.Client, m *td.Message, force bool) error {
 			if _, adminErr := room.GetUserAdmin(c, chatID, m.SenderID(), false); adminErr == nil {
 				tracks := getProfileTracks(c, m.SenderID())
 				if len(tracks) > 0 && !room.ChatCache.IsActive(chatID) {
-					updater, sendErr := m.ReplyText(c, "🔎 <b>Loading profile tracks…</b>", replyOpts)
+					updater, sendErr := ReplyHTML(m, c, "🔎 <b>Loading profile tracks…</b>", replyOpts)
 					if sendErr != nil {
 						return sendErr
 					}

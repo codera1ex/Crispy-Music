@@ -23,24 +23,24 @@ func loopHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, err := m.ReplyText(c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
+		_, err := ReplyHTML(m, c, "▸ <b>Room Idle</b> · Nothing is playing right now.", replyOpts)
 		return err
 	}
 
 	args := Args(m)
 	if args == "" {
-		_, err := m.ReplyText(c, "🔁 <b>Loop Control</b>\n────────────────────\n<b>Usage:</b> <code>/loop &lt;0-10&gt;</code>\n<code>0</code> disables repeat · <code>1–10</code> sets repeats", replyOpts)
+		_, err := ReplyHTML(m, c, "🔁 <b>Loop Control</b>\n────────────────────\n<b>Usage:</b> <code>/loop &lt;0-10&gt;</code>\n<code>0</code> disables repeat · <code>1–10</code> sets repeats", replyOpts)
 		return err
 	}
 
 	argsInt, err := strconv.Atoi(args)
 	if err != nil {
-		_, _ = m.ReplyText(c, "✕ Enter a valid number between <code>0</code> and <code>10</code>.", replyOpts)
+		_, _ = ReplyHTML(m, c, "✕ Enter a valid number between <code>0</code> and <code>10</code>.", replyOpts)
 		return nil
 	}
 
 	if argsInt < 0 || argsInt > 10 {
-		_, err = m.ReplyText(c, "⚠ Loop count must be between <code>0</code> and <code>10</code>.", replyOpts)
+		_, err = ReplyHTML(m, c, "⚠ Loop count must be between <code>0</code> and <code>10</code>.", replyOpts)
 		return err
 	}
 

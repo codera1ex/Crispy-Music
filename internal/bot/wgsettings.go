@@ -88,11 +88,11 @@ func wgSettingsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		return nil
 	}
 	if m.ChatId >= 0 {
-		_, err := c.SendMessage(m.ChatId, "⚠️ Use <code>/wgsettings</code> inside a group chat.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
+		_, err := SendHTML(c, m.ChatId, "⚠️ Use <code>/wgsettings</code> inside a group chat.", &gotdbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
 	if !isGroupHelpAdmin(c, m) {
-		_, err := c.SendMessage(m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can configure Word Grid settings.", &gotdbot.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, "⛔ <b>Admins Only</b> · Only group administrators can configure Word Grid settings.", &gotdbot.SendMessageOpts{
 			ParseMode: "HTML",
 			ReplyTo:   &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
 		})
@@ -100,7 +100,7 @@ func wgSettingsHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 	}
 
 	s := getChatSettings(m.ChatId)
-	_, err := c.SendMessage(m.ChatId, formatWGSettingsMainHTML(s), &gotdbot.SendMessageOpts{
+	_, err := SendHTML(c, m.ChatId, formatWGSettingsMainHTML(s), &gotdbot.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyTo:               &gotdbot.InputMessageReplyToMessage{MessageId: m.Id},
@@ -136,7 +136,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 	case data == "wgs:cats":
 		s := getChatSettings(cb.ChatId)
 		_ = cb.Answer(c, "Categories", nil)
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsCatsHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsCatsHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsCatsKeyboard(s),
@@ -146,7 +146,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 	case data == "wgs:back":
 		s := getChatSettings(cb.ChatId)
 		_ = cb.Answer(c, "Settings", nil)
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsMainKeyboard(s),
@@ -163,7 +163,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 		s.RoundDurationMinutes = mins
 		s = saveChatSettings(s)
 		_ = cb.Answer(c, fmt.Sprintf("Duration set to %dm (next round)", mins), nil)
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsMainKeyboard(s),
@@ -184,7 +184,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 			toast = "Easy mode: coins disabled (next round)"
 		}
 		_ = cb.Answer(c, toast, nil)
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsMainKeyboard(s),
@@ -201,7 +201,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 			label = "ON"
 		}
 		_ = cb.Answer(c, "Quiet mode: "+label, nil)
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsMainHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsMainKeyboard(s),
@@ -236,7 +236,7 @@ func wgSettingsCallbackHandler(c *gotdbot.Client, cb *gotdbot.UpdateNewCallbackQ
 			s = saveChatSettings(s)
 			_ = cb.Answer(c, "Disabled "+catName, nil)
 		}
-		_, _ = c.EditMessageText(cb.ChatId, cb.MessageId, formatWGSettingsCatsHTML(s), &gotdbot.EditMessageTextOpts{
+		_, _ = EditChatHTML(c, cb.ChatId, cb.MessageId, formatWGSettingsCatsHTML(s), &gotdbot.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           wgSettingsCatsKeyboard(s),

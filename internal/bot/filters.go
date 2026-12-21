@@ -69,7 +69,7 @@ func adminMode(c *td.Client, m *td.Message) bool {
 		return true
 	}
 	chatID := m.ChatId
-	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) {
+	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = ReplyHTML(m, c, h, replyOpts) }) {
 		return false
 	}
 	deleteCmd(c, m)
@@ -81,10 +81,10 @@ func adminMode(c *td.Client, m *td.Message) bool {
 		if store.Instance.IsAdmin(chatID, userID) || store.Instance.IsAuthUser(chatID, userID) {
 			return true
 		}
-		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized DJs can use this control.</pre>", replyOpts)
+		_, _ = ReplyHTML(m, c, "🔒 <b>ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized DJs can use this control.</pre>", replyOpts)
 		return false
 	default:
-		_, _ = m.ReplyText(c, "🔒 <b>ᴀᴄᴄᴇss ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<pre>You are not authorized to use this control.</pre>", replyOpts)
+		_, _ = ReplyHTML(m, c, "🔒 <b>ᴀᴄᴄᴇss ʀᴇsᴛʀɪᴄᴛᴇᴅ</b>\n\n<pre>You are not authorized to use this control.</pre>", replyOpts)
 		return false
 	}
 }
@@ -124,7 +124,7 @@ func playMode(c *td.Client, m *td.Message) bool {
 		return true
 	}
 	chatID := m.ChatID()
-	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = m.ReplyText(c, h, replyOpts) }) {
+	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = ReplyHTML(m, c, h, replyOpts) }) {
 		return false
 	}
 	deleteCmd(c, m)
@@ -137,7 +137,7 @@ func playMode(c *td.Client, m *td.Message) bool {
 		senderID := m.SenderID()
 		admin := slices.ContainsFunc(admins, func(a *td.ChatMember) bool { return SenderID(a.MemberId) == senderID })
 		if !admin && !store.Instance.IsAuthUser(chatID, senderID) {
-			_, _ = m.ReplyText(c, "🔒 <b>ᴘʟᴀʏ ᴍᴏᴅᴇ · ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized users can queue tracks here.</pre>", replyOpts)
+			_, _ = ReplyHTML(m, c, "🔒 <b>ᴘʟᴀʏ ᴍᴏᴅᴇ · ᴀᴅᴍɪɴs ᴏɴʟʏ</b>\n\n<pre>Only group admins or authorized users can queue tracks here.</pre>", replyOpts)
 			return false
 		}
 	}

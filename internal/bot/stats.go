@@ -162,7 +162,7 @@ func statsHandler(c *td.Client, m *td.Message) error {
 	deleteCmd(c, m)
 
 	if !isDev(c, m) {
-		_, err := c.SendMessage(m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
+		_, err := SendHTML(c, m.ChatId, restrictedAccessCardHTML(), &td.SendMessageOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           closeOnlyKeyboard(),
@@ -170,7 +170,7 @@ func statsHandler(c *td.Client, m *td.Message) error {
 		return err
 	}
 
-	sysMsg, err := c.SendMessage(m.ChatId, "⏳ <b>ᴄᴏʟʟᴇᴄᴛɪɴɢ ʀᴜɴᴛɪᴍᴇ ᴍᴇᴛʀɪᴄs…</b>", &td.SendMessageOpts{
+	sysMsg, err := SendHTML(c, m.ChatId, "⏳ <b>ᴄᴏʟʟᴇᴄᴛɪɴɢ ʀᴜɴᴛɪᴍᴇ ᴍᴇᴛʀɪᴄs…</b>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})
@@ -179,7 +179,7 @@ func statsHandler(c *td.Client, m *td.Message) error {
 	}
 
 	text := buildSystemStatsHTML(c)
-	_, _ = c.EditMessageText(m.ChatId, sysMsg.Id, text, &td.EditMessageTextOpts{
+	_, _ = EditChatHTML(c, m.ChatId, sysMsg.Id, text, &td.EditMessageTextOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           sudoPanelBackKeyboard(),
