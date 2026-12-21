@@ -141,3 +141,36 @@ func TestDownloadFileRejectsTruncationAndAcceptsAudioMagic(t *testing.T) {
 		t.Fatalf("valid audio magic was rejected: path=%q err=%v", got, err)
 	}
 }
+
+func TestDownloadFileAcceptsValidAudioFormats(t *testing.T) {
+	pad := strings.Repeat("A", 12*1024)
+	cases := map[string][]byte{
+		"m4a_ftyp":  append([]byte{0x00, 0x00, 0x00, 0x20, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, pad...),
+		"mp4_styp":  append([]byte{0x00, 0x00, 0x00, 0x18, 's', 't', 'y', 'p', 'm', 's', 'd', 'h'}, pad...),
+		"mp4_moov":  append([]byte{0x00, 0x00, 0x00, 0x18, 'm', 'o', 'o', 'v', 0x00, 0x00, 0x00, 0x00}, pad...),
+		"webm":      append([]byte{0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81}, pad...),
+		"mp3_id3":   append([]byte{'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00}, pad...),
+		"mp3_frame": append([]byte{0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00}, pad...),
+		"aac_adts":  append([]byte{0xff, 0xf1, 0x50, 0x80, 0x00, 0x1f, 0xfc, 0x00}, pad...),
+		"ogg":       append([]byte{'O', 'g', 'g', 'S', 0x00, 0x02, 0x00, 0x00}, pad...),
+		"flac":      append([]byte{'f', 'L', 'a', 'C', 0x00, 0x00, 0x00, 0x22}, pad...),
+		"wav":       append([]byte{'R', 'I', 'F', 'F', 0x24, 0x30, 0x00, 0x00, 'W', 'A', 'V', 'E'}, pad...),
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(payload)
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), name+".bin")
+			got, err := downloadFile(server.URL, path, true)
+			if err != nil {
+				t.Fatalf("valid format %s rejected: %v", name, err)
+			}
+			if got != path {
+				t.Fatalf("unexpected path: got=%q want=%q", got, path)
+			}
+		})
+	}
+}

@@ -231,9 +231,11 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 		err  error
 	}, 1)
 	startedID := make(chan int32, 1)
+	getRemote := tgGetRemoteFile
+	startDL := tgStartDownload
 	go func() {
 		defer func() { <-tgDownloadSem }()
-		file, err := tgGetRemoteFile(bot, cached.TrackID)
+		file, err := getRemote(bot, cached.TrackID)
 		if err != nil {
 			remoteResult <- struct {
 				file *td.File
@@ -255,7 +257,7 @@ func downloadTelegramFileContext(ctx context.Context, cached *utils.PlayerCache,
 			}{err: ctx.Err()}
 			return
 		}
-		started, err := tgStartDownload(bot, file.Id)
+		started, err := startDL(bot, file.Id)
 		if err != nil {
 			remoteResult <- struct {
 				file *td.File

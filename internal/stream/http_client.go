@@ -136,6 +136,9 @@ func sendRequest(method, fullURL string, body io.Reader, headers map[string]stri
 	if errors.Is(reqErr, context.DeadlineExceeded) || (isTemporaryError(reqErr) && isTimeoutError(reqErr)) {
 		return nil, fmt.Errorf("%w: %s", ErrAPIRequestTimeout, errMsg)
 	}
+	if errors.Is(reqErr, ErrAPIUpstreamUnavailable) {
+		return nil, fmt.Errorf("%w: %s", ErrAPIUpstreamUnavailable, errMsg)
+	}
 	return nil, fmt.Errorf("request failed: %s", errMsg)
 }
 
@@ -290,6 +293,9 @@ func validateDownloadedMedia(filename string, size int64, contentType string) er
 	defer f.Close()
 	header := make([]byte, 16)
 	n, err := io.ReadFull(f, header)
+	if errors.Is(err, io.EOF) || n == 0 {
+		return errors.New("downloaded file is empty")
+	}
 	if err != nil && err != io.ErrUnexpectedEOF {
 		return err
 	}
@@ -299,11 +305,16 @@ func validateDownloadedMedia(filename string, size int64, contentType string) er
 	if bytes.HasPrefix(lower, []byte("<!doctype")) || bytes.HasPrefix(lower, []byte("<html")) || bytes.HasPrefix(trimmed, []byte("{")) || bytes.HasPrefix(trimmed, []byte("[")) {
 		return errors.New("media endpoint returned HTML or JSON content")
 	}
-	valid := len(header) >= 8 && string(header[4:8]) == "ftyp"
+	box := ""
+	if len(header) >= 8 {
+		box = string(header[4:8])
+	}
+	valid := box == "ftyp" || box == "styp" || box == "moov"
 	valid = valid || bytes.HasPrefix(header, []byte{0x1a, 0x45, 0xdf, 0xa3})
 	valid = valid || bytes.HasPrefix(header, []byte("ID3"))
 	valid = valid || (len(header) >= 2 && header[0] == 0xff && header[1]&0xe0 == 0xe0)
 	valid = valid || bytes.HasPrefix(header, []byte("OggS")) || bytes.HasPrefix(header, []byte("fLaC"))
+	valid = valid || (len(header) >= 12 && bytes.HasPrefix(header, []byte("RIFF")) && string(header[8:12]) == "WAVE")
 	if !valid {
 		return errors.New("downloaded file does not have a recognized audio/container signature")
 	}

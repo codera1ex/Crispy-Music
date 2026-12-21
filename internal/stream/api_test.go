@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,12 +65,16 @@ func TestOneGrabMethodsRejectOversizedJSON(t *testing.T) {
 	}))
 	defer server.Close()
 	config.ApiUrl, config.ApiKey = server.URL, "test-key"
-	api := &apiData{ApiUrl: server.URL, APIKey: "test-key", Query: "https://www.youtube.com/watch?v=_KvMXcl5Ano"}
+	api := newApiData("https://www.youtube.com/watch?v=_KvMXcl5Ano")
 	checks := []struct {
 		name string
 		run  func() error
 	}{
-		{"getInfo", func() error { _, err := api.getInfo(); return err }},
+		{"getInfo", func() error {
+			info := &apiData{ApiUrl: server.URL, APIKey: "test-key", Query: "https://example.com/any", Patterns: map[string]*regexp.Regexp{"test": regexp.MustCompile(".")}}
+			_, err := info.getInfo()
+			return err
+		}},
 		{"search", func() error { api.Query = "some song"; _, err := api.search(); return err }},
 		{"getTrack", func() error {
 			api.Query = "https://www.youtube.com/watch?v=_KvMXcl5Ano"
@@ -105,8 +110,8 @@ func TestGetTrackCachedDoesNotCacheTransientUpstreamFailures(t *testing.T) {
 			return
 		}
 		if n == 3 {
-			w.WriteHeader(http.StatusTooManyRequests)
 			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		_, _ = w.Write([]byte(`{"id":"_KvMXcl5Ano","url":"https://www.youtube.com/watch?v=_KvMXcl5Ano","cdnurl":"https://cdn.example/audio.m4a","platform":"youtube"}`))
