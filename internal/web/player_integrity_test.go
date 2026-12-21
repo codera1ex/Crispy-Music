@@ -62,3 +62,54 @@ func TestStopPreservesChatHistoryAndCooldown(t *testing.T) {
 		t.Fatal("stop cleared the chat cooldown")
 	}
 }
+
+func TestDelayedPauseAtTrackEndAdvancesInsteadOfStranding(t *testing.T) {
+	const chatID int64 = -9172004
+	r := Manager.getOrCreate(nil, chatID)
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "short", Duration: 10})
+	t.Cleanup(func() { Manager.Stop(nil, chatID); room.ChatCache.ClearChat(chatID) })
+	r.mu.Lock()
+	r.Status, r.Position, r.ServerTime = "playing", 9, time.Now().Add(-2*time.Second).UnixMilli()
+	r.activeEngine, r.currentTrackID, r.playbackGen = session.EngineNone, "short", r.playbackGen+1
+	r.mu.Unlock()
+	pos, err := Manager.Pause(nil, chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pos < 0 || pos > 10 {
+		t.Fatalf("position was not clamped: %v", pos)
+	}
+	r.mu.Lock()
+	status, current := r.Status, r.currentTrackID
+	r.mu.Unlock()
+	if status == "paused" && current == "short" {
+		t.Fatal("completed track was stranded in paused state")
+	}
+}
+
+func TestIdleRoomCleanupPreservesActiveRoomsAndBoundsChurn(t *testing.T) {
+	m := &RoomPlayerManager{rooms: make(map[int64]*RoomState)}
+	previousHub := HubInstance
+	t.Cleanup(func() { HubInstance = previousHub })
+	HubInstance = &Hub{clients: make(map[int64][]*Client)}
+	now := time.Now()
+	for id := int64(1); id <= 13; id++ {
+		r := &RoomState{RoomID: id, Status: "stopped"}
+		r.lastAccessUnixNano.Store(now.Add(-time.Hour).UnixNano())
+		m.rooms[id] = r
+	}
+	playing := m.rooms[1]
+	playing.Status = "playing"
+	paused := m.rooms[2]
+	paused.Status = "paused"
+	leased := m.rooms[3]
+	leased.leaseHandle = &session.LeaseHandle{LeaseToken: "active"}
+	connected := m.rooms[4]
+	HubInstance.clients[4] = []*Client{{RoomID: 4, UserID: 99}}
+	if evicted := m.pruneIdleRooms(now, 30*time.Minute); evicted != 9 {
+		t.Fatalf("evicted %d rooms, want 9", evicted)
+	}
+	if len(m.rooms) != 4 || m.rooms[1] != playing || m.rooms[2] != paused || m.rooms[3] != leased || m.rooms[4] != connected {
+		t.Fatalf("cleanup removed active room state: %#v", m.rooms)
+	}
+}

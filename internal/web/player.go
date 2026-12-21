@@ -20,9 +20,11 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	td "github.com/AshokShau/gotdbot"
@@ -74,6 +76,7 @@ type EventMessage struct {
 
 type RoomState struct {
 	mu                  sync.Mutex
+	lastAccessUnixNano  atomic.Int64
 	RoomID              int64
 	Status              string  // "playing", "paused", "stopped"
 	Position            float64 // position at ServerTime
@@ -140,9 +143,16 @@ func (r *RoomState) isCurrentGen(gen uint64) bool {
 }
 
 type RoomPlayerManager struct {
-	mu    sync.RWMutex
-	rooms map[int64]*RoomState
+	mu       sync.RWMutex
+	rooms    map[int64]*RoomState
+	accesses uint64
 }
+
+const (
+	idleRoomTTL        = 30 * time.Minute
+	idleRoomHighWater  = 4096
+	idleRoomSweepEvery = 64
+)
 
 var Manager = &RoomPlayerManager{
 	rooms: make(map[int64]*RoomState),
@@ -159,8 +169,12 @@ func (m *RoomPlayerManager) getOrCreate(bot *td.Client, chatID int64) *RoomState
 			ServerTime: time.Now().UnixMilli(),
 			BotClient:  bot,
 		}
+		activeRoom.lastAccessUnixNano.Store(time.Now().UnixNano())
 		m.rooms[chatID] = activeRoom
 	}
+	activeRoom.lastAccessUnixNano.Store(time.Now().UnixNano())
+	m.accesses++
+	sweep := m.accesses%idleRoomSweepEvery == 0 || len(m.rooms) > idleRoomHighWater
 	m.mu.Unlock()
 	if ok && bot != nil {
 		activeRoom.mu.Lock()
@@ -169,7 +183,78 @@ func (m *RoomPlayerManager) getOrCreate(bot *td.Client, chatID int64) *RoomState
 		}
 		activeRoom.mu.Unlock()
 	}
+	if sweep {
+		m.pruneIdleRooms(time.Now(), idleRoomTTL, chatID)
+		room.ChatCache.PruneExpiredCooldowns(time.Now())
+	}
 	return activeRoom
+}
+
+func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, protectedIDs ...int64) int {
+	cutoff := now.Add(-ttl).UnixNano()
+	type candidate struct {
+		id       int64
+		room     *RoomState
+		accessed int64
+	}
+	m.mu.RLock()
+	roomCount := len(m.rooms)
+	candidates := make([]candidate, 0)
+	for id, r := range m.rooms {
+		accessed := r.lastAccessUnixNano.Load()
+		if accessed != 0 && (accessed < cutoff || roomCount > idleRoomHighWater) {
+			candidates = append(candidates, candidate{id: id, room: r, accessed: accessed})
+		}
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if a.accessed < b.accessed {
+			return -1
+		}
+		if a.accessed > b.accessed {
+			return 1
+		}
+		if a.id < b.id {
+			return -1
+		}
+		if a.id > b.id {
+			return 1
+		}
+		return 0
+	})
+
+	evicted := 0
+	needHighWaterEviction := roomCount - idleRoomHighWater
+	for _, item := range candidates {
+		if len(protectedIDs) != 0 && item.id == protectedIDs[0] {
+			continue
+		}
+		if HubInstance != nil && len(HubInstance.GetListeners(item.id)) != 0 {
+			continue
+		}
+		item.room.mu.Lock()
+		idle := item.room.Status != "playing" && item.room.Status != "paused" && item.room.leaseHandle == nil
+		item.room.mu.Unlock()
+		if !idle || item.room.lastAccessUnixNano.Load() != item.accessed {
+			continue
+		}
+		m.mu.Lock()
+		if m.rooms[item.id] == item.room && item.room.lastAccessUnixNano.Load() == item.accessed {
+			item.room.mu.Lock()
+			idle = item.room.Status != "playing" && item.room.Status != "paused" && item.room.leaseHandle == nil
+			item.room.mu.Unlock()
+			pastTTL := item.accessed < cutoff
+			if idle && (pastTTL || needHighWaterEviction > 0) && (HubInstance == nil || len(HubInstance.GetListeners(item.id)) == 0) {
+				delete(m.rooms, item.id)
+				evicted++
+				if needHighWaterEviction > 0 {
+					needHighWaterEviction--
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+	return evicted
 }
 
 func (r *RoomState) getCurrentPosition() float64 {
@@ -374,11 +459,24 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 	if status == "playing" {
 		pos += float64(now-serverTime) / 1000
 	}
+	if track != nil && track.Duration > 0 {
+		if pos < 0 {
+			pos = 0
+		} else if pos > float64(track.Duration) {
+			pos = float64(track.Duration)
+		}
+	}
+	finishedWhilePausing := controlErr == nil && action == "pause" && status == "playing" && track != nil && track.Duration > 0 && pos >= float64(track.Duration)
 	if controlErr == nil {
 		switch action {
 		case "pause":
-			r.Status, r.Position, r.ServerTime = "paused", pos, now
+			if !finishedWhilePausing {
+				r.Status, r.Position, r.ServerTime = "paused", pos, now
+			}
 		case "resume":
+			if track != nil && track.Duration > 0 && position > float64(track.Duration) {
+				position = float64(track.Duration)
+			}
 			r.Status, r.Position, r.ServerTime = "playing", position, now
 			pos = position
 			if engine == session.EngineVCAssistant {
@@ -398,6 +496,12 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 	r.mu.Unlock()
 	if controlErr != nil {
 		return pos, controlErr
+	}
+	if finishedWhilePausing {
+		if err := playNextForPlayback(c, chatID, track.TrackID, handle, gen, nil); err != nil {
+			return pos, err
+		}
+		return pos, nil
 	}
 	HubInstance.BroadcastRoomState(c, chatID)
 	return pos, nil

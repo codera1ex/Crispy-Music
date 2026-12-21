@@ -2,7 +2,9 @@ package room
 
 import (
 	"github.com/codera1ex/crispy-music/internal/utils"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestChatCacherQueueOperations(t *testing.T) {
@@ -166,5 +168,52 @@ func TestRecommendationsAreSharedAndCleared(t *testing.T) {
 	c.ClearChat(chatID)
 	if c.GetRecommendations(chatID, "seed", 10) != nil {
 		t.Fatal("recommendations remained after stopping playback")
+	}
+}
+
+func TestChatHistorySnapshotsDoNotRaceWithEdits(t *testing.T) {
+	c := newChatCacher()
+	c.AddChatMessage(99, &ChatMessage{ID: "m", UserID: 7, Text: "initial"})
+	var group sync.WaitGroup
+	group.Add(2)
+	go func() {
+		defer group.Done()
+		for i := 0; i < 1000; i++ {
+			history := c.GetChatHistory(99)
+			if len(history) == 1 {
+				_ = history[0].Text
+			}
+		}
+	}()
+	go func() {
+		defer group.Done()
+		for i := 0; i < 1000; i++ {
+			c.EditChatMessage(99, "m", 7, false, "edit")
+		}
+	}()
+	group.Wait()
+	// Mutating the original input after insertion must not change cached history.
+	original := &ChatMessage{ID: "copy", Text: "before"}
+	c.AddChatMessage(99, original)
+	original.Text = "outside"
+	if got := c.GetChatHistory(99)[1].Text; got != "before" {
+		t.Fatalf("cached message aliases caller input: %q", got)
+	}
+}
+
+func TestExpiredCooldownsArePruned(t *testing.T) {
+	c := newChatCacher()
+	c.CheckAndSetCooldown(100, 1, true, 1)
+	c.mu.Lock()
+	data := c.chatCache[100]
+	data.CooldownExpires[1] = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+	c.PruneExpiredCooldowns(time.Now())
+	c.mu.RLock()
+	_, sent := c.chatCache[100].LastSentTimes[1]
+	_, expiry := c.chatCache[100].CooldownExpires[1]
+	c.mu.RUnlock()
+	if sent || expiry {
+		t.Fatal("expired cooldown state was retained")
 	}
 }
