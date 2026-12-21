@@ -15,7 +15,7 @@ export function createPlayback(audio) {
     let lastSync = 0;
     let disposed = false;
     let observedTime = 0;
-    let pendingSeek = null, pendingSeekTimer = null;
+    let pendingSeek = null, pendingSeekTimer = null, pendingSeekRequestId = null;
     const bufferingStatuses = new Set(['Buffering…', 'Loading the track…']);
 
     function clearBuffering() {
@@ -74,6 +74,13 @@ export function createPlayback(audio) {
             state.audioStatus = value;
             emit('player-status');
         }
+    }
+
+    function clearPendingSeek() {
+        pendingSeek = null;
+        pendingSeekRequestId = null;
+        clearTimeout(pendingSeekTimer);
+        pendingSeekTimer = null;
     }
 
     function destroySource() {
@@ -224,7 +231,9 @@ export function createPlayback(audio) {
             activeTrackKey = trackKey;
             load(url);
         } else if (url && url !== source) {
-            source = url;
+            // Tokenized stream URLs rotate on reconnect even when the track is unchanged.
+            // Reload through the normal path so the media element replaces its stale URL.
+            load(url);
         }
         if (track?.ready === false) {
             status('Preparing the track…');
@@ -347,17 +356,21 @@ export function createPlayback(audio) {
     });
     audio.addEventListener('volumechange', () => emit('volume'));
     on('room', () => {
-        pendingSeek = null;
-        clearTimeout(pendingSeekTimer);
+        if (pendingSeek !== null && Math.abs(playbackPosition() - pendingSeek) <= 1) clearPendingSeek();
         synchronize();
     });
     on('clock', seekToRoom);
     on('listening', synchronize);
     on('request-error', data => {
-        if (data.type === 'seek') {
-            pendingSeek = null;
-            clearTimeout(pendingSeekTimer);
+        if (data.type === 'seek' && data.requestId === pendingSeekRequestId) {
+            clearPendingSeek();
             emit('progress', playbackPosition());
+        }
+    });
+    on('request-success', data => {
+        if (data.type === 'seek' && data.requestId === pendingSeekRequestId) {
+            clearPendingSeek();
+            synchronize();
         }
     });
     function syncMediaSession() {
@@ -429,13 +442,16 @@ export function createPlayback(audio) {
         },
         seek(seconds) {
             if (!canControl() || !state.room?.track || !Number.isFinite(seconds) || seconds < 0 || (state.room.track.duration > 0 && seconds > state.room.track.duration)) return;
-            if (!send('seek', {positionSeconds: seconds})) return;
+            const requestId = send('seek', {positionSeconds: seconds});
+            if (!requestId) return;
             pendingSeek = seconds;
+            pendingSeekRequestId = requestId;
             clearTimeout(pendingSeekTimer);
             pendingSeekTimer = setTimeout(() => {
-                pendingSeek = null;
+                clearPendingSeek();
+                synchronize();
                 emit('progress', playbackPosition());
-            }, 1500);
+            }, 5000);
             emit('progress', seconds);
         },
         volume(value) {

@@ -312,6 +312,8 @@ export function createVoice(container) {
         signaling = signaling.then(async () => {
             if (currentGeneration === generation && pc) await task(pc);
         }).catch(error => {
+            if (currentGeneration !== generation) return;
+            cleanup();
             status('error');
             notify(`Voice signaling failed: ${error.message}. Leave and join again.`, 'error');
         });
