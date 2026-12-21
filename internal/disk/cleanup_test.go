@@ -9,6 +9,7 @@ package disk
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -62,6 +63,64 @@ func TestSweepProtectsActiveAndQueuedFilesWhileEnforcingBounds(t *testing.T) {
 	for _, protected := range []string{heldM4A, queuedM4A, playingM4A} {
 		if _, err := os.Stat(protected); err != nil {
 			t.Fatalf("expected protected file %s to survive cleanup, err=%v", protected, err)
+		}
+	}
+}
+
+func TestSweepConcurrentProtectionRegistrations(t *testing.T) {
+	dir := t.TempDir()
+	makeOld := func(name string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-2 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	held := makeOld("held.m4a")
+	playingFile := makeOld("playing.m4a")
+	downloadingFile := makeOld("downloading.m4a")
+	freshFile := makeOld("fresh.m4a")
+
+	releaseHold := Hold(held)
+	defer releaseHold()
+	SetPlaying(-10001, playingFile)
+	defer SetPlaying(-10001, "")
+	releaseDownload := Downloading()
+	defer releaseDownload()
+	Fresh(freshFile)
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 4; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				SweepWithOptions(dir, SweepOptions{MaxAge: time.Hour, TempM4AMaxAge: time.Minute, MaxTotalBytes: 1})
+				Fresh(freshFile)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			release := Hold(held)
+			SetPlaying(-10001, playingFile)
+			done := Downloading()
+			Fresh(freshFile)
+			done()
+			release()
+		}
+	}()
+	wg.Wait()
+	for _, path := range []string{held, playingFile, downloadingFile, freshFile} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("protected/refreshed file %q was removed: %v", path, err)
 		}
 	}
 }

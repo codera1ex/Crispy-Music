@@ -83,14 +83,13 @@ func SetPlaying(chatID int64, path string) {
 	} else {
 		playing[chatID] = path
 	}
-	mu.Unlock()
-
 	if previous != "" && previous != path {
 		now := time.Now()
 		if err := os.Chtimes(previous, now, now); err != nil && !os.IsNotExist(err) {
 			log.Warn("disk cleanup: failed refreshing previous track mtime", "path", previous, "error", err)
 		}
 	}
+	mu.Unlock()
 }
 
 func Fresh(path string) {
@@ -98,6 +97,8 @@ func Fresh(path string) {
 	if path == "" {
 		return
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	now := time.Now()
 	if err := os.Chtimes(path, now, now); err != nil && !os.IsNotExist(err) {
 		log.Warn("disk cleanup: failed refreshing file mtime", "path", path, "error", err)
@@ -205,26 +206,6 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 		}
 	}
 
-	isProtectedNow := func(path, norm string) bool {
-		if protected[path] || (norm != "" && protected[norm]) {
-			return true
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if downloads != 0 {
-			return true
-		}
-		if pending[path] > 0 || (norm != "" && pending[norm] > 0) {
-			return true
-		}
-		for _, p := range playing {
-			if p == path || (norm != "" && p == norm) {
-				return true
-			}
-		}
-		return false
-	}
-
 	now := time.Now()
 	generalCutoff := now.Add(-opts.MaxAge)
 	tempM4ACutoff := now.Add(-opts.TempM4AMaxAge)
@@ -255,7 +236,7 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			return nil
 		}
 		norm := localPath(path)
-		if isProtectedNow(path, norm) {
+		if isProtectedSnapshot(path, norm, protected) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -269,12 +250,10 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			cutoff = tempM4ACutoff
 		}
 		if !info.ModTime().After(cutoff) {
-			if isProtectedNow(path, norm) {
-				return nil
-			}
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			deleted, err := removeIfUnprotected(path, norm, protected, cutoff)
+			if err != nil {
 				log.Warn("disk cleanup: cannot remove file", "path", path, "error", err)
-			} else if err == nil {
+			} else if deleted {
 				removed++
 				bytesFreed += info.Size()
 			}
@@ -301,25 +280,64 @@ func SweepWithOptions(directory string, opts SweepOptions) {
 			if totalBytes <= opts.MaxTotalBytes {
 				break
 			}
-			if isProtectedNow(cand.path, localPath(cand.path)) {
-				continue
-			}
-			err := os.Remove(cand.path)
-			if err != nil && !os.IsNotExist(err) {
+			deleted, err := removeIfUnprotected(cand.path, localPath(cand.path), protected, cand.modTime)
+			if err != nil {
 				log.Warn("disk cleanup: cannot evict bounded file", "path", cand.path, "error", err)
 				continue
 			}
-			totalBytes -= cand.size
-			if err == nil {
-				removed++
-				bytesFreed += cand.size
+			if !deleted {
+				continue
 			}
+			totalBytes -= cand.size
+			removed++
+			bytesFreed += cand.size
 		}
 	}
 
 	if removed > 0 {
 		log.Info("disk cleanup completed", "files", removed, "bytes", bytesFreed)
 	}
+}
+
+func isProtectedSnapshot(path, norm string, protected map[string]bool) bool {
+	return protected[path] || (norm != "" && protected[norm])
+}
+
+// removeIfUnprotected makes the final state check and unlink atomic with Hold,
+// SetPlaying, Downloading, and Fresh registrations, all of which use mu.
+func removeIfUnprotected(path, norm string, protected map[string]bool, cutoff time.Time) (bool, error) {
+	if isProtectedSnapshot(path, norm, protected) {
+		return false, nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if downloads != 0 || pending[path] > 0 || (norm != "" && pending[norm] > 0) {
+		return false, nil
+	}
+	for _, playingPath := range playing {
+		if playingPath == path || (norm != "" && playingPath == norm) {
+			return false, nil
+		}
+	}
+	if !cutoff.IsZero() {
+		info, err := os.Stat(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if info.ModTime().After(cutoff) {
+			return false, nil
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // isTDLibInPlaceFile reports whether name matches TDLib's extensionless in-place

@@ -8,7 +8,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -62,6 +66,126 @@ func TestCachedTracksStoreAndNormalization(t *testing.T) {
 	if err != nil || byMeta == nil || byMeta.MessageID != 42 {
 		t.Fatalf("expected meta_key hit for different TrackID, got rec=%+v err=%v", byMeta, err)
 	}
+}
+
+func TestFileCacheIndexPrunesExpiredQueriesOnLoadAndUpsert(t *testing.T) {
+	now := time.Now().UTC()
+	indexPath := filepath.Join(t.TempDir(), "cache_index.json")
+	payload := fileCacheDiskPayload{Version: 1, Tracks: []*CachedTrack{
+		{TrackKey: "query:old search", FileID: "old-query", CreatedAt: now.Add(-31 * 24 * time.Hour)},
+		{TrackKey: "query:new search", FileID: "new-query", CreatedAt: now.Add(-2 * 24 * time.Hour)},
+		{TrackKey: "id:keep-id", Title: "Keep ID", Artist: "Artist", FileHash: "hash-id", CreatedAt: now.Add(-10 * 24 * time.Hour)},
+		{TrackKey: "meta:keep-meta", Title: "Keep Meta", Artist: "Artist", FileHash: "hash-meta", CreatedAt: now.Add(-10 * 24 * time.Hour)},
+	}}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(indexPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := LoadFileCacheIndex(indexPath)
+	if err != nil {
+		t.Fatalf("LoadFileCacheIndex: %v", err)
+	}
+	if idx.byKey["query:old search"] != nil || idx.byKey["query:new search"] == nil {
+		t.Fatalf("unexpected query TTL result: keys=%v", cacheIndexKeys(idx))
+	}
+	if idx.byKey["id:keep-id"] == nil || idx.byKey["meta:keep-meta"] == nil {
+		t.Fatal("non-expired track entries were pruned")
+	}
+	idx.mu.Lock()
+	idx.byKey["query:expired before upsert"] = &CachedTrack{TrackKey: "query:expired before upsert", FileID: "stale", CreatedAt: now.Add(-40 * 24 * time.Hour)}
+	idx.mu.Unlock()
+	db := &Database{cacheIndex: idx}
+	if err := db.UpsertCachedTrack(context.Background(), &CachedTrack{TrackKey: "id:new-track", Title: "New Track", Artist: "Artist"}); err != nil {
+		t.Fatalf("UpsertCachedTrack: %v", err)
+	}
+	if got := idx.byKey["query:expired before upsert"]; got != nil {
+		t.Fatal("expired query survived upsert pruning")
+	}
+	reloaded, err := LoadFileCacheIndex(indexPath)
+	if err != nil {
+		t.Fatalf("reload pruned index: %v", err)
+	}
+	if reloaded.byKey["query:old search"] != nil || reloaded.byKey["query:expired before upsert"] != nil || reloaded.byKey["id:new-track"] == nil {
+		t.Fatalf("persisted index does not reflect pruning: keys=%v", cacheIndexKeys(reloaded))
+	}
+}
+
+func TestFileCacheIndexBoundedEvictionIsDeterministicAndRebuildsIndexes(t *testing.T) {
+	now := time.Now().UTC()
+	idx := NewMemoryCacheIndex()
+	idx.maxEntries = 3
+	idx.queryTTL = 365 * 24 * time.Hour
+	idx.path = filepath.Join(t.TempDir(), "cache_index.json")
+	idx.byKey = map[string]*CachedTrack{
+		"query:older": {TrackKey: "query:older", CreatedAt: now.Add(-time.Hour)},
+		"query:newer": {TrackKey: "query:newer", CreatedAt: now.Add(-time.Minute)},
+		"id:oldest":   {TrackKey: "id:oldest", MetaKey: MetaTrackKey("Oldest", "Artist"), Title: "Oldest", Artist: "Artist", FileHash: "hash-oldest", CreatedAt: now.Add(-5 * time.Hour)},
+		"meta:middle": {TrackKey: "meta:middle", MetaKey: MetaTrackKey("Middle", "Artist"), Title: "Middle", Artist: "Artist", FileHash: "hash-middle", CreatedAt: now.Add(-4 * time.Hour)},
+		"id:newer":    {TrackKey: "id:newer", MetaKey: MetaTrackKey("Newer", "Artist"), Title: "Newer", Artist: "Artist", FileHash: "hash-newer", CreatedAt: now.Add(-3 * time.Hour)},
+	}
+	idx.rebuildSecondaryLocked()
+	db := &Database{cacheIndex: idx}
+	if err := db.UpsertCachedTrack(context.Background(), &CachedTrack{TrackKey: "id:trigger", Title: "Trigger", Artist: "Artist", FileHash: "hash-trigger", CreatedAt: now}); err != nil {
+		t.Fatalf("UpsertCachedTrack: %v", err)
+	}
+	for _, key := range []string{"query:older", "query:newer", "id:oldest"} {
+		if idx.byKey[key] != nil {
+			t.Errorf("expected deterministic eviction of %q", key)
+		}
+	}
+	for _, key := range []string{"meta:middle", "id:newer", "id:trigger"} {
+		if idx.byKey[key] == nil {
+			t.Errorf("expected retained entry %q", key)
+		}
+	}
+	if len(idx.byKey) != 3 {
+		t.Fatalf("index size=%d, expected maxEntries=3", len(idx.byKey))
+	}
+	if len(idx.byMeta[MetaTrackKey("Middle", "Artist")]) != 1 || len(idx.byMeta[MetaTrackKey("Newer", "Artist")]) != 1 || len(idx.byMeta[MetaTrackKey("Trigger", "Artist")]) != 1 {
+		t.Fatalf("byMeta inconsistent with retained primary index: %#v", idx.byMeta)
+	}
+	if len(idx.byHash["hash-middle"]) != 1 || len(idx.byHash["hash-newer"]) != 1 || len(idx.byHash["hash-trigger"]) != 1 || len(idx.byHash["hash-oldest"]) != 0 {
+		t.Fatalf("byHash inconsistent with retained primary index: %#v", idx.byHash)
+	}
+	if len(idx.byTitleClean["middle"]) != 1 || len(idx.byTitleClean["newer"]) != 1 || len(idx.byTitleClean["trigger"]) != 1 || len(idx.byTitleClean["oldest"]) != 0 {
+		t.Fatalf("byTitleClean inconsistent with retained primary index: %#v", idx.byTitleClean)
+	}
+	reloaded, err := LoadFileCacheIndex(idx.path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !slices.Contains(cacheIndexKeys(reloaded), "id:newer") || len(reloaded.byKey) != 3 {
+		t.Fatalf("persisted state missing retained/bounded records: %v", cacheIndexKeys(reloaded))
+	}
+}
+
+func TestFileCacheIndexEvictionUsesTrackKeyForTimestampTies(t *testing.T) {
+	when := time.Now().UTC().Add(-time.Hour)
+	idx := NewMemoryCacheIndex()
+	idx.maxEntries = 2
+	idx.byKey = map[string]*CachedTrack{
+		"id:c": {TrackKey: "id:c", CreatedAt: when},
+		"id:b": {TrackKey: "id:b", CreatedAt: when},
+		"id:a": {TrackKey: "id:a", CreatedAt: when},
+	}
+	if !idx.pruneLocked(time.Now().UTC()) {
+		t.Fatal("expected pruning to report a change")
+	}
+	if idx.byKey["id:a"] != nil || idx.byKey["id:b"] == nil || idx.byKey["id:c"] == nil {
+		t.Fatalf("timestamp tie did not evict the lexicographically first TrackKey: %v", cacheIndexKeys(idx))
+	}
+}
+
+func cacheIndexKeys(idx *FileCacheIndex) []string {
+	keys := make([]string, 0, len(idx.byKey))
+	for key := range idx.byKey {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func TestFileCacheIndexPersistenceAndActivePreference(t *testing.T) {

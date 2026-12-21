@@ -41,6 +41,11 @@ type fileCacheDiskPayload struct {
 	Tracks  []*CachedTrack `json:"tracks"`
 }
 
+const (
+	defaultMaxCacheIndexEntries = 20000
+	defaultQueryIndexTTL        = 30 * 24 * time.Hour
+)
+
 // FileCacheIndex is a thread-safe, atomic-write JSON cache index stored on the VPS filesystem.
 type FileCacheIndex struct {
 	mu           sync.RWMutex
@@ -49,6 +54,8 @@ type FileCacheIndex struct {
 	byMeta       map[string][]*CachedTrack
 	byHash       map[string][]*CachedTrack
 	byTitleClean map[string][]*CachedTrack
+	maxEntries   int
+	queryTTL     time.Duration
 }
 
 // NewMemoryCacheIndex creates an in-memory cache index (used by unit tests without disk persistence).
@@ -58,6 +65,8 @@ func NewMemoryCacheIndex() *FileCacheIndex {
 		byMeta:       make(map[string][]*CachedTrack),
 		byHash:       make(map[string][]*CachedTrack),
 		byTitleClean: make(map[string][]*CachedTrack),
+		maxEntries:   defaultMaxCacheIndexEntries,
+		queryTTL:     defaultQueryIndexTTL,
 	}
 }
 
@@ -94,8 +103,67 @@ func LoadFileCacheIndex(path string) (*FileCacheIndex, error) {
 		}
 		idx.byKey[norm.TrackKey] = norm
 	}
+	pruned := idx.pruneLocked(time.Now().UTC())
 	idx.rebuildSecondaryLocked()
+	if pruned {
+		if err := idx.saveLocked(); err != nil {
+			return idx, err
+		}
+	}
 	return idx, nil
+}
+
+// pruneLocked expires old query mappings and bounds the complete persistent index.
+// Callers must hold idx.mu.
+func (idx *FileCacheIndex) pruneLocked(now time.Time) bool {
+	maxEntries := idx.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxCacheIndexEntries
+		idx.maxEntries = maxEntries
+	}
+	queryTTL := idx.queryTTL
+	if queryTTL <= 0 {
+		queryTTL = defaultQueryIndexTTL
+		idx.queryTTL = queryTTL
+	}
+	changed := false
+	queryCutoff := now.Add(-queryTTL)
+	for key, rec := range idx.byKey {
+		if rec != nil && strings.HasPrefix(strings.ToLower(rec.TrackKey), "query:") && rec.CreatedAt.Before(queryCutoff) {
+			delete(idx.byKey, key)
+			changed = true
+		}
+	}
+	if len(idx.byKey) <= maxEntries {
+		return changed
+	}
+	type eviction struct {
+		key   string
+		query bool
+		at    time.Time
+	}
+	candidates := make([]eviction, 0, len(idx.byKey))
+	for key, rec := range idx.byKey {
+		if rec == nil {
+			candidates = append(candidates, eviction{key: key})
+			continue
+		}
+		candidates = append(candidates, eviction{key: key, query: strings.HasPrefix(strings.ToLower(rec.TrackKey), "query:"), at: rec.CreatedAt})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].query != candidates[j].query {
+			return candidates[i].query
+		}
+		if !candidates[i].at.Equal(candidates[j].at) {
+			return candidates[i].at.Before(candidates[j].at)
+		}
+		return candidates[i].key < candidates[j].key
+	})
+	remove := len(idx.byKey) - maxEntries
+	for i := 0; i < remove; i++ {
+		delete(idx.byKey, candidates[i].key)
+	}
+	return true
 }
 
 // InitFileCacheIndex initializes store.Instance with only the VPS file-backed cache index (no MongoDB required).
@@ -575,6 +643,8 @@ func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, tit
 		Platform:    strings.TrimSpace(platform),
 		CreatedAt:   time.Now().UTC(),
 	}
+	idx.pruneLocked(time.Now().UTC())
+	idx.rebuildSecondaryLocked()
 	return idx.saveLocked()
 }
 
@@ -840,6 +910,7 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 	}
 
 	idx.byKey[cp.TrackKey] = cp
+	idx.pruneLocked(time.Now().UTC())
 	idx.rebuildSecondaryLocked()
 	return idx.saveLocked()
 }
