@@ -1,12 +1,13 @@
 package web
 
 import (
-	"github.com/codera1ex/crispy-music/internal/room"
 	"encoding/json"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/room"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,7 +127,7 @@ func TestReplacementNoticeArrivesBeforeSocketClose(t *testing.T) {
 		defer close(finished)
 		client := &Client{Conn: ws, RoomID: -99050, UserID: 42}
 		client.startWriter()
-		defer close(client.shutdown)
+		defer client.shutdownWriter()
 		hub.claimSession(client, false)
 		ready <- client
 		var message string
@@ -224,14 +225,14 @@ func TestSingleWriterPreservesOrderAndShutsDown(t *testing.T) {
 		for i := range 50 {
 			if err := client.SendMessage(fmt.Sprint(i)); err != nil {
 				finished <- err
-				close(client.shutdown)
+				client.shutdownWriter()
 				return
 			}
 		}
 		var acknowledgment string
 		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
 		err := websocket.Message.Receive(ws, &acknowledgment)
-		close(client.shutdown)
+		client.shutdownWriter()
 		select {
 		case <-client.done:
 			if err == nil && client.SendMessage("after shutdown") == nil {
@@ -263,6 +264,78 @@ func TestSingleWriterPreservesOrderAndShutsDown(t *testing.T) {
 	}
 	if err := <-finished; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConcurrentSendAndWriterShutdownDoNotAcceptAfterExit(t *testing.T) {
+	accepted := make(chan int, 1)
+	server := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
+		client := &Client{Conn: ws}
+		client.startWriter()
+		var senders sync.WaitGroup
+		start := make(chan struct{})
+		var acceptedCount atomic.Int32
+		for i := 0; i < 32; i++ {
+			senders.Add(1)
+			go func() {
+				defer senders.Done()
+				<-start
+				if client.SendMessage("event") == nil {
+					acceptedCount.Add(1)
+				}
+			}()
+		}
+		close(start)
+		client.shutdownWriter()
+		senders.Wait()
+		<-client.done
+		if err := client.SendMessage("after exit"); err == nil {
+			acceptedCount.Add(1)
+		}
+		accepted <- int(acceptedCount.Load())
+	}))
+	defer server.Close()
+	conn, err := websocket.Dial("ws"+strings.TrimPrefix(server.URL, "http"), "", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	received := 0
+	for {
+		var message string
+		if err := websocket.Message.Receive(conn, &message); err != nil {
+			break
+		}
+		received++
+	}
+	if want := <-accepted; received != want {
+		t.Fatalf("writer delivered %d messages but SendMessage accepted %d", received, want)
+	}
+}
+
+func TestTakenOverSessionCannotDispatchRoomCommand(t *testing.T) {
+	hub := &Hub{clients: make(map[int64][]*Client)}
+	old := voiceTestClient(-99060, 42, true)
+	old.CanControl = true
+	if _, accepted := hub.claimSession(old, false); !accepted {
+		t.Fatal("initial session was rejected")
+	}
+	replacement := voiceTestClient(-99060, 42, true)
+	if replaced, accepted := hub.claimSession(replacement, true); !accepted || len(replaced) != 1 {
+		t.Fatal("takeover failed")
+	}
+	before := Manager.getOrCreate(nil, old.RoomID).Status
+	handleClientMessage(nil, old, ClientMessage{Type: "pause"})
+	if got := Manager.getOrCreate(nil, old.RoomID).Status; got != before {
+		t.Fatalf("taken-over command changed playback state: %q -> %q", before, got)
+	}
+	var event struct{ Event, Code string }
+	if err := json.Unmarshal([]byte(<-old.outbox), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Event != "error" || event.Code != "session_in_use" {
+		t.Fatalf("stale command was not rejected: %+v", event)
 	}
 }
 

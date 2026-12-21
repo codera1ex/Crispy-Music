@@ -67,6 +67,7 @@ type GroupStatusNotifier func(bot *td.Client, chatID int64, htmlText string, mar
 var (
 	groupStatusNotifierMu sync.RWMutex
 	groupStatusNotifier   GroupStatusNotifier
+	prewarmWorkers        sync.WaitGroup
 
 	EmptyVCGrace *assistant.GraceManager
 )
@@ -1253,7 +1254,10 @@ func prewarmQueuedTrack(bot *td.Client, chatID int64, nextTrack utils.PlayerCach
 	if _, loaded := queuedPrewarms.LoadOrStore(key, struct{}{}); loaded {
 		return
 	}
+	regularDL, voiceChatDL := trackDownloader, vcTrackDownloader
+	prewarmWorkers.Add(1)
 	go func() {
+		defer prewarmWorkers.Done()
 		defer queuedPrewarms.Delete(key)
 		if isVC {
 			time.Sleep(1500 * time.Millisecond)
@@ -1263,9 +1267,9 @@ func prewarmQueuedTrack(bot *td.Client, chatID int64, nextTrack utils.PlayerCach
 		if len(queue) < 2 || queue[1] == nil || queue[1].TrackID != nextTrack.TrackID || queue[1].FilePath != "" {
 			return
 		}
-		dl := trackDownloader
+		dl := regularDL
 		if isVC {
-			dl = vcTrackDownloader
+			dl = voiceChatDL
 		}
 		dlPath, err := dl(&nextTrack, bot)
 		if err != nil || dlPath == "" {
@@ -1281,6 +1285,8 @@ func prewarmQueuedTrack(bot *td.Client, chatID int64, nextTrack utils.PlayerCach
 
 func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.PlayerCache) {
 	prewarmDL := trackDownloader
+	recommendations := recommendationsFetcher
+	searchFallback := searchFallbackFetcher
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	isVC := activeRoom.activeEngine == session.EngineVCAssistant
@@ -1303,7 +1309,9 @@ func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.Play
 	}
 	seed := recommendationSeed(current)
 	currentTrackID := current.TrackID
+	prewarmWorkers.Add(1)
 	go func() {
+		defer prewarmWorkers.Done()
 		activeRoom := Manager.getOrCreate(bot, chatID)
 		activeRoom.mu.Lock()
 		hasPrepared := len(activeRoom.nextTracks) > 0
@@ -1316,10 +1324,10 @@ func prewarmUpcomingOrAutoplay(bot *td.Client, chatID int64, current *utils.Play
 
 		if !hasPrepared && seed != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			tracks, err := recommendationsFetcher(ctx, chatID, seed, 10)
+			tracks, err := recommendations(ctx, chatID, seed, 10)
 			cancel()
 			if err != nil && seed != "" {
-				tracks, _ = searchFallbackFetcher(seed)
+				tracks, _ = searchFallback(seed)
 			}
 			if len(tracks) > 0 {
 				activeRoom.mu.Lock()
@@ -1540,7 +1548,9 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		log.Info("[VC] Webhook event", "chat_id", evt.ChatID, "session_id", evt.AssistantID, "engine", eff, "event", evt.Type, "track_id", evt.TrackID)
+		prewarmWorkers.Add(1)
 		go func() {
+			defer prewarmWorkers.Done()
 			_ = playNextForOwnedTrack(bot, evt.ChatID, evt.TrackID, handle, evt.PlaybackGeneration)
 		}()
 	case "error":

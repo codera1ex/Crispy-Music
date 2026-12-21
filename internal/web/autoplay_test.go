@@ -7,9 +7,9 @@
 package web
 
 import (
-	"fmt"
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +49,7 @@ func setupAutoplayTestHooks(t *testing.T, recs []utils.GetUrlTrack, audioFile st
 	vcTrackDownloader = trackDownloader
 
 	t.Cleanup(func() {
+		prewarmWorkers.Wait()
 		recommendationsFetcher = prevRec
 		searchFallbackFetcher = prevSearch
 		trackDownloader = prevDL
@@ -190,14 +191,22 @@ func TestVCAssistantAutoplayAdvancesOnWebhookAndPrewarms(t *testing.T) {
 		t.Fatalf("expected 200 OK from webhook, got %d", rec.Code)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		playing := room.ChatCache.GetPlayingTrack(chatID)
 		drv.mu.Lock()
 		playedCount := len(drv.playCalls)
 		drv.mu.Unlock()
 		if playing != nil && playing.TrackID == "vc-auto-1" && playedCount == 1 {
-			return
+			activeRoom.mu.Lock()
+			prewarmed := len(activeRoom.nextTracks) > 0 && activeRoom.nextTracks[0] != nil && activeRoom.nextTracks[0].FilePath == audioFile
+			activeRoom.mu.Unlock()
+			if prewarmed {
+				// The state publication happens before the worker returns. Waiting here
+				// ensures test cleanup cannot restore hooks while it is still running.
+				prewarmWorkers.Wait()
+				return
+			}
 		}
 		time.Sleep(15 * time.Millisecond)
 	}

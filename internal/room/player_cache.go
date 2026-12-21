@@ -35,6 +35,7 @@ type VCData struct {
 	Recommendations    []utils.GetUrlTrack
 	ChatHistory        []*ChatMessage
 	LastSentTimes      map[int64]time.Time
+	CooldownExpires    map[int64]time.Time
 }
 
 type ChatCacher struct {
@@ -53,11 +54,15 @@ func (c *ChatCacher) getOrCreate(chatID int64) *VCData {
 	data, ok := c.chatCache[chatID]
 	if !ok {
 		data = &VCData{
-			LastSentTimes: make(map[int64]time.Time),
+			LastSentTimes:   make(map[int64]time.Time),
+			CooldownExpires: make(map[int64]time.Time),
 		}
 		c.chatCache[chatID] = data
 	} else if data.LastSentTimes == nil {
 		data.LastSentTimes = make(map[int64]time.Time)
+	}
+	if data.CooldownExpires == nil {
+		data.CooldownExpires = make(map[int64]time.Time)
 	}
 	return data
 }
@@ -407,7 +412,12 @@ func (c *ChatCacher) GetChatHistory(chatID int64) []*ChatMessage {
 	}
 
 	history := make([]*ChatMessage, len(data.ChatHistory))
-	copy(history, data.ChatHistory)
+	for i, msg := range data.ChatHistory {
+		if msg != nil {
+			copy := *msg
+			history[i] = &copy
+		}
+	}
 	return history
 }
 
@@ -420,7 +430,8 @@ func (c *ChatCacher) AddChatMessage(chatID int64, msg *ChatMessage) {
 	defer c.mu.Unlock()
 
 	data := c.getOrCreate(chatID)
-	data.ChatHistory = append(data.ChatHistory, msg)
+	copy := *msg
+	data.ChatHistory = append(data.ChatHistory, &copy)
 	const maxMessages = 50
 	if len(data.ChatHistory) > maxMessages {
 		data.ChatHistory = data.ChatHistory[len(data.ChatHistory)-maxMessages:]
@@ -480,9 +491,16 @@ func (c *ChatCacher) CheckAndSetCooldown(chatID int64, userID int64, enabled boo
 	defer c.mu.Unlock()
 
 	data := c.getOrCreate(chatID)
+	for expiredUser, expiresAt := range data.CooldownExpires {
+		if !expiresAt.After(time.Now()) {
+			delete(data.CooldownExpires, expiredUser)
+			delete(data.LastSentTimes, expiredUser)
+		}
+	}
 
 	if cooldownSec <= 0 {
-		data.LastSentTimes[userID] = time.Now()
+		delete(data.LastSentTimes, userID)
+		delete(data.CooldownExpires, userID)
 		return true, 0
 	}
 
@@ -497,7 +515,23 @@ func (c *ChatCacher) CheckAndSetCooldown(chatID int64, userID int64, enabled boo
 	}
 
 	data.LastSentTimes[userID] = now
+	data.CooldownExpires[userID] = now.Add(time.Duration(cooldownSec) * time.Second)
 	return true, 0
+}
+
+// PruneExpiredCooldowns bounds stale per-user cooldown state without changing
+// any cooldown that is still active.
+func (c *ChatCacher) PruneExpiredCooldowns(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, data := range c.chatCache {
+		for userID, expiresAt := range data.CooldownExpires {
+			if !expiresAt.After(now) {
+				delete(data.CooldownExpires, userID)
+				delete(data.LastSentTimes, userID)
+			}
+		}
+	}
 }
 
 // ChatCache is the global chat-state cache.
