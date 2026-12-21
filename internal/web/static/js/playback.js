@@ -384,9 +384,9 @@ export function createPlayback(audio) {
         const art = safeURL(track.artwork || track.thumbnail || '');
         try {
             navigator.mediaSession.metadata = new MediaMetadata({
-                title: track.title || track.name || 'Melody Music',
+                title: track.title || track.name || 'Vixie Music',
                 artist: track.artist || track.channel || 'Live Room',
-                album: 'Melody × Music',
+                album: 'Vixie Music',
                 ...(art ? {artwork: [{src: art, sizes: '512x512', type: 'image/jpeg'}]} : {}),
             });
             navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';

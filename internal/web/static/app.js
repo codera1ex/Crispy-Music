@@ -122,7 +122,7 @@ function changed(key, value) {
 function renderBotProfile() {
     const profile = state.botProfile;
     if (!profile || typeof profile !== 'object') return;
-    const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
+    const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : '˹ Vixie ˼ ♪';
     const username = typeof profile.username === 'string' && /^[a-zA-Z0-9_]{5,32}$/.test(profile.username) ? profile.username : '';
     const count = Number(profile.monthlyActiveUsers);
     for (const node of document.querySelectorAll('[data-bot-name]')) {
@@ -184,7 +184,7 @@ function participant(user, {voiceParticipant = false} = {}) {
 }
 
 const wideLayout = matchMedia('(min-width: 1100px) and (min-height: 651px)');
-const viewTitles = new Map([['home', '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪'], ['search', 'Search'], ['queue', 'Queue'], ['library', 'Library'], ['playlist', 'Playlist'], ['music-collection', 'Collection'], ['artists', 'Artists'], ['artist', 'Artist'], ['profile', 'Settings'], ['settings', 'Settings'], ['mix', 'Similar tracks'], ['history', 'Recently played']]);
+const viewTitles = new Map([['home', '˹ Vixie ˼ ♪'], ['search', 'Search'], ['queue', 'Queue'], ['library', 'Library'], ['playlist', 'Playlist'], ['music-collection', 'Collection'], ['artists', 'Artists'], ['artist', 'Artist'], ['profile', 'Settings'], ['settings', 'Settings'], ['mix', 'Similar tracks'], ['history', 'Recently played']]);
 const settingsTitles = new Map([['account', 'Account'], ['playback', 'Playback'], ['appearance', 'Appearance'], ['room', 'Room settings'], ['partner', 'Partner access']]);
 let settingsSection = 'playback';
 
@@ -265,12 +265,12 @@ function navigate(view, {focus = true} = {}) {
 
 function renderPageTitle() {
     if (state.view === 'home') {
-        const dynamicName = typeof state.botProfile?.name === 'string' && state.botProfile.name.trim() ? state.botProfile.name.trim() : '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
+        const dynamicName = typeof state.botProfile?.name === 'string' && state.botProfile.name.trim() ? state.botProfile.name.trim() : '˹ Vixie ˼ ♪';
         text('page-title', dynamicName);
         return;
     }
     const title = state.view === 'settings' ? settingsTitles.get(settingsSection) : state.view === 'playlist' ? selectedPlaylist()?.name : viewTitles.get(state.view);
-    text('page-title', title || '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
+    text('page-title', title || '˹ Vixie ˼ ♪');
 }
 
 function updateBackButton() {
@@ -615,7 +615,7 @@ function renderRoom() {
     dom['home-requester'].hidden = !track;
     dom['home-track-status'].parentElement.hidden = !track;
     text('home-track-status', track ? track.ready === false ? 'Preparing…' : isPlaying ? 'Playing' : 'Paused' : '');
-    text('home-track-title', track?.title || '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
+    text('home-track-title', track?.title || '˹ Vixie ˼ ♪');
     text('home-track-artist', track?.artist || (track ? 'Music' : 'Your sound. Your world.\nDiscover a soundtrack for every moment.'));
     text('home-requester', track ? `by ${track.user || 'a listener'}` : '');
     dom['home-requester'].title = track ? `Requested by ${track.user || 'a listener'}` : '';

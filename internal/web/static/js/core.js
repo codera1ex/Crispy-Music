@@ -160,7 +160,7 @@ export async function musicAPI(path, options = {}) {
         ...options,
         headers: {'X-Telegram-Init-Data': launch.initData, ...(options.body ? {'Content-Type': 'application/json'} : {})}
     });
-    if (!response.ok) throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to browse music.' : 'YouTube Music is unavailable. Try again.');
+    if (!response.ok) throw new Error(response.status === 401 ? 'Open ˹ Vixie ˼ ♪ in Telegram to browse music.' : 'YouTube Music is unavailable. Try again.');
     return response.json();
 }
 
@@ -332,7 +332,7 @@ export async function searchAPI(query, signal) {
                 throw new Error(forbidden.error || 'Join our channel first to search music.');
             }
         }
-        throw new Error(response.status === 401 ? 'Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram to search music.' : 'Search is unavailable. Try again.');
+        throw new Error(response.status === 401 ? 'Open ˹ Vixie ˼ ♪ in Telegram to search music.' : 'Search is unavailable. Try again.');
     }
     const data = await response.json();
     if (data.error) throw new Error(data.error);

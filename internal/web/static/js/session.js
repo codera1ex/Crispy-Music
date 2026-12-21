@@ -140,19 +140,19 @@ export function createSessionScreen({startListening}) {
             title: 'Refresh your\nTelegram session.',
             description: 'Your session signature expired. Tap a fresh room button inside Telegram to reconnect.',
             status: 'Session expired',
-            steps: ['Switch back to your Telegram chat.', 'Launch a fresh player button from ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.']
+            steps: ['Switch back to your Telegram chat.', 'Launch a fresh player button from ˹ Vixie ˼ ♪.']
         },
         private_room_owner_required: {
             title: 'Someone else’s\npersonal deck.',
-            description: 'Personal soundstages are tied to the account that created them. Launch yours straight from DM with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.',
+            description: 'Personal soundstages are tied to the account that created them. Launch yours straight from DM with ˹ Vixie ˼ ♪.',
             status: 'Personal session',
-            steps: ['Open your DM chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player to open your own deck.']
+            steps: ['Open your DM chat with ˹ Vixie ˼ ♪.', 'Send /player to open your own deck.']
         },
         invalid_room_identity: {
             title: 'Open your\nsoundstage.',
-            description: 'Launch ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ straight from a group card or bot DM button.',
+            description: 'Launch ˹ Vixie ˼ ♪ straight from a group card or bot DM button.',
             status: 'Room link needed',
-            steps: ['Visit your group or DM chat with ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪.', 'Send /player and tap its studio button.']
+            steps: ['Visit your group or DM chat with ˹ Vixie ˼ ♪.', 'Send /player and tap its studio button.']
         },
         signed_room_mismatch: {
             title: 'Grab a fresh\nroom button.',
@@ -162,9 +162,9 @@ export function createSessionScreen({startListening}) {
         },
         telegram_required: {
             title: 'Built for live\nTelegram vibes.',
-            description: '˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ decks run inside Telegram. Tap the player button from your group or bot DM to step in.',
+            description: '˹ Vixie ˼ ♪ decks run inside Telegram. Tap the player button from your group or bot DM to step in.',
             status: 'Launch in Telegram',
-            steps: ['Open ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪ in Telegram.', 'Send /player and launch the room card.']
+            steps: ['Open ˹ Vixie ˼ ♪ in Telegram.', 'Send /player and launch the room card.']
         },
         session_in_use: {
             title: 'Active on\nanother screen.',
@@ -280,10 +280,10 @@ export function createSessionScreen({startListening}) {
         steps.hidden = !view.steps;
         primary.hidden = passwordRequired;
         primary.disabled = code === 'connecting';
-        primaryLabel.textContent = code === 'connecting' ? 'Tuning in…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪');
+        primaryLabel.textContent = code === 'connecting' ? 'Tuning in…' : view.action || view.retry || (platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹ Vixie ˼ ♪');
         primaryIcon.setAttribute('href', `/static/assets/icons.svg?v=90#${view.retry ? 'restart' : view.action ? 'volume' : 'logout'}`);
         secondary.hidden = !view.retry && !view.action && !passwordRequired;
-        secondary.textContent = platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹𝖬𝖾𝗅𝗈𝖽𝗒˼ ✘ ˹𝖬𝗎𝗌𝗂𝖼˼ ♪';
+        secondary.textContent = platform.isTelegramWebApp ? 'Return to Telegram' : 'Back to ˹ Vixie ˼ ♪';
         hint.hidden = true;
         screen.hidden = false;
         app.hidden = true;

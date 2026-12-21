@@ -42,7 +42,7 @@ func cleanTitle(title string) string {
 func cleanArtist(channel string) string {
 	channel = strings.TrimSpace(channel)
 	if channel == "" {
-		return "Melody Studio"
+		return "Vixie Studio"
 	}
 	runes := []rune(channel)
 	if len(runes) > 24 {
@@ -53,7 +53,7 @@ func cleanArtist(channel string) string {
 
 func richPlayerRow(webAppURL string) string {
 	return fmt.Sprintf(
-		"<tg-button-row><tg-button type='url' url='%s' style='primary'>🎧 Open Melody Player</tg-button></tg-button-row>",
+		"<tg-button-row><tg-button type='url' url='%s' style='primary'>🎧 Open Vixie Player</tg-button></tg-button-row>",
 		html.EscapeString(webAppURL),
 	)
 }
@@ -70,7 +70,7 @@ func richQueueControls(trackID string, userID int64, webAppURL string) string {
 }
 
 func richStartBotRow() string {
-	return "<tg-button-row><tg-button type='callback_data' data='play_unblock' style='primary'>✨ Activate Melody Music</tg-button></tg-button-row>"
+	return "<tg-button-row><tg-button type='callback_data' data='play_unblock' style='primary'>✨ Activate Vixie Music</tg-button></tg-button-row>"
 }
 
 func inlineResultMarkup(trackID string, userID int64, webAppURL string) *td.ReplyMarkupInlineKeyboard {
@@ -78,7 +78,7 @@ func inlineResultMarkup(trackID string, userID int64, webAppURL string) *td.Repl
 		Rows: [][]td.InlineKeyboardButton{
 			{
 				{
-					Text: "🎧 Open Melody Player",
+					Text: "🎧 Open Vixie Player",
 					Type: &td.InlineKeyboardButtonTypeUrl{
 						Url: webAppURL,
 					},
@@ -111,7 +111,7 @@ func buildNowStreamingRich(title, artist, trackURL, duration, webAppURL string) 
 	}
 
 	return fmt.Sprintf(
-		"<blockquote>✦ <b>MELODY MUSIC</b> · <code>LIVE</code><br/>🎵 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code></blockquote>%s",
+		"<blockquote>✦ <b>VIXIE MUSIC</b> · <code>LIVE</code><br/>🎵 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code></blockquote>%s",
 		html.EscapeString(trackURL),
 		html.EscapeString(cleanTitle(title)),
 		html.EscapeString(cleanArtist(artist)),
@@ -126,7 +126,7 @@ func buildQueueRich(queuePos int, title, artist, trackURL, duration, trackID str
 	}
 
 	return fmt.Sprintf(
-		"<blockquote>✦ <b>MELODY QUEUE</b> · <code>#%d</code><br/>🎶 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code><br/>📌 <i>Queued in your live session</i></blockquote>%s",
+		"<blockquote>✦ <b>VIXIE QUEUE</b> · <code>#%d</code><br/>🎶 <b><a href='%s'>%s</a></b><br/>👤 <i>%s</i> · ⏱ <code>%s</code><br/>📌 <i>Queued in your live session</i></blockquote>%s",
 		queuePos,
 		html.EscapeString(trackURL),
 		html.EscapeString(cleanTitle(title)),
@@ -146,7 +146,7 @@ func buildStatusCardRich(tag, title, subtitle, webAppURL string, showStart bool)
 	}
 
 	return fmt.Sprintf(
-		"<blockquote>✦ <b>MELODY MUSIC</b> · <code>%s</code><br/>✨ <b>%s</b><br/><i>%s</i></blockquote>%s",
+		"<blockquote>✦ <b>VIXIE MUSIC</b> · <code>%s</code><br/>✨ <b>%s</b><br/><i>%s</i></blockquote>%s",
 		html.EscapeString(tag),
 		title,
 		subtitle,
@@ -190,7 +190,7 @@ func inlineQueryHandler(c *td.Client, u *td.UpdateNewInlineQuery) error {
 		return u.Answer(c, []td.InputInlineQueryResult{
 			&td.InputInlineQueryResultArticle{
 				Id:          "search_prompt",
-				Title:       "✦ Search on Melody Music",
+				Title:       "✦ Search on Vixie Music",
 				Description: "Type any song, artist, or link to queue & play",
 				InputMessageContent: &td.InputMessageRichMessage{
 					Message: &td.InputRichMessage{
@@ -408,7 +408,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 
 	c.Logger.Debug("handleInlinePlay started", "userId", userID, "trackID", trackID, "inlineMsgID", inlineMsgID)
 
-	updater, err := c.SendMessage(userID, "✦ <b>MELODY MUSIC</b> · <i>Syncing your queue &amp; playback…</i>", &td.SendMessageOpts{
+	updater, err := c.SendMessage(userID, "✦ <b>VIXIE MUSIC</b> · <i>Syncing your queue &amp; playback…</i>", &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})
