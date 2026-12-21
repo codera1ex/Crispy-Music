@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	channelDownloadTimeout = 20 * time.Second
+	channelDownloadTimeout = 4 * time.Second
 	defaultUploadInterval  = 1500 * time.Millisecond
 	uploadQueueCapacity    = 64
 )

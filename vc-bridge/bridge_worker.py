@@ -50,6 +50,7 @@ def serialized_playback(fn):
                 if fence is None or fence[:2] < current[:2] or (
                     fence[:2] == current[:2] and fence[2] != current[2]
                 ):
+                    logger.warning("STALE_PLAYBACK chat_id=%s op=%s current=%s incoming=%s", chat_id, fn.__name__, current, fence)
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
                 if fn.__name__ != "play" and fence != current:
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)

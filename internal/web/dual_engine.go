@@ -296,6 +296,19 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 		req.InviteLink = groupInviteResolver(bot, req.ChatID)
 	}
 	acc, playErr := pool.PlayWithFailover(ctx, req, nil)
+	if playErr != nil && strings.Contains(playErr.Error(), "STALE_PLAYBACK") && ctx.Err() == nil {
+		refCtx, cancelRef := context.WithTimeout(ctx, 3*time.Second)
+		if doc, _, curErr := session.Default().Current(refCtx, req.ChatID); curErr == nil && doc != nil && doc.LeaseToken != "" {
+			slog.Warn("[VCFence] Retrying playback with refreshed lease fence", "chat_id", req.ChatID, "track_id", req.TrackID, "version", doc.Version)
+			retryCtx := assistant.WithPlaybackFence(ctx, doc.LeaseToken, doc.Version, 0)
+			retryAcc, retryErr := pool.PlayWithFailover(retryCtx, req, nil)
+			if retryAcc != nil {
+				acc = retryAcc
+			}
+			playErr = retryErr
+		}
+		cancelRef()
+	}
 	if playErr == nil || !isInviteRetryableError(playErr) {
 		return acc, playErr
 	}
