@@ -448,7 +448,7 @@ func pingHandler(c *td.Client, m *td.Message) error {
 		html.EscapeString(disk),
 	)
 
-	_, err = msg.EditText(c, response, &td.EditMessageTextOpts{
+	_, err = EditHTML(msg, c, response, &td.EditMessageTextOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: pingKeyboard(),
 	})
@@ -554,7 +554,7 @@ func buildGroupStartRichHTML(banner, botName, uptime string) string {
 func sendStartBannerMessage(c *td.Client, chatID int64, banner, captionHTML, richHTML string, markup td.ReplyMarkup) error {
 	if banner != "" && isAnimatedBanner(banner) {
 		_, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     captionHTML,
+			Caption:     ApplyEmojiCaption(captionHTML),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
@@ -565,7 +565,7 @@ func sendStartBannerMessage(c *td.Client, chatID int64, banner, captionHTML, ric
 
 	if banner != "" {
 		_, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     captionHTML,
+			Caption:     ApplyEmojiCaption(captionHTML),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,

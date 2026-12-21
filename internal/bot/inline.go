@@ -445,7 +445,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 			} else if searchRes, err := wrapper.Search(); err == nil && len(searchRes.Results) > 0 {
 				track = searchRes.Results[0]
 			} else {
-				if _, editErr := updater.EditText(c, "Track not found.", nil); editErr != nil {
+				if _, editErr := EditHTML(updater, c, "Track not found.", nil); editErr != nil {
 					c.Logger.Warn("Failed to edit PM text", "error", editErr)
 				}
 
@@ -460,7 +460,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 		}
 
 		if config.SongDurationLimit > 0 && track.Duration > config.SongDurationLimit {
-			if _, editErr := updater.EditText(c, fmt.Sprintf("Sorry, track exceeds max duration of %d minutes.", config.SongDurationLimit/60), nil); editErr != nil {
+			if _, editErr := EditHTML(updater, c, fmt.Sprintf("Sorry, track exceeds max duration of %d minutes.", config.SongDurationLimit/60), nil); editErr != nil {
 				c.Logger.Warn("Failed to edit PM text", "error", editErr)
 			}
 			if inlineMsgID != "" {
@@ -479,7 +479,7 @@ func handleInlinePlay(c *td.Client, inlineMsgID string, userID int64, trackID st
 		}
 
 		if _track := room.ChatCache.GetTrackIfExists(userID, track.Id); _track != nil {
-			if _, editErr := updater.EditText(c, "Track already in queue or playing.", nil); editErr != nil {
+			if _, editErr := EditHTML(updater, c, "Track already in queue or playing.", nil); editErr != nil {
 				c.Logger.Warn("Failed to edit PM text", "error", editErr)
 			}
 

@@ -199,7 +199,7 @@ func (d *tdMafiaDispatcher) SendGroupMessage(chatID int64, htmlText string, keyb
 	)
 	if bannerPath := mafiaBannerPath(bannerName); bannerPath != "" {
 		msg, err = d.client.SendPhoto(chatID, gotdbot.InputFileLocal{Path: bannerPath}, &gotdbot.SendPhotoOpts{
-			Caption:     formattedText,
+			Caption:     ApplyEmojiCaption(formattedText),
 			ParseMode:   "HTML",
 			ReplyMarkup: tdKB,
 		})

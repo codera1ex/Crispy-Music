@@ -345,7 +345,7 @@ func gridCommandHandler(c *gotdbot.Client, m *gotdbot.Message) error {
 		if tmpPath, pngErr := writeWordGridTempPNG(snap); pngErr == nil {
 			defer os.Remove(tmpPath)
 			msg, sendErr = c.SendPhoto(chatID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
-				Caption:     caption,
+				Caption:     ApplyEmojiCaption(caption),
 				ParseMode:   "HTML",
 				Width:       960,
 				Height:      960,
@@ -416,7 +416,7 @@ func startWordGridRound(c *gotdbot.Client, chatID, starterID, replyToMsgID int64
 	if tmpPath, pngErr := writeWordGridTempPNG(gameSummary); pngErr == nil {
 		defer os.Remove(tmpPath)
 		msg, sendErr = c.SendPhoto(chatID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.SendPhotoOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       960,
 			Height:      960,
@@ -950,7 +950,7 @@ func editWordGridBoardMedia(c *gotdbot.Client, summary *games.RoundSummary, keep
 	defer os.Remove(tmpPath)
 
 	_, err = c.EditMessagePhoto(summary.ChatID, summary.BoardMessageID, gotdbot.InputFileLocal{Path: tmpPath}, &gotdbot.EditMessagePhotoOpts{
-		Caption:     caption,
+		Caption:     ApplyEmojiCaption(caption),
 		ParseMode:   "HTML",
 		ReplyMarkup: markup,
 	})

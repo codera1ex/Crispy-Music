@@ -757,7 +757,7 @@ func sendPlayGuideCard(c *td.Client, m *td.Message) error {
 	banner := ensureSingleAnimatedBanner("play_guide.png")
 	if banner != "" && isAnimatedBanner(banner) {
 		if _, err := c.SendAnimation(m.ChatId, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
@@ -769,7 +769,7 @@ func sendPlayGuideCard(c *td.Client, m *td.Message) error {
 
 	if banner != "" {
 		if _, err := c.SendPhoto(m.ChatId, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
@@ -1142,7 +1142,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 
 	if banner := resolvePlayingPhotoBanner(); banner != "" {
 		sentMsg, sendErr = c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,

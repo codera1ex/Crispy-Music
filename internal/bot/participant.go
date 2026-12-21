@@ -267,14 +267,14 @@ func sendGroupWelcomeCard(client *gotdbot.Client, chatID int64) {
 	banner := resolvePlayingPhotoBanner()
 	if banner != "" && isAnimatedBanner(banner) {
 		if _, err := client.SendAnimation(chatID, bannerInputFile(banner), &gotdbot.SendAnimationOpts{
-			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
+			Caption: ApplyEmojiCaption(caption), ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
 		}); err == nil {
 			return
 		}
 	}
 	if banner != "" {
 		if _, err := client.SendPhoto(chatID, bannerInputFile(banner), &gotdbot.SendPhotoOpts{
-			Caption: caption, ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
+			Caption: ApplyEmojiCaption(caption), ParseMode: "HTML", Width: bannerWidth, Height: bannerHeight, ReplyMarkup: markup,
 		}); err == nil {
 			return
 		}

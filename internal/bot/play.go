@@ -99,7 +99,7 @@ func startDownloadProgress(c *td.Client, updater *td.Message, trackID string) fu
 					speedText = formatBytesRate(float64(size) / elapsed.Seconds())
 				}
 				text := fmt.Sprintf("📥 <b>Preparing your track...</b>\n\n<pre>Progress : %s\nSpeed    : %s\nEta      : --:--\nElapsed  : %ds</pre>", progText, speedText, elapsedSec)
-				_, _ = updater.EditText(c, text, &td.EditMessageTextOpts{ParseMode: "HTML"})
+				_, _ = EditHTML(updater, c, text, &td.EditMessageTextOpts{ParseMode: "HTML"})
 			}
 		}
 	}()
@@ -114,7 +114,7 @@ func startDownloadProgress(c *td.Client, updater *td.Message, trackID string) fu
 
 func replyOrEditHTML(c *td.Client, m, updater *td.Message, text string, markup td.ReplyMarkup) (*td.Message, error) {
 	if updater != nil && updater.Id != 0 {
-		edited, err := updater.EditText(c, text, &td.EditMessageTextOpts{
+		edited, err := EditHTML(updater, c, text, &td.EditMessageTextOpts{
 			ParseMode:             "HTML",
 			DisableWebPagePreview: true,
 			ReplyMarkup:           markup,
@@ -528,7 +528,7 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 		}
 		msgText := formatVCStartError(err)
 		if updater != nil && updater.Id != 0 {
-			_, _ = updater.EditText(c, msgText, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
+			_, _ = EditHTML(updater, c, msgText, &td.EditMessageTextOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
 		} else {
 			_, _ = SendHTML(c, chatId, msgText, &td.SendMessageOpts{ParseMode: "HTML", DisableWebPagePreview: true, ReplyMarkup: closeOnlyKeyboard()})
 		}

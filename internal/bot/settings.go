@@ -247,7 +247,7 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 
 	if banner != "" && isAnimatedBanner(banner) {
 		if _, err := c.SendAnimation(chatID, bannerInputFile(banner), &td.SendAnimationOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
@@ -259,7 +259,7 @@ func settingsHandler(c *td.Client, m *td.Message) error {
 
 	if banner != "" {
 		if _, err := c.SendPhoto(chatID, bannerInputFile(banner), &td.SendPhotoOpts{
-			Caption:     caption,
+			Caption:     ApplyEmojiCaption(caption),
 			ParseMode:   "HTML",
 			Width:       bannerWidth,
 			Height:      bannerHeight,
