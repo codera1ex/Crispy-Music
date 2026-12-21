@@ -24,6 +24,19 @@
     auditEntries: [],
     auditNextBefore: "",
   };
+  let activeReadController = null;
+  let readGeneration = 0;
+
+  function beginRead() {
+    activeReadController?.abort();
+    const controller = new AbortController();
+    activeReadController = controller;
+    return { controller, generation: ++readGeneration };
+  }
+
+  function isCurrentRead(request, tab) {
+    return request.generation === readGeneration && state.tab === tab && !request.controller.signal.aborted;
+  }
 
   function getInitData() {
     return tg && tg.initData ? tg.initData : "";
@@ -70,7 +83,7 @@
     return `${s}s`;
   }
 
-  async function apiGet(path) {
+  async function apiGet(path, signal) {
     const initData = getInitData();
     if (!initData) {
       showAuthError(
@@ -82,6 +95,7 @@
 
     const res = await fetch(path, {
       method: "GET",
+      signal,
       headers: {
         "X-Telegram-Init-Data": initData,
       },
@@ -477,46 +491,59 @@
     }).join("");
   }
 
-  async function loadAudit(append) {
+  async function loadAudit(append, request = beginRead()) {
+    const tab = state.tab;
     const qs = new URLSearchParams({ limit: "50" });
     if (state.auditAction) qs.set("action", state.auditAction);
     if (state.auditStatus) qs.set("status", state.auditStatus);
     if (state.auditActorId) qs.set("actor_id", state.auditActorId);
     if (state.auditQuery) qs.set("q", state.auditQuery);
     if (append && state.auditNextBefore) qs.set("before", state.auditNextBefore);
-    const data = await apiGet(`/api/admin/audit?${qs.toString()}`);
-    renderAudit(data, append);
+    try {
+      const data = await apiGet(`/api/admin/audit?${qs.toString()}`, request.controller.signal);
+      if (!isCurrentRead(request, tab)) return;
+      renderAudit(data, append);
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+    }
   }
 
   async function loadCurrentTab() {
+    const request = beginRead();
+    const tab = state.tab;
     const refreshBtn = document.getElementById("refresh-btn");
     if (refreshBtn) {
       refreshBtn.disabled = true;
       refreshBtn.classList.add("is-loading");
     }
     try {
-      if (state.tab === "overview") {
-        const data = await apiGet("/api/admin/overview");
+      if (tab === "overview") {
+        const data = await apiGet("/api/admin/overview", request.controller.signal);
+        if (!isCurrentRead(request, tab)) return;
         renderOverview(data);
-      } else if (state.tab === "ops") {
-        const data = await apiGet("/api/admin/ops/snapshot");
+      } else if (tab === "ops") {
+        const data = await apiGet("/api/admin/ops/snapshot", request.controller.signal);
+        if (!isCurrentRead(request, tab)) return;
         renderOps(data);
-      } else if (state.tab === "controls") {
-        const data = await apiGet("/api/admin/controls/state");
+      } else if (tab === "controls") {
+        const data = await apiGet("/api/admin/controls/state", request.controller.signal);
+        if (!isCurrentRead(request, tab)) return;
         renderControlsState(data);
-      } else if (state.tab === "audit") {
-        await loadAudit(false);
-      } else if (state.tab === "errors") {
-        const data = await apiGet(`/api/admin/errors?limit=100&level=${encodeURIComponent(state.errorLevel)}`);
+      } else if (tab === "audit") {
+        await loadAudit(false, request);
+      } else if (tab === "errors") {
+        const data = await apiGet(`/api/admin/errors?limit=100&level=${encodeURIComponent(state.errorLevel)}`, request.controller.signal);
+        if (!isCurrentRead(request, tab)) return;
         renderErrors(data);
-      } else if (state.tab === "chats") {
+      } else if (tab === "chats") {
         const q = encodeURIComponent(state.chatsQuery);
-        const data = await apiGet(`/api/admin/chats?page=${state.chatsPage}&limit=${state.chatsLimit}&q=${q}`);
+        const data = await apiGet(`/api/admin/chats?page=${state.chatsPage}&limit=${state.chatsLimit}&q=${q}`, request.controller.signal);
+        if (!isCurrentRead(request, tab)) return;
         renderChats(data);
       }
     } catch (_) {
     } finally {
-      if (refreshBtn) {
+      if (refreshBtn && isCurrentRead(request, tab)) {
         refreshBtn.disabled = false;
         refreshBtn.classList.remove("is-loading");
       }
