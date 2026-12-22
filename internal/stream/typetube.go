@@ -511,15 +511,28 @@ func tryTypeTubeResolve(videoIDOrURL string) (*utils.GetUrlTrack, bool) {
 }
 
 func tryTypeTubeDownload(videoID string) (string, bool) {
+	return tryTypeTubeDownloadCtx(context.Background(), videoID)
+}
+
+func tryTypeTubeDownloadCtx(parent context.Context, videoID string) (string, bool) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return "", false
+	}
 	if !typeTubeEnabled() || typeTubeMetaCooldown.active() || strings.TrimSpace(videoID) == "" {
 		return "", false
 	}
 	if inCooldown, _ := isTypeTubeDownloadInCooldown(); inCooldown {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), typeTubeDownloadTimeout)
+	ctx, cancel := context.WithTimeout(parent, typeTubeDownloadTimeout)
 	defer cancel()
 	path, err := currentTypeTube().DownloadAudio(ctx, videoID, config.DownloadsDir)
+	if errors.Is(err, context.Canceled) || parent.Err() != nil {
+		return "", false
+	}
 	typeTubeMetaCooldown.record(errors.Is(err, errTypeTubeUpstreamRejected))
 	recordTypeTubeStreamResult(err)
 	if err != nil || path == "" {

@@ -296,32 +296,51 @@ func (y *youTubeData) getTrack() (*utils.TrackInfo, error) {
 
 // downloadTrack handles the download of a track from YouTube.
 func (y *youTubeData) downloadTrack(info *utils.TrackInfo, video bool) (string, error) {
+	return y.downloadTrackCtx(context.Background(), info, video)
+}
+
+func (y *youTubeData) downloadTrackCtx(ctx context.Context, info *utils.TrackInfo, video bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if !video && info.CdnURL != "" {
 		return info.CdnURL, nil
 	}
-
 	if !video {
 		ttStart := time.Now()
-		if filePath, ok := tryTypeTubeDownload(info.Id); ok {
+		if filePath, ok := tryTypeTubeDownloadCtx(ctx, info.Id); ok {
 			slog.Info("[Download] Tier succeeded", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 			return filePath, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		slog.Debug("[Download] Tier skipped/failed", "tier", "typetube", "video_id", info.Id, "elapsed_ms", time.Since(ttStart).Milliseconds())
 	}
-
 	if !video && y.ApiUrl != "" && y.APIKey != "" {
 		apiStart := time.Now()
-		filePath, err := y.downloadWithApi(info.Id, video)
+		filePath, err := y.downloadWithApiCtx(ctx, info.Id, video)
 		if err == nil && filePath != "" {
 			slog.Info("[Download] Tier succeeded", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds())
 			return filePath, nil
 		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		slog.Warn("[Download] API download failed", "tier", "api", "video_id", info.Id, "elapsed_ms", time.Since(apiStart).Milliseconds(), "error", err)
 	}
-
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	ytStart := time.Now()
-	filePath, err := y.downloadWithYtDlp(info.Id, video)
+	filePath, err := y.downloadWithYtDlpCtx(ctx, info.Id, video)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		slog.Warn("[Download] yt-dlp download failed", "tier", "ytdlp", "video_id", info.Id, "elapsed_ms", time.Since(ytStart).Milliseconds(), "error", err)
 		return "", err
 	}
@@ -377,19 +396,28 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 
 // downloadWithYtDlp downloads media from YouTube using the yt-dlp command-line tool.
 func (y *youTubeData) downloadWithYtDlp(videoID string, video bool) (string, error) {
+	return y.downloadWithYtDlpCtx(context.Background(), videoID, video)
+}
+
+func (y *youTubeData) downloadWithYtDlpCtx(parent context.Context, videoID string, video bool) (string, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return "", err
+	}
 	if videoID == "" {
 		return "", errors.New("videoID is empty")
 	}
-
 	ytdlpParams, cookieFile := y.buildYtdlpParams(videoID, video)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-
 	cmd := exec.CommandContext(ctx, ytdlpParams[0], ytdlpParams[1:]...)
-
 	output, err := cmd.Output()
 	if err != nil {
+		if parent.Err() != nil {
+			return "", parent.Err()
+		}
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			stderr := string(exitErr.Stderr)
 			if strings.Contains(stderr, "Sign in to confirm you're not a bot") || strings.Contains(stderr, "cookies are no longer valid") {
@@ -436,14 +464,26 @@ func (y *youTubeData) getCookieFile() string {
 }
 
 // downloadWithApi downloads a track using the external API.
-func (y *youTubeData) downloadWithApi(videoID string, _ bool) (string, error) {
+func (y *youTubeData) downloadWithApi(videoID string, video bool) (string, error) {
+	return y.downloadWithApiCtx(context.Background(), videoID, video)
+}
+
+func (y *youTubeData) downloadWithApiCtx(ctx context.Context, videoID string, _ bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	videoUrl := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 	api := newApiData(videoUrl)
 	track, err := api.getTrackCached()
 	if err != nil {
 		return "", err
 	}
-
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	return processDownload(track)
 }
 

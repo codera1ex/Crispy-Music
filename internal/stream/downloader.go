@@ -117,6 +117,8 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 					cacheCh <- outcome{path: p}
 				}
 			}()
+			upstreamCtx, cancelUpstream := context.WithCancel(context.Background())
+			defer cancelUpstream()
 			var upstreamCh chan outcome
 			var timer *time.Timer
 			var timerCh <-chan time.Time
@@ -132,7 +134,7 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 					if DlBot != nil {
 						dlBot = DlBot
 					}
-					p, e := upstreamDownloader(cached, dlBot)
+					p, e := upstreamDownloaderCtx(upstreamCtx, cached, dlBot)
 					upstreamCh <- outcome{path: p, err: e}
 				}()
 			}
@@ -145,6 +147,7 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 					cacheCh = nil
 					if winner.err == nil && winner.path != "" {
 						cancelCache()
+						cancelUpstream()
 						if timer != nil {
 							timer.Stop()
 						}
@@ -215,7 +218,7 @@ func dlCachedTrackOnce(cached *utils.PlayerCache, bot *td.Client, message *td.Me
 		if DlBot != nil {
 			dlBot = DlBot
 		}
-		path, err = upstreamDownloader(cached, dlBot)
+		path, err = upstreamDownloaderCtx(context.Background(), cached, dlBot)
 		freshUpstream = err == nil && path != "" && !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://")
 	}
 
@@ -266,39 +269,57 @@ func ValidPlaybackURL(platform, raw string) bool {
 	return ok && pattern.MatchString(raw)
 }
 
-var upstreamDownloader = downloadViaWrapper
+var (
+	upstreamDownloader    = downloadViaWrapper
+	upstreamDownloaderCtx = downloadViaWrapperCtx
+)
 
-// SetUpstreamDownloaderForTest swaps the upstream extractor/downloader for unit tests.
+// SetUpstreamDownloaderForTest overrides the upstream download function for unit tests.
 func SetUpstreamDownloaderForTest(fn func(*utils.PlayerCache, *td.Client) (string, error)) func() {
-	prev := upstreamDownloader
+	prev, prevCtx := upstreamDownloader, upstreamDownloaderCtx
 	if fn == nil {
-		upstreamDownloader = downloadViaWrapper
+		upstreamDownloader, upstreamDownloaderCtx = downloadViaWrapper, downloadViaWrapperCtx
 	} else {
 		upstreamDownloader = fn
+		upstreamDownloaderCtx = func(_ context.Context, c *utils.PlayerCache, b *td.Client) (string, error) {
+			return fn(c, b)
+		}
 	}
-	return func() { upstreamDownloader = prev }
+	return func() { upstreamDownloader, upstreamDownloaderCtx = prev, prevCtx }
 }
 
 func downloadViaWrapper(cached *utils.PlayerCache, dlBot *td.Client) (string, error) {
+	return downloadViaWrapperCtx(context.Background(), cached, dlBot)
+}
+
+func downloadViaWrapperCtx(ctx context.Context, cached *utils.PlayerCache, dlBot *td.Client) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	wrapper := NewDlWrapper(cached.URL)
 	if !wrapper.IsValid() {
 		return "", fmt.Errorf("invalid cached URL: %s", cached.URL)
 	}
-
 	track, err := wrapper.GetTrack()
 	if err != nil {
 		return "", fmt.Errorf("get track info: %w", err)
 	}
-
-	path, err := wrapper.DownloadTrack(track, cached.IsVideo)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	path, err := wrapper.DownloadTrackCtx(ctx, track, cached.IsVideo)
 	if err != nil {
 		return "", err
 	}
-
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if utils.TelegramMessageRegex.MatchString(path) {
 		return downloadFromTelegramMessage(dlBot, path)
 	}
-
 	return path, nil
 }
 

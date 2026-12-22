@@ -104,7 +104,25 @@ func (d *DlWrapper) GetTrack() (*utils.TrackInfo, error) {
 
 // DownloadTrack downloads a track by delegating the call to the wrapped service.
 // It returns the file path of the downloaded track or an error if the download fails.
+type ctxDownloadService interface {
+	downloadTrackCtx(ctx context.Context, trackInfo *utils.TrackInfo, video bool) (string, error)
+}
+
 func (d *DlWrapper) DownloadTrack(info *utils.TrackInfo, video bool) (string, error) {
+	return d.service.downloadTrack(info, video)
+}
+
+// DownloadTrackCtx propagates cancellation across download tiers.
+func (d *DlWrapper) DownloadTrackCtx(ctx context.Context, info *utils.TrackInfo, video bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if cs, ok := d.service.(ctxDownloadService); ok {
+		return cs.downloadTrackCtx(ctx, info, video)
+	}
 	return d.service.downloadTrack(info, video)
 }
 
