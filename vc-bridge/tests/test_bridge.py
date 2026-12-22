@@ -874,4 +874,144 @@ def test_assistant_muted_only_when_muted_by_admin() -> None:
         assert asyncio.run(app.state.worker._inspect_vc_participants(pool.get("assistant-1"), -100123456)) == (1, True)
 
 
+@pytest.mark.asyncio
+async def test_pytgcalls_cleanup_flag_cache_reuses_probe_and_skips_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pytgcalls.ffmpeg as ffmpeg_mod
+    import pytgcalls.types.stream.media_stream as media_stream_mod
+    import pytgcalls_patch
 
+    monkeypatch.setattr(pytgcalls_patch, "_SUPPORTED_CACHE", {})
+    monkeypatch.setattr(pytgcalls_patch, "_CACHE_LOCKS", {})
+    monkeypatch.setattr(pytgcalls_patch, "_PATCHED", False)
+    monkeypatch.setattr(ffmpeg_mod, "cleanup_commands", ffmpeg_mod.cleanup_commands)
+    monkeypatch.setattr(media_stream_mod, "cleanup_commands", media_stream_mod.cleanup_commands)
+
+    probes = 0
+
+    def fake_probe(binary: str, timeout: float = 15.0) -> frozenset[str]:
+        nonlocal probes
+        probes += 1
+        if probes == 1:
+            raise TimeoutError("ffmpeg -h full timed out")
+        return pytgcalls_patch.parse_supported_flags("  -f fmt\n  -ar rate\n")
+
+    monkeypatch.setattr(pytgcalls_patch, "_probe_binary_flags_sync", fake_probe)
+
+    with pytest.raises(TimeoutError):
+        await pytgcalls_patch.get_supported_flags("ffmpeg")
+    assert "ffmpeg" not in pytgcalls_patch._SUPPORTED_CACHE
+
+    flags1 = await pytgcalls_patch.get_supported_flags("ffmpeg")
+    flags2 = await pytgcalls_patch.get_supported_flags("ffmpeg")
+    assert flags1 == flags2
+    assert probes == 2
+
+    filtered = pytgcalls_patch.filter_commands(
+        ["ffmpeg", "-i", "/tmp/a.mp3", "-bogus", "val", "-f", "s16le", "-ar", "48000", "-1"],
+        flags1,
+        blacklist=["-ar"],
+    )
+    assert filtered == ["ffmpeg", "-i", "/tmp/a.mp3", "-f", "s16le", "-1"]
+
+    assert pytgcalls_patch.install_pytgcalls_cleanup_cache() is True
+    assert ffmpeg_mod.cleanup_commands is media_stream_mod.cleanup_commands
+
+    cleaned = await ffmpeg_mod.cleanup_commands(["ffmpeg", "-i", "/tmp/b.mp3", "-unknown-flag", "123", "-f", "s16le"])
+    assert cleaned == ["ffmpeg", "-i", "/tmp/b.mp3", "-f", "s16le"]
+    assert probes == 2
+
+
+def test_play_does_not_retry_on_local_timeout_error() -> None:
+    class TimeoutCalls(FakeCalls):
+        def __init__(self) -> None:
+            super().__init__()
+            self.play_calls = 0
+
+        async def play(self, chat_id: int, media: object) -> None:
+            self.play_calls += 1
+            raise TimeoutError("ffmpeg cleanup timed out")
+
+    calls = TimeoutCalls()
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (FakeClient(self_id=9001), calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "assistantId": "assistant-1",
+                "chatId": -100123456,
+                "trackId": "trk-timeout",
+                "title": "Timeout Track",
+                "streamUrl": "https://example.com/track.mp3",
+                "duration": 180,
+            },
+        )
+        assert r.status_code == 504
+        assert r.json()["code"] == "TIMEOUT"
+        assert calls.play_calls == 1
+
+
+def test_play_retries_once_on_groupcall_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    import bridge_worker as bridge_worker_mod
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(bridge_worker_mod.asyncio, "sleep", _no_sleep)
+
+    class GroupCallRetryCalls(FakeCalls):
+        def __init__(self) -> None:
+            super().__init__()
+            self.play_calls = 0
+            self.leave_calls = 0
+
+        async def play(self, chat_id: int, media: object) -> None:
+            self.play_calls += 1
+            if self.play_calls == 1:
+                raise RuntimeError("GROUPCALL_INVALID")
+
+        async def leave_call(self, chat_id: int) -> None:
+            self.leave_calls += 1
+
+    calls = GroupCallRetryCalls()
+    pool = SessionPool(
+        api_id=12345,
+        api_hash="hash",
+        entries=[AssistantEntry(id="assistant-1", session_string="sess-1", user_id=9001)],
+        client_factory=lambda *_: (FakeClient(self_id=9001), calls),
+    )
+    app = create_app(
+        pool=pool,
+        webhook=WebhookEmitter("", token="tok"),
+        bridge_token="tok",
+        start_sessions_on_boot=False,
+    )
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/vc/play",
+            headers={"Authorization": "Bearer tok"},
+            json={
+                "assistantId": "assistant-1",
+                "chatId": -100123456,
+                "trackId": "trk-retry",
+                "title": "Retry Track",
+                "streamUrl": "https://example.com/track.mp3",
+                "duration": 180,
+            },
+        )
+        assert r.status_code == 200
+        assert calls.play_calls == 2
+        assert calls.leave_calls == 1
