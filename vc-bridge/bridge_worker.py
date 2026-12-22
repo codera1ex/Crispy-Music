@@ -560,7 +560,7 @@ class BridgeWorker:
                     )
                     await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
                     await _call_maybe_async(entry.calls.play, chat_id, media)
-                elif any(tok in upper_code or tok in upper_msg for tok in ("TELEGRAMSERVERERROR", "TELEGRAM_SERVER_ERROR", "ALREADY_JOINED", "GROUPCALL_INVALID", "TIMEOUT")):
+                elif not isinstance(play_exc, TimeoutError) and any(tok in upper_code or tok in upper_msg for tok in ("TELEGRAMSERVERERROR", "TELEGRAM_SERVER_ERROR", "ALREADY_JOINED", "GROUPCALL_INVALID")):
                     logger.exception(
                         "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; forcing clean leave_call and retrying once",
                         play_classified.code,

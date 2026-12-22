@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bridge_worker import BridgeError, BridgeWorker, WebhookEmitter, playback_fence
+from pytgcalls_patch import install_pytgcalls_cleanup_cache, prewarm_ffmpeg_flag_cache
 from session_pool import SessionPool
 
 logger = logging.getLogger("vc-bridge")
@@ -78,6 +79,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if start_sessions_on_boot:
+            install_pytgcalls_cleanup_cache()
+            await prewarm_ffmpeg_flag_cache()
             await resolved_pool.start_all(on_calls_created=worker.attach_handlers)
         try:
             yield

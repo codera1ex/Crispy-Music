@@ -16,6 +16,7 @@ services:
 
   vc-bridge:
     build: ./vc-bridge
+    init: true
     env_file: .env
     environment:
       BOT_CALLBACK_URL: ${BOT_CALLBACK_URL:-http://crispy-music:${PORT:-6060}/api/vc/events}
