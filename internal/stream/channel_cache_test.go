@@ -642,3 +642,14 @@ func TestTitleFallbackDurationRejectAndConservativeAliasing(t *testing.T) {
 		t.Fatal("expected compatible <=15s title+artist+version to allow cross-ID aliasing")
 	}
 }
+
+func TestCacheForwardTargetUsesCacheChannelSelfForward(t *testing.T) {
+	prevLogger := config.LoggerId
+	config.LoggerId = -1002664307340
+	defer func() { config.LoggerId = prevLogger }()
+
+	const cacheChannelID int64 = -1005686199439
+	if got := cacheForwardTargetChatID(cacheChannelID); got != cacheChannelID {
+		t.Fatalf("expected self-forward target %d (ignoring LoggerId=%d), got %d", cacheChannelID, config.LoggerId, got)
+	}
+}

@@ -123,33 +123,19 @@ var (
 		return p, nil
 	}
 	fetchChannelByForwardFn = func(_ context.Context, c *td.Client, channelID, messageID int64) (string, string, error) {
-		// Warm up TDLib chat state before forwarding from the private cache channel.
+		// Warm up TDLib chat state before self-forwarding inside the private cache channel.
 		if _, err := c.GetChat(channelID); err != nil {
 			slog.Warn("[CacheChannelFetch] GetChat source failed", "chat_id", channelID, "error", err)
 		}
 
-		targetChatID := config.LoggerId
-		if targetChatID == 0 {
-			targetChatID = channelID
-		}
-		if _, err := c.GetChat(targetChatID); err != nil {
-			slog.Warn("[CacheChannelFetch] GetChat target failed", "chat_id", targetChatID, "error", err)
-			targetChatID = channelID
-		}
+		targetChatID := cacheForwardTargetChatID(channelID)
 		readID := normalizedCacheMessageID(messageID)
 		if readID != messageID {
 			slog.Info("[CacheChannelFetch] normalized_message_id", "original", messageID, "normalized", readID)
 		}
 		fwd, err := c.ForwardMessages(targetChatID, channelID, []int64{readID}, nil)
-		if err != nil && readID != messageID {
+		if (err != nil || fwd == nil || len(fwd.Messages) == 0 || fwd.Messages[0].Id == 0) && readID != messageID {
 			fwd, err = c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
-		}
-		if err != nil && targetChatID != channelID {
-			targetChatID = channelID
-			fwd, err = c.ForwardMessages(targetChatID, channelID, []int64{readID}, nil)
-			if err != nil && readID != messageID {
-				fwd, err = c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
-			}
 		}
 		if err != nil {
 			return "", "", err
@@ -174,6 +160,13 @@ var (
 		return p, strings.TrimSpace(fwdMsg.RemoteFileID()), nil
 	}
 )
+
+// cacheForwardTargetChatID returns the destination chat for temporary cache-read forwards.
+// Always self-forward within the cache channel (followed by immediate DeleteMessages) so
+// DL_BOT_TOKEN never depends on LOGGER_ID membership or spams the logger channel.
+func cacheForwardTargetChatID(channelID int64) int64 {
+	return channelID
+}
 
 // SetChannelFetchHooksForTest overrides TDLib file_id and ForwardMessages fetchers for unit tests.
 func SetChannelFetchHooksForTest(
