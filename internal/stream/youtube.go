@@ -361,7 +361,7 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 		"--no-warnings",
 		"--quiet",
 		"--no-playlist",
-		"--no-cache-dir",
+		"--cache-dir", filepath.Join(os.TempDir(), "ytdlp-cache"),
 		"--geo-bypass",
 		"--retries", "1",
 		"--fragment-retries", "2",
@@ -439,7 +439,9 @@ func (y *youTubeData) downloadWithYtDlpCtx(parent context.Context, videoID strin
 			if strings.Contains(stderr, "Sign in to confirm you're not a bot") || strings.Contains(stderr, "cookies are no longer valid") {
 				if cookieFile != "" {
 					_ = os.Remove(cookieFile)
+					config.RemoveCookiePath(cookieFile)
 				}
+				config.RefreshCookiesFromURL("yt-dlp bot verification")
 				notifyCookieExpiry(cookieFile, "YouTube rejected session cookies (bot verification triggered)")
 			}
 			return "", fmt.Errorf("yt-dlp failed with exit code %d: %s", exitErr.ExitCode(), stderr)

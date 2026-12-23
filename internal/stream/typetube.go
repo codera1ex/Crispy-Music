@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,7 +29,7 @@ import (
 )
 
 const (
-	typeTubeMetaTimeout     = 4 * time.Second
+	typeTubeMetaTimeout     = 2500 * time.Millisecond
 	typeTubeDownloadTimeout = 10 * time.Second
 	typeTubeMaxBodyBytes    = 4 << 20
 	typeTubeErrorSnippetMax = 4096
@@ -263,7 +264,7 @@ func (c *httpTypeTubeClient) doJSON(ctx context.Context, path string, query url.
 
 	resp, err := c.metaClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrTypeTubeUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrTypeTubeUnavailable, err)
 	}
 	defer resp.Body.Close()
 
@@ -483,7 +484,7 @@ func tryTypeTubeSearch(query string, limit int) ([]utils.GetUrlTrack, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
 	defer cancel()
 	tracks, err := currentTypeTube().Search(ctx, query, limit)
-	typeTubeMetaCooldown.record(errors.Is(err, errTypeTubeUpstreamRejected))
+	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(nil, err))
 	if err != nil {
 		slog.Warn("[TypeTube] Search failed; falling back to native YouTube search", "query", query, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return nil, false
@@ -501,7 +502,7 @@ func tryTypeTubeResolve(videoIDOrURL string) (*utils.GetUrlTrack, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
 	defer cancel()
 	tr, err := currentTypeTube().ResolveTrack(ctx, videoIDOrURL)
-	typeTubeMetaCooldown.record(errors.Is(err, errTypeTubeUpstreamRejected))
+	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(nil, err))
 	if err != nil {
 		slog.Warn("[TypeTube] Track resolve failed; falling back to native resolver", "target", videoIDOrURL, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return nil, false
@@ -533,7 +534,7 @@ func tryTypeTubeDownloadCtx(parent context.Context, videoID string) (string, boo
 	if errors.Is(err, context.Canceled) || parent.Err() != nil {
 		return "", false
 	}
-	typeTubeMetaCooldown.record(errors.Is(err, errTypeTubeUpstreamRejected))
+	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(parent, err))
 	recordTypeTubeStreamResult(err)
 	if err != nil || path == "" {
 		slog.Warn("[TypeTube] Audio download failed; falling back to existing downloader", "video_id", videoID, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
@@ -551,4 +552,29 @@ func newTypeTubeTransport() *http.Transport {
 	tr.IdleConnTimeout = 90 * time.Second
 	tr.ForceAttemptHTTP2 = true
 	return tr
+}
+
+func shouldTripTypeTubeMetaCooldown(parent context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if parent != nil && parent.Err() != nil {
+		return false
+	}
+	if errors.Is(err, ErrTypeTubeRegionalBlocked) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, errTypeTubeUpstreamRejected) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "deadline exceeded") ||
+		strings.Contains(msg, "client.timeout") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "unexpected eof")
 }

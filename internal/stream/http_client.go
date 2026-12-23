@@ -29,7 +29,7 @@ import (
 
 const (
 	defaultRequestTimeout = 4 * time.Second
-	apiRequestTimeout     = 1800 * time.Millisecond
+	apiRequestTimeout     = 1500 * time.Millisecond
 	mediaDownloadTimeout  = 30 * time.Second
 	defaultConnectTimeout = 3 * time.Second
 	maxRetries            = 1

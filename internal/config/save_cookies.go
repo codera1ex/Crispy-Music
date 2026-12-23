@@ -258,3 +258,102 @@ func saveAllCookies(urls []string) {
 	cookiesMu.RUnlock()
 	slog.Info("cookie downloads completed", "requested", len(urls), "saved", savedCount)
 }
+
+var (
+	cookieRefreshMu      sync.Mutex
+	cookieRefreshRunning bool
+	lastCookieRefreshAt  time.Time
+	cookieRefreshMinGap  = 10 * time.Minute
+)
+
+// RemoveCookiePath removes a stale or expired cookie file path from CookiesPath.
+func RemoveCookiePath(target string) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	cookiesMu.Lock()
+	defer cookiesMu.Unlock()
+	if len(CookiesPath) == 0 {
+		return
+	}
+	filtered := CookiesPath[:0]
+	for _, existing := range CookiesPath {
+		if existing != target {
+			filtered = append(filtered, existing)
+		}
+	}
+	CookiesPath = append([]string(nil), filtered...)
+}
+
+// ReplaceCookiesPaths atomically replaces CookiesPath with deduplicated existing paths.
+func ReplaceCookiesPaths(paths []string) {
+	seen := make(map[string]struct{}, len(paths))
+	next := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		if info, err := os.Stat(p); err != nil || info.Size() == 0 {
+			continue
+		}
+		seen[p] = struct{}{}
+		next = append(next, p)
+	}
+	cookiesMu.Lock()
+	CookiesPath = next
+	cookiesMu.Unlock()
+}
+
+// RefreshCookiesFromURL rate-limits and coalesces re-downloading COOKIES_URL on bot-check errors.
+func RefreshCookiesFromURL(reason string) {
+	rawURLs := processCookieURLs(os.Getenv("COOKIES_URL"))
+	if len(rawURLs) == 0 {
+		return
+	}
+	cookieRefreshMu.Lock()
+	if cookieRefreshRunning || (!lastCookieRefreshAt.IsZero() && time.Since(lastCookieRefreshAt) < cookieRefreshMinGap) {
+		cookieRefreshMu.Unlock()
+		return
+	}
+	cookieRefreshRunning = true
+	lastCookieRefreshAt = time.Now()
+	cookieRefreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			cookieRefreshMu.Lock()
+			cookieRefreshRunning = false
+			cookieRefreshMu.Unlock()
+		}()
+
+		if err := os.MkdirAll(cookiesDr, 0o750); err != nil {
+			slog.Warn("failed to create cookies directory on refresh", "reason", reason, "error", err)
+			return
+		}
+		before := GetCookiesPaths()
+		saveAllCookies(rawURLs)
+		after := GetCookiesPaths()
+		// Keep only newly downloaded/valid paths if any succeeded; otherwise retain surviving ones.
+		if len(after) > len(before) {
+			beforeSet := make(map[string]struct{}, len(before))
+			for _, b := range before {
+				beforeSet[b] = struct{}{}
+			}
+			fresh := make([]string, 0, len(after))
+			for _, a := range after {
+				if _, existed := beforeSet[a]; !existed {
+					fresh = append(fresh, a)
+				}
+			}
+			if len(fresh) > 0 {
+				ReplaceCookiesPaths(fresh)
+			}
+		}
+		slog.Info("cookies refresh completed", "reason", reason, "count", len(GetCookiesPaths()))
+	}()
+}

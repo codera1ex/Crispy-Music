@@ -201,7 +201,11 @@ class WebhookEmitter:
         self.callback_url = callback_url.strip()
         self.token = token.strip()
         self._owns_client = http_client is None
-        self._client = http_client or httpx.AsyncClient(timeout=8.0)
+        self._emit_sem = asyncio.Semaphore(32)
+        self._client = http_client or httpx.AsyncClient(
+            timeout=httpx.Timeout(4.0, connect=1.5),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32, keepalive_expiry=30.0),
+        )
 
     async def close(self) -> None:
         if self._owns_client:
@@ -216,9 +220,10 @@ class WebhookEmitter:
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         try:
-            # The initial participant event can arrive before the Go lease commits.
-            # Retry only an explicitly ignored event, with a bounded delay.
-            for delay in (0.0, 0.2, 0.5, 1.0):
+            async with self._emit_sem:
+                # The initial participant event can arrive before the Go lease commits.
+                # Retry only an explicitly ignored event, with a bounded delay.
+                for delay in (0.0, 0.2, 0.5, 1.0):
                 if delay:
                     await asyncio.sleep(delay)
                 resp = await self._client.post(self.callback_url, json=payload, headers=headers)
@@ -231,7 +236,7 @@ class WebhookEmitter:
                     return True
                 if not isinstance(body, dict) or body.get("ignored") is not True:
                     return True
-            return False
+                return False
         except Exception as exc:
             logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
             return False
