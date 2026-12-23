@@ -14,6 +14,11 @@ import (
 	td "github.com/AshokShau/gotdbot"
 )
 
+const (
+	joinDMEmojiTimer = `<tg-emoji emoji-id="5936170807716745162">⏱️</tg-emoji>`
+	joinDMEmojiAlert = `<tg-emoji emoji-id="5316554554735607106">⚠️</tg-emoji>`
+)
+
 type joinDMJob struct {
 	chatID    int64
 	userID    int64
@@ -137,6 +142,52 @@ func markJoinVerified(userID, chatID int64) {
 	joinDM.verified[fmt.Sprintf("%d:%d", chatID, userID)] = now.Add(30 * 24 * time.Hour)
 }
 
+func buildJoinDMCard(brand, name, group string, isRequest bool) string {
+	statusLine := fmt.Sprintf("You're now part of <b><i>%s</i></b>.", group)
+	if isRequest {
+		statusLine = fmt.Sprintf("Your join request for <b><i>%s</i></b> is received.", group)
+	}
+
+	preBody := fmt.Sprintf(
+		"%s\n"+
+			"────────────────────────\n"+
+			"🎧 Studio-grade VC audio\n"+
+			"⚡ Zero-lag queue & web player\n"+
+			"🎮 Built-in group games",
+		strings.ToUpper(brand),
+	)
+
+	return fmt.Sprintf(
+		"%s <b>ᴡᴇʟᴄᴏᴍᴇ, <i>%s</i></b>\n"+
+			"%s\n\n"+
+			"<pre>%s</pre>\n\n"+
+			"%s <i>Tap Activate Now below to verify &amp; unlock every feature.</i>",
+		joinDMEmojiTimer,
+		name,
+		statusLine,
+		preBody,
+		joinDMEmojiAlert,
+	)
+}
+
+func buildVerifySuccessCard(brand string) string {
+	preBody := "QUICK START\n" +
+		"────────────────────────\n" +
+		"/play   - Stream music in VC\n" +
+		"/player - Open live Web Player\n" +
+		"/help   - Explore music & games"
+
+	return fmt.Sprintf(
+		"%s <b>ᴀᴄᴄᴇss ᴀᴄᴛɪᴠᴀᴛᴇᴅ</b>\n"+
+			"You're verified for <b>%s</b>.\n\n"+
+			"<pre>%s</pre>\n\n"+
+			"<i>Head back to your GC and drop your first track.</i>",
+		joinDMEmojiTimer,
+		brand,
+		preBody,
+	)
+}
+
 func handleVerifyDeepLink(c *td.Client, m *td.Message, payload string) error {
 	rawID := strings.TrimPrefix(strings.TrimSpace(payload), "verify_")
 	chatID, err := strconv.ParseInt(rawID, 10, 64)
@@ -149,17 +200,26 @@ func handleVerifyDeepLink(c *td.Client, m *td.Message, payload string) error {
 	}
 	markJoinVerified(userID, chatID)
 
-	_, botUsername := botIdentity(c)
-	msg := "<b>Verified.</b> Crispy Music is ready for your group voice chat.\n\nUse <code>/play song_name</code> in your GC to start."
+	botName, botUsername := botIdentity(c)
+	brand := html.EscapeString(strings.TrimSpace(botName))
+	if brand == "" {
+		brand = "Crispy Music"
+	}
+
+	msg := buildVerifySuccessCard(brand)
 	opts := &td.SendMessageOpts{ParseMode: "HTML"}
-	if botUsername != "" {
-		addGroupURL := fmt.Sprintf("https://t.me/%s?startgroup=true", strings.TrimPrefix(botUsername, "@"))
+	username := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+	if username != "" {
 		opts.ReplyMarkup = &td.ReplyMarkupInlineKeyboard{
 			Rows: [][]td.InlineKeyboardButton{
 				{
 					{
-						Text: "Add to Your GC",
-						Type: &td.InlineKeyboardButtonTypeUrl{Url: addGroupURL},
+						Text: "➕ Add to Your GC",
+						Type: &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?startgroup=true", username)},
+					},
+					{
+						Text: "🎧 Commands",
+						Type: &td.InlineKeyboardButtonTypeUrl{Url: fmt.Sprintf("https://t.me/%s?start=help", username)},
 					},
 				},
 			},
@@ -170,7 +230,7 @@ func handleVerifyDeepLink(c *td.Client, m *td.Message, payload string) error {
 }
 
 func (m *joinDMManager) deliver(_ context.Context, c *td.Client, job joinDMJob) {
-	_, botUsername := botIdentity(c)
+	botName, botUsername := botIdentity(c)
 	username := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
 	if username == "" {
 		username = strings.TrimPrefix(strings.TrimSpace(os.Getenv("BOT_USERNAME")), "@")
@@ -179,7 +239,12 @@ func (m *joinDMManager) deliver(_ context.Context, c *td.Client, job joinDMJob) 
 		return
 	}
 
-	name := "there"
+	brand := html.EscapeString(strings.TrimSpace(botName))
+	if brand == "" {
+		brand = "Crispy Music"
+	}
+
+	name := "Listener"
 	if u, err := c.GetUser(job.userID); err == nil && u != nil {
 		if _, isBot := u.Type.(*td.UserTypeBot); isBot {
 			return
@@ -199,19 +264,7 @@ func (m *joinDMManager) deliver(_ context.Context, c *td.Client, job joinDMJob) 
 		}
 	}
 
-	statusLine := fmt.Sprintf("You're now part of <i>%s</i>.", group)
-	if job.isRequest {
-		statusLine = fmt.Sprintf("Your join request for <i>%s</i> is received.", group)
-	}
-
-	text := fmt.Sprintf(
-		"✦ <b>Welcome, %s</b>\n%s\n\n"+
-			"<blockquote><b>Crispy Music</b>\n"+
-			"Studio-grade audio in your group voice chat. Queue, games, and instant controls in one tap.</blockquote>\n\n"+
-			"Activate the bot below to verify and unlock every feature.",
-		name, statusLine,
-	)
-
+	text := buildJoinDMCard(brand, name, group, job.isRequest)
 	verifyURL := fmt.Sprintf("https://t.me/%s?start=verify_%d", username, job.chatID)
 	addGroupURL := fmt.Sprintf("https://t.me/%s?startgroup=true", username)
 
@@ -221,13 +274,13 @@ func (m *joinDMManager) deliver(_ context.Context, c *td.Client, job joinDMJob) 
 			Rows: [][]td.InlineKeyboardButton{
 				{
 					{
-						Text: "▶ Activate Music Bot",
+						Text: "⚡ Activate Now",
 						Type: &td.InlineKeyboardButtonTypeUrl{Url: verifyURL},
 					},
 				},
 				{
 					{
-						Text: "Add to Your GC",
+						Text: "➕ Add to Your GC",
 						Type: &td.InlineKeyboardButtonTypeUrl{Url: addGroupURL},
 					},
 				},
