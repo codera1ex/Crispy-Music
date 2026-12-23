@@ -230,8 +230,8 @@ type httpTypeTubeClient struct {
 
 func newHTTPTypeTubeClient() *httpTypeTubeClient {
 	return &httpTypeTubeClient{
-		metaClient: &http.Client{Timeout: typeTubeMetaTimeout},
-		dlClient:   &http.Client{Timeout: typeTubeDownloadTimeout},
+		metaClient: &http.Client{Timeout: typeTubeMetaTimeout, Transport: newTypeTubeTransport()},
+		dlClient:   &http.Client{Timeout: typeTubeDownloadTimeout, Transport: newTypeTubeTransport()},
 	}
 }
 
@@ -541,4 +541,14 @@ func tryTypeTubeDownloadCtx(parent context.Context, videoID string) (string, boo
 	}
 	slog.Info("[TypeTube] Audio downloaded via TypeTube", "video_id", videoID, "path", path)
 	return path, true
+}
+
+func newTypeTubeTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 200
+	tr.MaxIdleConnsPerHost = 64
+	tr.MaxConnsPerHost = 100
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.ForceAttemptHTTP2 = true
+	return tr
 }

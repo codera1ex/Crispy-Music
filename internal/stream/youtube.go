@@ -348,6 +348,8 @@ func (y *youTubeData) downloadTrackCtx(ctx context.Context, info *utils.TrackInf
 	return filePath, nil
 }
 
+var ytdlpSem = make(chan struct{}, 6)
+
 // buildYtdlpParams constructs the command-line parameters for yt-dlp to download media.
 func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, string) {
 	outputTemplate := filepath.Join(config.DownloadsDir, "%(id)s.%(ext)s")
@@ -355,15 +357,19 @@ func (y *youTubeData) buildYtdlpParams(videoID string, video bool) ([]string, st
 
 	params := []string{
 		"yt-dlp",
+		"-4",
 		"--no-warnings",
 		"--quiet",
 		"--no-playlist",
+		"--no-cache-dir",
 		"--geo-bypass",
-		"--retries", "2",
+		"--retries", "1",
+		"--fragment-retries", "2",
 		"--continue",
 		"--no-part",
-		"--concurrent-fragments", "3",
-		"--socket-timeout", "10",
+		"--concurrent-fragments", "4",
+		"--buffer-size", "16K",
+		"--socket-timeout", "8",
 		"--retry-sleep", "1",
 		"--no-write-thumbnail",
 		"--no-write-info-json",
@@ -409,8 +415,18 @@ func (y *youTubeData) downloadWithYtDlpCtx(parent context.Context, videoID strin
 	if videoID == "" {
 		return "", errors.New("videoID is empty")
 	}
+	select {
+	case ytdlpSem <- struct{}{}:
+		defer func() { <-ytdlpSem }()
+	case <-parent.Done():
+		return "", parent.Err()
+	}
 	ytdlpParams, cookieFile := y.buildYtdlpParams(videoID, video)
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	timeout := 45 * time.Second
+	if video {
+		timeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ytdlpParams[0], ytdlpParams[1:]...)
 	output, err := cmd.Output()

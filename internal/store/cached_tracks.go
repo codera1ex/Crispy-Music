@@ -49,6 +49,9 @@ const (
 // FileCacheIndex is a thread-safe, atomic-write JSON cache index stored on the VPS filesystem.
 type FileCacheIndex struct {
 	mu           sync.RWMutex
+	saveMu       sync.Mutex
+	gen          uint64
+	savedGen     uint64
 	path         string
 	byKey        map[string]*CachedTrack
 	byMeta       map[string][]*CachedTrack
@@ -242,15 +245,7 @@ func (idx *FileCacheIndex) rebuildSecondaryLocked() {
 	}
 }
 
-func (idx *FileCacheIndex) saveLocked() error {
-	if idx.path == "" {
-		return nil
-	}
-	dir := filepath.Dir(idx.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
+func (idx *FileCacheIndex) snapshotTracksLocked() []*CachedTrack {
 	tracks := make([]*CachedTrack, 0, len(idx.byKey))
 	for _, rec := range idx.byKey {
 		if rec != nil {
@@ -258,6 +253,50 @@ func (idx *FileCacheIndex) saveLocked() error {
 			tracks = append(tracks, &cp)
 		}
 	}
+	return tracks
+}
+
+func (idx *FileCacheIndex) saveLocked() error {
+	if idx.path == "" {
+		return nil
+	}
+	return writeCacheSnapshot(idx.path, idx.snapshotTracksLocked())
+}
+
+func (idx *FileCacheIndex) persistGen(targetGen uint64) error {
+	idx.saveMu.Lock()
+	defer idx.saveMu.Unlock()
+
+	if idx.savedGen >= targetGen {
+		return nil
+	}
+
+	idx.mu.RLock()
+	path := idx.path
+	curGen := idx.gen
+	if path == "" {
+		idx.mu.RUnlock()
+		return nil
+	}
+	tracks := idx.snapshotTracksLocked()
+	idx.mu.RUnlock()
+
+	if err := writeCacheSnapshot(path, tracks); err != nil {
+		return err
+	}
+	idx.savedGen = curGen
+	return nil
+}
+
+func writeCacheSnapshot(indexPath string, tracks []*CachedTrack) error {
+	if indexPath == "" {
+		return nil
+	}
+	dir := filepath.Dir(indexPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
 	sort.Slice(tracks, func(i, j int) bool {
 		return tracks[i].TrackKey < tracks[j].TrackKey
 	})
@@ -293,7 +332,7 @@ func (idx *FileCacheIndex) saveLocked() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, idx.path); err != nil {
+	if err := os.Rename(tmpPath, indexPath); err != nil {
 		return err
 	}
 	cleanupTmp = false
@@ -632,7 +671,12 @@ func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, tit
 	}
 	idx := db.ensureCacheIndex()
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			idx.mu.Unlock()
+		}
+	}()
 	idx.byKey[key] = &CachedTrack{
 		TrackKey:    key,
 		FileID:      vid,
@@ -645,7 +689,11 @@ func (db *Database) SaveQueryTrackMapping(_ context.Context, query, videoID, tit
 	}
 	idx.pruneLocked(time.Now().UTC())
 	idx.rebuildSecondaryLocked()
-	return idx.saveLocked()
+	idx.gen++
+	targetGen := idx.gen
+	locked = false
+	idx.mu.Unlock()
+	return idx.persistGen(targetGen)
 }
 
 // GetCachedTrack retrieves a cached track entry by exact normalized track_key.
@@ -814,7 +862,12 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 	cp := normalizeCachedTrackRecord(rec)
 
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			idx.mu.Unlock()
+		}
+	}()
 
 	existing := idx.byKey[cp.TrackKey]
 	if existing == nil {
@@ -912,5 +965,9 @@ func (db *Database) UpsertCachedTrack(_ context.Context, rec *CachedTrack) error
 	idx.byKey[cp.TrackKey] = cp
 	idx.pruneLocked(time.Now().UTC())
 	idx.rebuildSecondaryLocked()
-	return idx.saveLocked()
+	idx.gen++
+	targetGen := idx.gen
+	locked = false
+	idx.mu.Unlock()
+	return idx.persistGen(targetGen)
 }

@@ -26,7 +26,7 @@ import (
 
 var downloadFlights singleflight.Group
 
-var cacheHedgeDelay = 1500 * time.Millisecond
+var cacheHedgeDelay = 1200 * time.Millisecond
 
 func DlCachedTrack(cached *utils.PlayerCache, bot *td.Client, message *td.Message) (path string, err error) {
 	return dlCachedTrack(cached, bot, message, false)
@@ -303,9 +303,26 @@ func downloadViaWrapperCtx(ctx context.Context, cached *utils.PlayerCache, dlBot
 	if !wrapper.IsValid() {
 		return "", fmt.Errorf("invalid cached URL: %s", cached.URL)
 	}
-	track, err := wrapper.GetTrack()
-	if err != nil {
-		return "", fmt.Errorf("get track info: %w", err)
+	var track *utils.TrackInfo
+	var err error
+	if cached.Platform == utils.YouTube {
+		vid := strings.TrimSpace(cached.TrackID)
+		if vid == "" {
+			vid = extractVideoID(cached.URL)
+		}
+		if vid != "" {
+			track = &utils.TrackInfo{
+				Id:       vid,
+				URL:      cached.URL,
+				Platform: utils.YouTube,
+			}
+		}
+	}
+	if track == nil {
+		track, err = wrapper.GetTrack()
+		if err != nil {
+			return "", fmt.Errorf("get track info: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -323,9 +340,9 @@ func downloadViaWrapperCtx(ctx context.Context, cached *utils.PlayerCache, dlBot
 	return path, nil
 }
 
-var telegramDownloadTimeout = 45 * time.Second
+var telegramDownloadTimeout = 25 * time.Second
 
-var tgDownloadSem = make(chan struct{}, 8)
+var tgDownloadSem = make(chan struct{}, 24)
 
 var (
 	tgGetRemoteFile = func(bot *td.Client, fileID string) (*td.File, error) { return bot.GetRemoteFile(fileID, nil) }

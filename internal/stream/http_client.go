@@ -29,7 +29,7 @@ import (
 
 const (
 	defaultRequestTimeout = 4 * time.Second
-	apiRequestTimeout     = 2200 * time.Millisecond
+	apiRequestTimeout     = 1800 * time.Millisecond
 	mediaDownloadTimeout  = 30 * time.Second
 	defaultConnectTimeout = 3 * time.Second
 	maxRetries            = 1
@@ -51,9 +51,9 @@ var client = &http.Client{
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		IdleConnTimeout:     90 * time.Second,
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 10,
-		MaxConnsPerHost:     20,
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 64,
+		MaxConnsPerHost:     100,
 		DisableCompression:  false,
 		ForceAttemptHTTP2:   true,
 	},

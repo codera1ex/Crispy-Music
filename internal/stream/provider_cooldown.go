@@ -29,5 +29,5 @@ func (c *providerCooldown) record(failed bool) {
 	c.ensure().Record(failed)
 }
 
-var oneGrabCooldown = providerCooldown{tracker: cooldown.New(1, 75*time.Second, time.Now), threshold: 1, ttl: 75 * time.Second, now: time.Now}
+var oneGrabCooldown = providerCooldown{tracker: cooldown.New(1, 5*time.Minute, time.Now), threshold: 1, ttl: 5 * time.Minute, now: time.Now}
 var typeTubeMetaCooldown = providerCooldown{tracker: cooldown.New(2, 75*time.Second, time.Now), threshold: 2, ttl: 75 * time.Second, now: time.Now}
