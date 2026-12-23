@@ -15,11 +15,9 @@ import (
 )
 
 type joinDMJob struct {
-	chatID        int64
-	userID        int64
-	userFirstName string
-	chatTitle     string
-	isRequest     bool
+	chatID    int64
+	userID    int64
+	isRequest bool
 }
 
 type joinDMManager struct {
@@ -85,14 +83,14 @@ func (m *joinDMManager) allowOnce(chatID, userID int64) bool {
 	return true
 }
 
-func maybeEnqueueJoinDM(c *td.Client, chatID, userID int64, firstName, chatTitle string, isRequest bool) {
-	if c == nil {
+func maybeEnqueueJoinDM(c *td.Client, chatID, userID int64, isRequest bool) {
+	if c == nil || chatID >= 0 || userID <= 0 {
 		return
 	}
 	if isRequest && !joinDMFlagEnabled("JOIN_DM_ON_REQUEST", true) {
 		return
 	}
-	if !isRequest && !joinDMFlagEnabled("JOIN_DM_ON_MEMBER_JOIN", false) {
+	if !isRequest && !joinDMFlagEnabled("JOIN_DM_ON_MEMBER_JOIN", true) {
 		return
 	}
 	if !joinDM.allowOnce(chatID, userID) {
@@ -101,15 +99,21 @@ func maybeEnqueueJoinDM(c *td.Client, chatID, userID int64, firstName, chatTitle
 	joinDM.ensureWorker(c)
 	select {
 	case joinDM.queue <- joinDMJob{
-		chatID:        chatID,
-		userID:        userID,
-		userFirstName: firstName,
-		chatTitle:     chatTitle,
-		isRequest:     isRequest,
+		chatID:    chatID,
+		userID:    userID,
+		isRequest: isRequest,
 	}:
 	default:
 		slog.Debug("[JoinDM] queue full, skipping DM", "chat_id", chatID, "user_id", userID)
 	}
+}
+
+func handleJoinRequest(c *td.Client, u *td.UpdateNewChatJoinRequest) error {
+	if c == nil || u == nil || u.Request == nil {
+		return td.EndGroups
+	}
+	maybeEnqueueJoinDM(c, u.ChatId, u.Request.UserId, true)
+	return td.EndGroups
 }
 
 func isJoinedMemberTransition(oldStatus, newStatus td.ChatMemberStatus) bool {
@@ -122,9 +126,15 @@ func markJoinVerified(userID, chatID int64) {
 	if userID <= 0 {
 		return
 	}
+	now := time.Now()
 	joinDM.mu.Lock()
 	defer joinDM.mu.Unlock()
-	joinDM.verified[fmt.Sprintf("%d:%d", chatID, userID)] = time.Now().Add(30 * 24 * time.Hour)
+	for k, exp := range joinDM.verified {
+		if now.After(exp) {
+			delete(joinDM.verified, k)
+		}
+	}
+	joinDM.verified[fmt.Sprintf("%d:%d", chatID, userID)] = now.Add(30 * 24 * time.Hour)
 }
 
 func handleVerifyDeepLink(c *td.Client, m *td.Message, payload string) error {
@@ -169,13 +179,24 @@ func (m *joinDMManager) deliver(_ context.Context, c *td.Client, job joinDMJob) 
 		return
 	}
 
-	name := html.EscapeString(strings.TrimSpace(job.userFirstName))
-	if name == "" {
-		name = "there"
+	name := "there"
+	if u, err := c.GetUser(job.userID); err == nil && u != nil {
+		if _, isBot := u.Type.(*td.UserTypeBot); isBot {
+			return
+		}
+		if fn := strings.TrimSpace(u.FirstName); fn != "" {
+			name = html.EscapeString(fn)
+		}
 	}
-	group := html.EscapeString(strings.TrimSpace(job.chatTitle))
-	if group == "" {
-		group = "this private group"
+
+	group := "this private group"
+	if ch, err := c.GetChat(job.chatID); err == nil && ch != nil {
+		if sgType, ok := ch.Type.(*td.ChatTypeSupergroup); ok && sgType.IsChannel {
+			return
+		}
+		if t := strings.TrimSpace(ch.Title); t != "" {
+			group = html.EscapeString(t)
+		}
 	}
 
 	statusLine := fmt.Sprintf("You're now part of <i>%s</i>.", group)

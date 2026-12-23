@@ -144,6 +144,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	}, callbackquery.Prefix("settings_"))
 
 	c.OnUpdateChatMember(handleParticipant, nil)
+	c.OnUpdateNewChatJoinRequest(handleJoinRequest, nil)
 	c.OnUpdateNewGuestQuery(guestHandler, nil)
 	c.OnUpdateNewInlineQuery(inlineQueryHandler, nil)
 	c.OnUpdateNewWidgetQuery(menuWidgetQueryHandler, func(q *gotdbot.UpdateNewWidgetQuery) bool {

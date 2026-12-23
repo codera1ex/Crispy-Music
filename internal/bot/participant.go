@@ -37,9 +37,7 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 			web.HubInstance.BroadcastChatSettings(client, chatID)
 		}
 		if isJoinedMemberTransition(update.OldChatMember.Status, update.NewChatMember.Status) {
-			chatTitle := ""
-			if ch, err := client.GetChat(chatID); err == nil && ch != nil { chatTitle = ch.Title }
-			maybeEnqueueJoinDM(client, chatID, userID, "", chatTitle, false)
+			maybeEnqueueJoinDM(client, chatID, userID, false)
 		}
 		return gotdbot.EndGroups
 	}
