@@ -10,11 +10,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,12 +29,14 @@ import (
 )
 
 const (
-	typeTubeMetaTimeout     = 2500 * time.Millisecond
-	typeTubeDownloadTimeout = 10 * time.Second
-	typeTubeMaxBodyBytes    = 4 << 20
-	typeTubeErrorSnippetMax = 4096
-	typeTube403Threshold    = 2
-	typeTube403Cooldown     = 5 * time.Minute
+	typeTubeMetaTimeout      = 2500 * time.Millisecond
+	typeTubeDownloadTimeout  = 10 * time.Second
+	typeTubeMaxBodyBytes     = 4 << 20
+	typeTubeErrorSnippetMax  = 4096
+	typeTube403Threshold     = 2
+	typeTube403Cooldown      = 5 * time.Minute
+	typeTubeTimeoutThreshold = 3
+	typeTubeTimeoutCooldown  = 3 * time.Minute
 )
 
 var bareYouTubeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
@@ -145,6 +147,12 @@ var (
 	typeTube403Streak int
 	typeTube403Until  time.Time
 	typeTube403Logged bool
+
+	typeTubeTimeoutMu         sync.Mutex
+	typeTubeTimeoutStreak     int
+	typeTubeTimeoutUntil      time.Time
+	typeTubeTimeoutLogged     bool
+	typeTubeTimeoutGeneration uint64
 )
 
 func isTypeTubeDownloadInCooldown() (bool, time.Duration) {
@@ -194,6 +202,92 @@ func resetTypeTubeCooldownForTest() {
 	typeTube403Until = time.Time{}
 	typeTube403Logged = false
 	typeTube403Mu.Unlock()
+}
+
+func admitTypeTubeTimeout() (uint64, bool) {
+	typeTubeTimeoutMu.Lock()
+	defer typeTubeTimeoutMu.Unlock()
+	now := typeTubeNow()
+	if !typeTubeTimeoutUntil.IsZero() {
+		if now.Before(typeTubeTimeoutUntil) {
+			return typeTubeTimeoutGeneration, false
+		}
+		typeTubeTimeoutUntil = time.Time{}
+		typeTubeTimeoutStreak = 0
+		typeTubeTimeoutLogged = false
+		typeTubeTimeoutGeneration++
+	}
+	return typeTubeTimeoutGeneration, true
+}
+
+func isGenuineTypeTubeTimeout(parentCtx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func recordTypeTubeTimeoutResult(parentCtx context.Context, gen uint64, recorded *bool, err error) {
+	if recorded != nil && *recorded {
+		return
+	}
+	typeTubeTimeoutMu.Lock()
+	defer typeTubeTimeoutMu.Unlock()
+
+	if gen != typeTubeTimeoutGeneration {
+		if recorded != nil {
+			*recorded = true
+		}
+		return
+	}
+
+	if err == nil {
+		typeTubeTimeoutStreak = 0
+		typeTubeTimeoutUntil = time.Time{}
+		typeTubeTimeoutLogged = false
+		if recorded != nil {
+			*recorded = true
+		}
+		return
+	}
+
+	if !isGenuineTypeTubeTimeout(parentCtx, err) {
+		return
+	}
+
+	if recorded != nil {
+		*recorded = true
+	}
+	typeTubeTimeoutStreak++
+	if typeTubeTimeoutStreak >= typeTubeTimeoutThreshold {
+		typeTubeTimeoutUntil = typeTubeNow().Add(typeTubeTimeoutCooldown)
+		typeTubeTimeoutStreak = 0
+		typeTubeTimeoutLogged = true
+		typeTubeTimeoutGeneration++
+		slog.Warn("[TypeTube] Entering timeout cooldown after consecutive timeouts",
+			"threshold", typeTubeTimeoutThreshold,
+			"cooldown", typeTubeTimeoutCooldown,
+		)
+	}
+}
+
+func resetTypeTubeTimeoutCooldownForTest() {
+	typeTubeTimeoutMu.Lock()
+	typeTubeTimeoutStreak = 0
+	typeTubeTimeoutUntil = time.Time{}
+	typeTubeTimeoutLogged = false
+	typeTubeTimeoutGeneration++
+	typeTubeTimeoutMu.Unlock()
 }
 
 func typeTubeEnabled() bool {
@@ -481,10 +575,17 @@ func tryTypeTubeSearch(query string, limit int) ([]utils.GetUrlTrack, bool) {
 	if !typeTubeEnabled() || typeTubeMetaCooldown.active() {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
+	gen, ok := admitTypeTubeTimeout()
+	if !ok {
+		return nil, false
+	}
+	parentCtx := context.Background()
+	ctx, cancel := context.WithTimeout(parentCtx, typeTubeMetaTimeout)
 	defer cancel()
+	var recorded bool
 	tracks, err := currentTypeTube().Search(ctx, query, limit)
-	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(nil, err))
+	recordTypeTubeTimeoutResult(parentCtx, gen, &recorded, err)
+	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(parentCtx, err))
 	if err != nil {
 		slog.Warn("[TypeTube] Search failed; falling back to native YouTube search", "query", query, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return nil, false
@@ -499,10 +600,17 @@ func tryTypeTubeResolve(videoIDOrURL string) (*utils.GetUrlTrack, bool) {
 	if !typeTubeEnabled() || typeTubeMetaCooldown.active() {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), typeTubeMetaTimeout)
+	gen, ok := admitTypeTubeTimeout()
+	if !ok {
+		return nil, false
+	}
+	parentCtx := context.Background()
+	ctx, cancel := context.WithTimeout(parentCtx, typeTubeMetaTimeout)
 	defer cancel()
+	var recorded bool
 	tr, err := currentTypeTube().ResolveTrack(ctx, videoIDOrURL)
-	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(nil, err))
+	recordTypeTubeTimeoutResult(parentCtx, gen, &recorded, err)
+	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(parentCtx, err))
 	if err != nil {
 		slog.Warn("[TypeTube] Track resolve failed; falling back to native resolver", "target", videoIDOrURL, "regional_403", errors.Is(err, ErrTypeTubeRegionalBlocked), "error", err)
 		return nil, false
@@ -528,12 +636,18 @@ func tryTypeTubeDownloadCtx(parent context.Context, videoID string) (string, boo
 	if inCooldown, _ := isTypeTubeDownloadInCooldown(); inCooldown {
 		return "", false
 	}
+	gen, ok := admitTypeTubeTimeout()
+	if !ok {
+		return "", false
+	}
 	ctx, cancel := context.WithTimeout(parent, typeTubeDownloadTimeout)
 	defer cancel()
+	var recorded bool
 	path, err := currentTypeTube().DownloadAudio(ctx, videoID, config.DownloadsDir)
 	if errors.Is(err, context.Canceled) || parent.Err() != nil {
 		return "", false
 	}
+	recordTypeTubeTimeoutResult(parent, gen, &recorded, err)
 	typeTubeMetaCooldown.record(shouldTripTypeTubeMetaCooldown(parent, err))
 	recordTypeTubeStreamResult(err)
 	if err != nil || path == "" {

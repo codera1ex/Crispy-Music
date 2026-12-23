@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -458,5 +459,130 @@ func TestTypeTubeRelevanceGuardAndSearchCandidateRanking(t *testing.T) {
 	}
 	if ranked[0].Id != "exact" {
 		t.Fatalf("expected exact title match ranked #1, got %+v", ranked[0])
+	}
+}
+
+func TestTypeTubeTimeoutCooldown_EpochFencing(t *testing.T) {
+	origNow := typeTubeNow
+	defer func() {
+		typeTubeNow = origNow
+		resetTypeTubeTimeoutCooldownForTest()
+	}()
+
+	base := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	now := base
+	typeTubeNow = func() time.Time { return now }
+	resetTypeTubeTimeoutCooldownForTest()
+
+	// Parent cancellation must not trip or increment streak.
+	gen0, ok := admitTypeTubeTimeout()
+	if !ok {
+		t.Fatal("expected initial admission")
+	}
+	parentCanceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	var rec0 bool
+	recordTypeTubeTimeoutResult(parentCanceled, gen0, &rec0, context.Canceled)
+	if _, ok := admitTypeTubeTimeout(); !ok {
+		t.Fatal("parent cancel should not activate cooldown")
+	}
+
+	// Two timeouts leave breaker closed; third trips and rotates generation.
+	for i := 0; i < typeTubeTimeoutThreshold-1; i++ {
+		g, ok := admitTypeTubeTimeout()
+		if !ok {
+			t.Fatalf("expected admission before threshold at i=%d", i)
+		}
+		var rec bool
+		recordTypeTubeTimeoutResult(context.Background(), g, &rec, context.DeadlineExceeded)
+	}
+	genBeforeTrip, ok := admitTypeTubeTimeout()
+	if !ok {
+		t.Fatal("expected third admission before trip")
+	}
+	var recTrip bool
+	recordTypeTubeTimeoutResult(context.Background(), genBeforeTrip, &recTrip, context.DeadlineExceeded)
+	if _, ok := admitTypeTubeTimeout(); ok {
+		t.Fatal("expected cooldown active after 3rd timeout")
+	}
+
+	// Stale epoch success must not clear cooldown; stale timeout must not extend it.
+	var staleRec bool
+	recordTypeTubeTimeoutResult(context.Background(), genBeforeTrip, &staleRec, nil)
+	if _, ok := admitTypeTubeTimeout(); ok {
+		t.Fatal("stale success must not clear active cooldown")
+	}
+	var staleTimeoutRec bool
+	recordTypeTubeTimeoutResult(context.Background(), genBeforeTrip, &staleTimeoutRec, context.DeadlineExceeded)
+
+	// Expiry rotates epoch and permits fresh admission.
+	now = base.Add(typeTubeTimeoutCooldown + time.Second)
+	genAfterExpiry, ok := admitTypeTubeTimeout()
+	if !ok {
+		t.Fatal("expected admission after cooldown expiry")
+	}
+	if genAfterExpiry == genBeforeTrip {
+		t.Fatal("expected generation rotation on expiry")
+	}
+
+	// Explicit reset invalidates outstanding generation tokens.
+	for i := 0; i < 2; i++ {
+		g, ok := admitTypeTubeTimeout()
+		if !ok {
+			t.Fatalf("expected admission at i=%d", i)
+		}
+		var rec bool
+		recordTypeTubeTimeoutResult(context.Background(), g, &rec, context.DeadlineExceeded)
+	}
+	resetTypeTubeTimeoutCooldownForTest()
+	var postResetRec bool
+	recordTypeTubeTimeoutResult(context.Background(), genAfterExpiry, &postResetRec, nil)
+	for i := 0; i < typeTubeTimeoutThreshold-1; i++ {
+		g, ok := admitTypeTubeTimeout()
+		if !ok {
+			t.Fatalf("expected admission after reset at i=%d", i)
+		}
+		var rec bool
+		recordTypeTubeTimeoutResult(context.Background(), g, &rec, context.DeadlineExceeded)
+	}
+	if _, ok := admitTypeTubeTimeout(); !ok {
+		t.Fatal("expected breaker closed after reset + 2 timeouts")
+	}
+}
+
+func TestTypeTubeTimeoutCooldown_ConcurrentAdmissionRace(t *testing.T) {
+	origNow := typeTubeNow
+	defer func() {
+		typeTubeNow = origNow
+		resetTypeTubeTimeoutCooldownForTest()
+	}()
+
+	base := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	typeTubeNow = func() time.Time { return base }
+	resetTypeTubeTimeoutCooldownForTest()
+
+	for i := 0; i < typeTubeTimeoutThreshold; i++ {
+		g, ok := admitTypeTubeTimeout()
+		if !ok {
+			t.Fatalf("expected admission %d", i)
+		}
+		var rec bool
+		recordTypeTubeTimeoutResult(context.Background(), g, &rec, context.DeadlineExceeded)
+	}
+
+	var admitted int32
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, ok := admitTypeTubeTimeout(); ok {
+				atomic.AddInt32(&admitted, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if admitted != 0 {
+		t.Fatalf("expected 0 admissions during cooldown, got %d", admitted)
 	}
 }
