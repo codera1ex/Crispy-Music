@@ -224,18 +224,18 @@ class WebhookEmitter:
                 # The initial participant event can arrive before the Go lease commits.
                 # Retry only an explicitly ignored event, with a bounded delay.
                 for delay in (0.0, 0.2, 0.5, 1.0):
-                if delay:
-                    await asyncio.sleep(delay)
-                resp = await self._client.post(self.callback_url, json=payload, headers=headers)
-                resp.raise_for_status()
-                if event_type != "participants" or not resp.content:
-                    return True
-                try:
-                    body = resp.json()
-                except ValueError:
-                    return True
-                if not isinstance(body, dict) or body.get("ignored") is not True:
-                    return True
+                    if delay:
+                        await asyncio.sleep(delay)
+                    resp = await self._client.post(self.callback_url, json=payload, headers=headers)
+                    resp.raise_for_status()
+                    if event_type != "participants" or not resp.content:
+                        return True
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        return True
+                    if not isinstance(body, dict) or body.get("ignored") is not True:
+                        return True
                 return False
         except Exception as exc:
             logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
