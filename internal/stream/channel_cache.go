@@ -136,7 +136,6 @@ func clearCacheHealBypass(keys ...string) {
 	}
 }
 
-
 func normalizedCacheMessageID(messageID int64) int64 {
 	if messageID > 0 && messageID < (1<<20) {
 		return messageID << 20
@@ -184,6 +183,9 @@ var (
 			slog.Info("[CacheChannelFetch] normalized_message_id", "original", messageID, "normalized", readID)
 		}
 		fwd, err := c.ForwardMessages(targetChatID, channelID, []int64{readID}, nil)
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "scheduled messages") {
+			return "", "", err
+		}
 		if (err != nil || fwd == nil || len(fwd.Messages) == 0 || fwd.Messages[0].Id == 0) && readID != messageID {
 			fwd, err = c.ForwardMessages(targetChatID, channelID, []int64{messageID}, nil)
 		}
