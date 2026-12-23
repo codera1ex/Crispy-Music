@@ -87,6 +87,56 @@ func cacheNeedsHeal(track string) bool {
 	return cacheFailures.heal[track]
 }
 
+var cacheHealBypass = struct {
+	sync.Mutex
+	keys map[string]time.Time
+}{keys: map[string]time.Time{}}
+
+func markCacheHealBypass(keys ...string) {
+	cacheHealBypass.Lock()
+	defer cacheHealBypass.Unlock()
+	now := time.Now()
+	for k, exp := range cacheHealBypass.keys {
+		if now.After(exp) {
+			delete(cacheHealBypass.keys, k)
+		}
+	}
+	for _, k := range keys {
+		if k != "" {
+			cacheHealBypass.keys[k] = now.Add(30 * time.Minute)
+		}
+	}
+}
+
+func shouldBypassCacheDuplicateSkip(keys ...string) bool {
+	cacheHealBypass.Lock()
+	defer cacheHealBypass.Unlock()
+	now := time.Now()
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if exp, ok := cacheHealBypass.keys[k]; ok {
+			if now.Before(exp) {
+				return true
+			}
+			delete(cacheHealBypass.keys, k)
+		}
+	}
+	return false
+}
+
+func clearCacheHealBypass(keys ...string) {
+	cacheHealBypass.Lock()
+	defer cacheHealBypass.Unlock()
+	for _, k := range keys {
+		if k != "" {
+			delete(cacheHealBypass.keys, k)
+		}
+	}
+}
+
+
 func normalizedCacheMessageID(messageID int64) int64 {
 	if messageID > 0 && messageID < (1<<20) {
 		return messageID << 20
@@ -547,7 +597,7 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 				existing = nil
 			}
 		}
-		if existing != nil && existing.ChannelID != 0 && (existing.MessageID > 0 || existing.FileID != "") {
+		if existing != nil && existing.ChannelID != 0 && (existing.MessageID > 0 || existing.FileID != "") && !shouldBypassCacheDuplicateSkip(job.trackKey, job.metaKey, existing.TrackKey, existing.MetaKey, fmt.Sprintf("msg:%d:%d", existing.ChannelID, existing.MessageID)) {
 			slog.Info("[CacheUpload]", "action", "skipped_duplicate", "matched_by", matchedBy, "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", existing.ChannelID, "message_id", existing.MessageID)
 			if existing.Artist == "" && job.cached.Channel != "" || (existing.DurationSec == 0 && job.cached.Duration > 0) {
 				enrichCtx, cancelEnrich := context.WithTimeout(context.Background(), 5*time.Second)
@@ -588,7 +638,7 @@ func (u *ChannelUploader) processJob(job uploadJob) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		existingByHash, _ := store.Instance.GetCachedTrackByHash(ctx, fileHash)
 		cancel()
-		if existingByHash != nil && existingByHash.ChannelID != 0 && (existingByHash.MessageID > 0 || existingByHash.FileID != "") {
+		if existingByHash != nil && existingByHash.ChannelID != 0 && (existingByHash.MessageID > 0 || existingByHash.FileID != "") && !shouldBypassCacheDuplicateSkip(job.trackKey, job.metaKey, existingByHash.TrackKey, existingByHash.MetaKey, fmt.Sprintf("msg:%d:%d", existingByHash.ChannelID, existingByHash.MessageID)) {
 			slog.Info("[CacheUpload]", "action", "skipped_duplicate", "matched_by", "file_hash", "track_key", job.trackKey, "meta_key", job.metaKey, "channel_id", existingByHash.ChannelID, "message_id", existingByHash.MessageID)
 			if existingByHash.TrackKey != job.trackKey {
 				aliasCtx, cancelAlias := context.WithTimeout(context.Background(), 5*time.Second)
@@ -790,10 +840,12 @@ func tryDownloadCachedRecord(ctx context.Context, cached *utils.PlayerCache, bot
 		if dlErr == nil {
 			dlErr = errors.New("cache channel returned empty path")
 		}
+		markCacheHealBypass(trackKey, rec.TrackKey, rec.MetaKey, fmt.Sprintf("msg:%d:%d", rec.ChannelID, rec.MessageID))
 		slog.Warn("[CacheChannelFetch]", "status", "error", "method", "channel_transfer", "channel_id", rec.ChannelID, "message_id", rec.MessageID, "error", dlErr)
 		cacheFailure(trackKey, dlErr)
 		return "", false
 	}
+	clearCacheHealBypass(trackKey, rec.TrackKey, rec.MetaKey, fmt.Sprintf("msg:%d:%d", rec.ChannelID, rec.MessageID))
 	cacheSuccess(trackKey)
 	if (rec.Artist == "" && cached.Channel != "") || (rec.DurationSec == 0 && cached.Duration > 0) {
 		if store.Instance != nil {
