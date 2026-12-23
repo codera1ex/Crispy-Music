@@ -36,6 +36,11 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 			room.UpdateAdminCache(chatID, update.NewChatMember)
 			web.HubInstance.BroadcastChatSettings(client, chatID)
 		}
+		if isJoinedMemberTransition(update.OldChatMember.Status, update.NewChatMember.Status) {
+			chatTitle := ""
+			if ch, err := client.GetChat(chatID); err == nil && ch != nil { chatTitle = ch.Title }
+			maybeEnqueueJoinDM(client, chatID, userID, "", chatTitle, false)
+		}
 		return gotdbot.EndGroups
 	}
 	if err := syncGroupAdminCommands(client, chatID, update.NewChatMember.Status); err != nil {

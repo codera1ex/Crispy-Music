@@ -674,6 +674,9 @@ func startHandler(c *td.Client, m *td.Message) error {
 		if strings.HasPrefix(payload, "mafia_join_") {
 			return handleMafiaDeepLinkJoin(c, m, payload)
 		}
+		if strings.HasPrefix(payload, "verify_") {
+			return handleVerifyDeepLink(c, m, payload)
+		}
 
 		userID := m.SenderID()
 		if userID == 0 {
