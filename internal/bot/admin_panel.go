@@ -7,6 +7,7 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"io/fs"
@@ -65,32 +66,26 @@ func editAdminCard(c *td.Client, chatID, messageID int64, textHTML string, marku
 	return textErr
 }
 
-func queryAdminEntityCounts(c *td.Client) (users []int64, chats []int64) {
+func queryAdminEntityCounts() (users, groups string) {
 	if store.Instance == nil {
-		return nil, nil
+		return "Unavailable", "Unavailable"
 	}
-	var botID int64
-	if c != nil && c.Me() != nil {
-		botID = c.Me().Id
-	}
-	rawChats, err := store.Instance.GetAllChats()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	d, err := store.Instance.CountDirectory(ctx)
 	if err != nil {
-		slog.Warn("[AdminStats] Failed to fetch groups", "error", err)
-	} else {
-		chats = store.FilterUniqueGroupIDs(rawChats, botID)
+		slog.Warn("[AdminStats] membership counts unavailable")
+		return "Unavailable", "Unavailable"
 	}
-	rawUsers, err := store.Instance.GetAllUsers()
-	if err != nil {
-		slog.Warn("[AdminStats] Failed to fetch users", "error", err)
-	} else {
-		users = store.FilterUniqueUserIDs(rawUsers, botID)
+	format := func(active, inactive, unknown int64) string {
+		return fmt.Sprintf("%d active / %d inactive / %d unknown", active, inactive, unknown)
 	}
-	return users, chats
+	return format(d.ActiveUsers, d.InactiveUsers, d.UnknownUsers), format(d.ActiveGroups, d.InactiveGroups, d.UnknownGroups)
 }
 
 func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 	botName, _ := botIdentity(c)
-	users, chats := queryAdminEntityCounts(c)
+	users, chats := queryAdminEntityCounts()
 	activeRooms := len(room.ChatCache.GetActiveChats())
 	uptime := getFormattedDuration(time.Since(startTime))
 	loggerOn := false
@@ -128,8 +123,8 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 		"👑 <b>%s · ᴀᴅᴍɪɴ ᴄᴇɴᴛᴇʀ</b>\n\n"+
 			"<pre>✦ ᴜᴘᴛɪᴍᴇ :- %s\n"+
 			"✦ ᴀᴄᴛɪᴠᴇ ʀᴏᴏᴍs :- %d\n"+
-			"✦ ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs :- %d\n"+
-			"✦ ʀᴇɢɪsᴛᴇʀᴇᴅ ɢʀᴏᴜᴘs :- %d\n"+
+			"✦ Users (observed) :- %s\n"+
+			"✦ Chats (observed) :- %s\n"+
 			"✦ ᴏᴡɴᴇʀ &amp; sᴜᴅᴏᴇʀs :- %d\n"+
 			"✦ ʟᴏɢɢᴇʀ sᴛᴀᴛᴇ :- %s\n"+
 			"✦ ꜰᴏʀᴄᴇ-sᴜʙ :- %s</pre>\n\n"+
@@ -137,8 +132,8 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 		botName,
 		uptime,
 		activeRooms,
-		len(users),
-		len(chats),
+		users,
+		chats,
 		totalDevCount(),
 		loggerText,
 		fsubText,
@@ -204,7 +199,7 @@ func buildAdminHomeCard(c *td.Client) (string, td.ReplyMarkup) {
 func buildSystemStatsHTML(c *td.Client) string {
 	botName, _ := botIdentity(c)
 	stats := gatherAppStats()
-	users, chats := queryAdminEntityCounts(c)
+	users, chats := queryAdminEntityCounts()
 	activeChats := room.ChatCache.GetActiveChats()
 
 	queuedTotal := 0
@@ -227,8 +222,8 @@ func buildSystemStatsHTML(c *td.Client) string {
 			"• ᴅɪsᴋ :- %s / %s\n"+
 			"• ᴜᴘᴛɪᴍᴇ :- %s\n"+
 			"✦ ᴅᴀᴛᴀʙᴀsᴇ &amp; sᴛʀᴇᴀᴍs\n"+
-			"• ᴅʙ ᴜsᴇʀs :- %d\n"+
-			"• ᴅʙ ɢʀᴏᴜᴘs :- %d\n"+
+			"• Users (observed) :- %s\n"+
+			"• Chats (observed) :- %s\n"+
 			"• ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍs :- %d\n"+
 			"• ǫᴜᴇᴜᴇᴅ ᴛʀᴀᴄᴋs :- %d</pre>",
 		botName,
@@ -238,8 +233,8 @@ func buildSystemStatsHTML(c *td.Client) string {
 		stats.SystemMemUsed, stats.SystemMemTotal,
 		stats.DiskUsed, stats.DiskTotal,
 		stats.Uptime,
-		len(users),
-		len(chats),
+		users,
+		chats,
 		len(activeChats),
 		queuedTotal,
 	)

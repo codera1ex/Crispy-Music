@@ -160,8 +160,8 @@
     roleEl.className = `badge ${role === "owner" ? "badge-owner" : role === "sudo" ? "badge-sudo" : "badge-muted"}`;
 
     const ent = data.entities || {};
-    document.getElementById("kpi-entities").textContent = ent.dbAvailable ? String(ent.usersCount) + " / " + String(ent.groupsCount) : "Unavailable";
-    document.getElementById("kpi-entities-meta").textContent = ent.dbAvailable ? "Unique IDs · raw " + String(ent.rawUserDocuments) + "/" + String(ent.rawGroupDocuments) + " · consent unknown" : "DB Unavailable";
+    document.getElementById("kpi-entities").textContent = ent.dbAvailable && ent.knownActiveUsers != null && ent.knownActiveChats != null ? String(ent.knownActiveUsers) + " / " + String(ent.knownActiveChats) : "Unavailable";
+    document.getElementById("kpi-entities-meta").textContent = ent.dbAvailable && ent.knownActiveUsers != null ? "Inactive: " + ent.knownInactiveUsers + "/" + ent.knownInactiveChats + " · Unknown: " + ent.unknownUsers + "/" + ent.unknownChats + " · consent unknown" : "Membership counts unavailable";
     document.getElementById("kpi-active-vcs").textContent = String(ent.activeVCs ?? 0);
     document.getElementById("kpi-web-rooms").textContent = `Web Rooms: ${ent.activeWebRooms ?? 0}`;
 

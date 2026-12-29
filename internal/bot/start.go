@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/config"
+	"github.com/codera1ex/crispy-music/internal/store"
 
 	td "github.com/AshokShau/gotdbot"
 )
@@ -651,6 +652,11 @@ func startCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 // startHandler handles the /start command.
 func startHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
+	if c != nil && c.Me() != nil && store.Instance != nil {
+		if err := recordVoluntaryStart(c.Me().Id, m, store.Instance); err != nil {
+			slog.Warn("[Directory] voluntary start observation unavailable")
+		}
+	}
 	go storeChatToDB(chatID)
 	if m.SenderID() > 0 && m.SenderID() != chatID {
 		go storeChatToDB(m.SenderID())

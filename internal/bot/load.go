@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/admin"
+	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"github.com/codera1ex/crispy-music/internal/web"
@@ -21,6 +22,11 @@ import (
 var startTime = time.Now()
 
 func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
+	if c != nil && c.Me() != nil && store.Instance != nil {
+		if err := store.Instance.BindDirectoryBot(c.Me().Id); err != nil {
+			c.Logger.Warn("Directory membership identity unavailable")
+		}
+	}
 	register := func(name string, handler func(*gotdbot.Client, *gotdbot.Message) error) {
 		c.OnCommand(name, handler)
 	}
@@ -144,6 +150,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 	}, callbackquery.Prefix("settings_"))
 
 	c.OnUpdateChatMember(handleParticipant, nil)
+	c.OnUpdateMessageSendFailed(handleMembershipSendFailure, nil)
 	c.OnUpdateNewChatJoinRequest(handleJoinRequest, nil)
 	c.OnUpdateNewGuestQuery(guestHandler, nil)
 	c.OnUpdateNewInlineQuery(inlineQueryHandler, nil)

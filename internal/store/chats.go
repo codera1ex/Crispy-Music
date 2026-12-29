@@ -303,6 +303,16 @@ func (db *Database) directoryChats(ctx context.Context, refresh bool) ([]int64, 
 		}
 	}(cursor, ctx)
 
+	// The old removal path deleted departed chat records. Keep the historical
+	// record now, but preserve its previous exclusion from directory consumers.
+	// This can only remove confirmed inactive IDs from the existing list.
+	var membership map[int64]directoryMembershipRecord
+	if refresh {
+		membership, err = db.membershipStates(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	seen := make(map[int64]struct{})
 	var chats []int64
 	for cursor.Next(ctx) {
@@ -322,7 +332,7 @@ func (db *Database) directoryChats(ctx context.Context, refresh bool) ([]int64, 
 			return nil, fmt.Errorf("invalid chat directory record: %w", err)
 		}
 		chatID := extractEntityID(raw.RawID, raw.LegacyChatID)
-		if chatID >= 0 {
+		if chatID >= 0 || (refresh && membership[chatID].State == DirectoryInactive) {
 			continue
 		}
 		if _, dup := seen[chatID]; dup {

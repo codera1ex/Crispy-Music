@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -23,16 +25,18 @@ import (
 
 // Database encapsulates the MongoDB connection, database, collections, and caches.
 type Database struct {
-	client     *mongo.Client
-	DB         *mongo.Database
-	chatDB     *mongo.Collection
-	userDB     *mongo.Collection
-	playlistDB *mongo.Collection
-	authDB     *mongo.Collection
-	langDB     *mongo.Collection
-	cacheDB    *mongo.Collection
-	auditDB    *mongo.Collection
-	cacheIndex *FileCacheIndex
+	client             *mongo.Client
+	DB                 *mongo.Database
+	chatDB             *mongo.Collection
+	userDB             *mongo.Collection
+	playlistDB         *mongo.Collection
+	authDB             *mongo.Collection
+	langDB             *mongo.Collection
+	cacheDB            *mongo.Collection
+	auditDB            *mongo.Collection
+	cacheIndex         *FileCacheIndex
+	directoryBotID     atomic.Int64
+	directoryUncertain sync.Map // observed event ID -> last unacknowledged event time (int32); aggregate-only
 
 	chatCache     *room.Cache[*Chats]
 	userCache     *room.Cache[*Users]
@@ -166,7 +170,11 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 	return nil
 }
 
-type DirectoryCounts struct{ RawUsers, RawGroups, ValidUsers, ValidGroups int64 }
+type DirectoryCounts struct {
+	RawUsers, RawGroups, ValidUsers, ValidGroups int64
+	ActiveUsers, InactiveUsers, UnknownUsers     int64
+	ActiveGroups, InactiveGroups, UnknownGroups  int64
+}
 
 // Counts raw documents and normalized unique IDs separately. Presence does not imply consent.
 func (db *Database) CountDirectory(ctx context.Context) (DirectoryCounts, error) {
@@ -196,6 +204,12 @@ func (db *Database) CountDirectory(ctx context.Context) (DirectoryCounts, error)
 	}
 	out.ValidUsers = int64(len(u))
 	out.ValidGroups = int64(len(g))
+	records, err := db.membershipStates(ctx)
+	if err != nil {
+		return out, err
+	}
+	states := db.membershipCountStates(records)
+	applyMembershipCounts(&out, u, g, states)
 	return out, nil
 }
 func (db *Database) CountUsersAndGroups(ctx context.Context) (int64, int64, error) {

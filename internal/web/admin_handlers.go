@@ -48,10 +48,12 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 
 	// 1. Users & Groups from MongoDB
 	var usersCount, groupsCount, rawUserDocuments, rawGroupDocuments int64
+	var membership store.DirectoryCounts
 	dbAvailable := false
 	if store.Instance != nil {
 		if counts, err := store.Instance.CountDirectory(ctx); err == nil {
 			dbAvailable = true
+			membership = counts
 			usersCount = counts.ValidUsers
 			groupsCount = counts.ValidGroups
 			rawUserDocuments = counts.RawUsers
@@ -253,6 +255,8 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 			"usersCount":       usersCount,
 			"groupsCount":      groupsCount,
 			"rawUserDocuments": rawUserDocuments, "rawGroupDocuments": rawGroupDocuments, "explicitlyEligibleCount": nil,
+			"knownActiveUsers": membership.ActiveUsers, "knownInactiveUsers": membership.InactiveUsers, "unknownUsers": membership.UnknownUsers,
+			"knownActiveChats": membership.ActiveGroups, "knownInactiveChats": membership.InactiveGroups, "unknownChats": membership.UnknownGroups,
 			"activeVCs":        activeVCs,
 			"activeWebRooms":   activeWebRooms,
 			"activeCacheRooms": activeCacheRooms,

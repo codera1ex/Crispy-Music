@@ -27,6 +27,9 @@ func TestRepairMongoPlaylistAndDirectory(t *testing.T) {
 	d := cli.Database("repair_fixture_" + bson.NewObjectID().Hex())
 	defer d.Drop(ctx)
 	s := &Database{playlistDB: d.Collection("playlists"), chatDB: d.Collection("chats"), userDB: d.Collection("users")}
+	if err = s.BindDirectoryBot(9000); err != nil {
+		t.Fatal(err)
+	}
 	p, err := s.CreatePlaylist("fixture", 7)
 	if err != nil {
 		t.Fatal(err)

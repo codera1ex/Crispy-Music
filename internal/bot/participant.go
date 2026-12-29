@@ -17,19 +17,37 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AshokShau/gotdbot"
 )
 
 // handleParticipant processes every chat-member status change for the bot.
 func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember) error {
+	if client == nil || client.Me() == nil || update == nil || update.NewChatMember == nil || update.OldChatMember == nil {
+		return gotdbot.ContinueGroups
+	}
 	chatID := update.ChatId
-
-	if chatID > 0 {
+	userID := SenderID(update.NewChatMember.MemberId)
+	// Persist bot's own membership state before any optional group lookup.
+	handled, applied, state, err := recordOwnMembership(client.Me().Id, update, store.Instance)
+	if err != nil {
+		slog.Warn("[Directory] own membership observation failed")
+	}
+	if chatID >= 0 {
 		return gotdbot.EndGroups
 	}
+	// The ledger above updates even for inaccessible groups. Preserve the
+	// existing optional dispatch path below; do not stop/leave/send merely
+	// because a previously excluded chat has an accounting observation.
 
-	userID := SenderID(update.NewChatMember.MemberId)
+	if handled && !applied && err == nil && store.Instance != nil {
+		oldState, oldKnown := ownMembershipState(update.OldChatMember.Status)
+		// Stale/duplicate membership transition cannot trigger prior dispatch.
+		if !oldKnown || oldState != state {
+			return gotdbot.EndGroups
+		}
+	}
 
 	if userID != client.Me().Id {
 		if isAdmin(update.OldChatMember.Status) || isAdmin(update.NewChatMember.Status) {
@@ -45,8 +63,10 @@ func handleParticipant(client *gotdbot.Client, update *gotdbot.UpdateChatMember)
 		client.Logger.Warn("Failed to update group administrator commands", "chat_id", chatID, "error", err)
 	}
 
-	chat, err := getSupergroup(client, chatID)
-	if err != nil || chat == nil {
+	// Preserve the prior group dispatch gate for ALL negative chat IDs.
+	// Accounting above does not authorize welcome/log or other outbound behavior.
+	chat, allowed := existingGroupDispatch(chatID, func(id int64) (*gotdbot.Supergroup, error) { return getSupergroup(client, id) })
+	if !allowed {
 		return gotdbot.EndGroups
 	}
 
@@ -176,9 +196,6 @@ func onLeave(client *gotdbot.Client, chatID, userID int64) error {
 
 	if userID == client.Me().Id {
 		web.StopPlayback(client, chatID)
-		if store.Instance != nil {
-			_ = store.Instance.DeleteChat(chatID)
-		}
 	}
 
 	return nil
@@ -189,9 +206,6 @@ func onBan(client *gotdbot.Client, chatID, userID int64) error {
 
 	if userID == client.Me().Id {
 		web.StopPlayback(client, chatID)
-		if store.Instance != nil {
-			_ = store.Instance.DeleteChat(chatID)
-		}
 	}
 
 	return nil
@@ -217,6 +231,16 @@ func onPromotionOrDemotion(
 	return nil
 }
 
+// existingGroupDispatch retains the legacy supergroup admission for any
+// previously excluded chat. Passive status recording must not broaden dispatch.
+func existingGroupDispatch(chatID int64, lookup func(int64) (*gotdbot.Supergroup, error)) (*gotdbot.Supergroup, bool) {
+	if chatID >= 0 || lookup == nil {
+		return nil, false
+	}
+	chat, err := lookup(chatID)
+	return chat, err == nil && chat != nil
+}
+
 // getSupergroup fetches the Supergroup for a chat ID.
 // Returns nil (and leaves the chat) when the chat should be abandoned.
 func getSupergroup(client *gotdbot.Client, chatID int64) (*gotdbot.Supergroup, error) {
@@ -224,10 +248,6 @@ func getSupergroup(client *gotdbot.Client, chatID int64) (*gotdbot.Supergroup, e
 	chat, err := client.GetSupergroup(rawID)
 	if err != nil {
 		if strings.Contains(err.Error(), "Invalid supergroup identifier") {
-			_ = client.LeaveChat(chatID)
-			if store.Instance != nil {
-				_ = store.Instance.DeleteChat(chatID)
-			}
 			return nil, nil
 		}
 
@@ -236,9 +256,9 @@ func getSupergroup(client *gotdbot.Client, chatID int64) (*gotdbot.Supergroup, e
 	}
 
 	if chat.IsDirectMessagesGroup {
-		_ = client.LeaveChat(chatID)
-		if store.Instance != nil {
-			_ = store.Instance.DeleteChat(chatID)
+		observedAt := int32(time.Now().Unix())
+		if leaveErr := client.LeaveChat(chatID); leaveErr == nil && store.Instance != nil {
+			_, _ = store.Instance.ObserveDirectoryMembership(client.Me().Id, chatID, store.DirectoryInactive, observedAt)
 		}
 		return nil, nil
 	}
