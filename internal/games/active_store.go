@@ -8,11 +8,13 @@ package games
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -37,6 +39,9 @@ func IsPersistEnabled() bool {
 
 // ActiveGameSnapshot is the persisted MongoDB document for an in-progress Word Grid round.
 type ActiveGameSnapshot struct {
+	RoundEpoch        int64         `bson:"round_epoch"`
+	Revision          uint64        `bson:"revision"`
+	Terminal          bool          `bson:"terminal"`
 	GameID            string        `bson:"game_id"`
 	ChatID            int64         `bson:"chat_id"`
 	BoardMessageID    int64         `bson:"board_message_id"`
@@ -66,8 +71,9 @@ type ActiveGameSnapshot struct {
 
 // ActiveGameStore persists active Word Grid rounds in MongoDB (or in-memory when db == nil).
 type ActiveGameStore struct {
-	db   *mongo.Database
-	coll *mongo.Collection
+	db    *mongo.Database
+	coll  *mongo.Collection
+	ready atomic.Bool
 
 	memMu sync.Mutex
 	mem   map[int64]ActiveGameSnapshot
@@ -100,48 +106,88 @@ func (s *ActiveGameStore) EnsureIndexes(ctx context.Context) error {
 			Options: options.Index().SetExpireAfterSeconds(0),
 		},
 	})
+	if err == nil {
+		s.ready.Store(true)
+	}
 	return err
 }
 
-// UpsertSnapshot saves or updates an active round snapshot.
+// normalizeLegacySnapshot retains original start identity when restoring old records.
+func normalizeLegacySnapshot(snap ActiveGameSnapshot) ActiveGameSnapshot {
+	if snap.RoundEpoch == 0 {
+		snap.RoundEpoch = snap.StartedAt.UnixNano()
+	}
+	return snap
+}
+func newerSnapshot(next, old ActiveGameSnapshot) bool {
+	old = normalizeLegacySnapshot(old)
+	next = normalizeLegacySnapshot(next)
+	if next.GameID == old.GameID {
+		return !old.Terminal && (next.Terminal || next.Revision > old.Revision)
+	}
+	return next.RoundEpoch > old.RoundEpoch
+}
+
+// UpsertSnapshot atomically orders per-chat writes; a terminal tombstone
+// blocks late callbacks for a completed round. Stale writes are no-ops.
 func (s *ActiveGameStore) UpsertSnapshot(ctx context.Context, snap ActiveGameSnapshot) error {
 	if s == nil || snap.ChatID == 0 {
 		return nil
 	}
+	if snap.GameID == "" {
+		return errors.New("round identity missing")
+	}
+	snap = normalizeLegacySnapshot(snap)
 	if s.db == nil {
 		s.memMu.Lock()
-		s.mem[snap.ChatID] = snap
-		s.memMu.Unlock()
+		defer s.memMu.Unlock()
+		old, ok := s.mem[snap.ChatID]
+		if !ok || newerSnapshot(snap, old) {
+			s.mem[snap.ChatID] = snap
+		}
 		return nil
 	}
-	_, err := s.coll.ReplaceOne(
-		ctx,
-		bson.M{"chat_id": snap.ChatID},
-		snap,
-		options.Replace().SetUpsert(true),
-	)
+	if !s.ready.Load() {
+		return errors.New("snapshot unique index not verified")
+	}
+	// Query always binds the chat. An existing newer row cannot be overwritten:
+	// the unique chat_id index rejects that stale upsert.
+	same := bson.M{"game_id": snap.GameID, "terminal": bson.M{"$ne": true}}
+	if !snap.Terminal {
+		same["$or"] = bson.A{bson.M{"revision": bson.M{"$lt": snap.Revision}}, bson.M{"revision": bson.M{"$exists": false}}}
+	}
+	newer := bson.M{"game_id": bson.M{"$ne": snap.GameID}, "round_epoch": bson.M{"$lt": snap.RoundEpoch}}
+	legacy := bson.M{"game_id": bson.M{"$ne": snap.GameID}, "round_epoch": bson.M{"$exists": false}, "started_at": bson.M{"$lt": snap.StartedAt}}
+	filter := bson.M{"chat_id": snap.ChatID, "$or": bson.A{same, newer, legacy}}
+	_, err := s.coll.ReplaceOne(ctx, filter, snap, options.Replace().SetUpsert(true))
+	if mongo.IsDuplicateKeyError(err) {
+		res, updateErr := s.coll.ReplaceOne(ctx, filter, snap)
+		if updateErr != nil {
+			return updateErr
+		}
+		if res.MatchedCount == 1 {
+			return nil
+		}
+		var old ActiveGameSnapshot
+		if getErr := s.coll.FindOne(ctx, bson.M{"chat_id": snap.ChatID}).Decode(&old); getErr != nil {
+			return getErr
+		}
+		if newerSnapshot(snap, old) {
+			return errors.New("snapshot write conflict not confirmed")
+		}
+		return nil
+	}
 	if err != nil {
 		slog.Warn("[WordGrid][Persist] UpsertSnapshot failed", "chat_id", snap.ChatID, "error", err)
 	}
 	return err
 }
 
-// DeleteSnapshot removes the persisted snapshot for chatID.
-func (s *ActiveGameStore) DeleteSnapshot(ctx context.Context, chatID int64) error {
-	if s == nil || chatID == 0 {
-		return nil
-	}
-	if s.db == nil {
-		s.memMu.Lock()
-		delete(s.mem, chatID)
-		s.memMu.Unlock()
-		return nil
-	}
-	_, err := s.coll.DeleteOne(ctx, bson.M{"chat_id": chatID})
-	if err != nil {
-		slog.Warn("[WordGrid][Persist] DeleteSnapshot failed", "chat_id", chatID, "error", err)
-	}
-	return err
+// DeleteSnapshot is an identity-bound terminal record, not a chat-wide delete.
+func (s *ActiveGameStore) DeleteSnapshot(ctx context.Context, snap ActiveGameSnapshot) error {
+	snap.Terminal = true
+	snap.ExpiresAt = time.Now().Add(24 * time.Hour)
+	return s.UpsertSnapshot(ctx, snap)
 }
 
 // LoadAllSnapshots returns all persisted active round snapshots.
@@ -154,11 +200,13 @@ func (s *ActiveGameStore) LoadAllSnapshots(ctx context.Context) ([]ActiveGameSna
 		defer s.memMu.Unlock()
 		out := make([]ActiveGameSnapshot, 0, len(s.mem))
 		for _, snap := range s.mem {
-			out = append(out, snap)
+			if !snap.Terminal {
+				out = append(out, normalizeLegacySnapshot(snap))
+			}
 		}
 		return out, nil
 	}
-	cur, err := s.coll.Find(ctx, bson.M{})
+	cur, err := s.coll.Find(ctx, bson.M{"terminal": bson.M{"$ne": true}})
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +214,9 @@ func (s *ActiveGameStore) LoadAllSnapshots(ctx context.Context) ([]ActiveGameSna
 	var out []ActiveGameSnapshot
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err
+	}
+	for i := range out {
+		out[i] = normalizeLegacySnapshot(out[i])
 	}
 	return out, nil
 }

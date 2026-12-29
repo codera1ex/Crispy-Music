@@ -118,7 +118,7 @@ func TestRepairStopRetainsOwnershipUntilConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = mgr.Commit(ctx, h, "assistant-1", session.TrackSnapshot{TrackID: "x"}); err != nil {
+	if _, err = fixtureWebVCCommit(t, ctx, mgr, h, "assistant-1", session.TrackSnapshot{TrackID: "x"}, 2); err != nil {
 		t.Fatal(err)
 	}
 	r := Manager.getOrCreate(nil, id)
@@ -172,8 +172,21 @@ func TestRepairLeaseLossAfterTrackChanges(t *testing.T) {
 		t.Fatal("Y not active")
 	}
 	r.mu.Unlock()
-	if err := mgr.ForceStop(ctx, id); err != nil {
-		t.Fatal(err)
+	if err := mgr.ForceStop(ctx, id); !errors.Is(err, session.ErrVCCleanupPending) {
+		t.Fatalf("force idle must not clear transport: %v", err)
+	}
+	doc, _, err := mgr.Current(ctx, id)
+	if err != nil || doc.VCTransportState != session.VCActive {
+		t.Fatalf("lost durable successor: %v %v", doc, err)
+	}
+	if err = mgr.ClearVCAttempt(ctx, r.leaseHandle, doc.AttemptGeneration-1); !errors.Is(err, session.ErrLeaseLost) {
+		t.Fatalf("stale ack cleared successor: %v", err)
+	}
+	if !Manager.Stop(nil, id) {
+		t.Fatal("confirmed current generation stop failed")
+	}
+	if _, _, err = mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: id, Engine: session.EngineWebApp}); err != nil {
+		t.Fatal("handoff after confirmed exit failed", err)
 	}
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
@@ -250,7 +263,7 @@ func TestRepairStaleBridgeReplaysOnlyIdenticalOwnedFence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "synthetic"}); err != nil {
+		if _, err = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "synthetic"}, 4); err != nil {
 			t.Fatal(err)
 		}
 		r := Manager.getOrCreate(nil, id)
@@ -265,7 +278,7 @@ func TestRepairStaleBridgeReplaysOnlyIdenticalOwnedFence(t *testing.T) {
 		if owned && (err != nil || len(drv.seen) != 2 || drv.seen[0] != drv.seen[1]) {
 			t.Fatal("owned fence changed or not replayed", err, len(drv.seen))
 		}
-		if !owned && (err == nil || len(drv.seen) != 1) {
+		if !owned && (err == nil || len(drv.seen) != 0) {
 			t.Fatal("foreign owner adopted", err, len(drv.seen))
 		}
 	}

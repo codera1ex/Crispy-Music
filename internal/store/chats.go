@@ -82,7 +82,7 @@ func (db *Database) getChat(chatID int64) (*Chats, error) {
 // AddChat adds a new group chat to the database if it does not already exist.
 func (db *Database) AddChat(chatID int64) error {
 	if db == nil || db.chatDB == nil || chatID >= 0 {
-		return nil
+		return fmt.Errorf("group directory unavailable or invalid ID")
 	}
 	chat, _ := db.getChat(chatID)
 	if chat != nil {
@@ -282,11 +282,14 @@ func FilterUniqueUserIDs(ids []int64, exclude ...int64) []int64 {
 }
 
 func (db *Database) GetAllChats() ([]int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return db.directoryChats(ctx, true)
+}
+func (db *Database) directoryChats(ctx context.Context, refresh bool) ([]int64, error) {
 	if db == nil || db.chatDB == nil {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	cursor, err := db.chatDB.Find(ctx, bson.M{})
 	if err != nil {
@@ -327,7 +330,7 @@ func (db *Database) GetAllChats() ([]int64, error) {
 		}
 		seen[chatID] = struct{}{}
 		chats = append(chats, chatID)
-		if db.chatCache != nil {
+		if refresh && db.chatCache != nil {
 			doc := Chats{
 				ID:                 chatID,
 				AdminPlay:          raw.AdminPlay,

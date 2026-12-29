@@ -7,18 +7,19 @@
 package utils
 
 type PlayerCache struct {
-	URL       string `json:"url"`
-	Name      string `json:"name"`
-	Loop      int    `json:"loop"`
-	User      string `json:"user"`
-	FilePath  string `json:"file_path"`
-	Thumbnail string `json:"thumbnail"`
-	TrackID   string `json:"track_id"`
-	Duration  int32  `json:"duration"`
-	Channel   string `json:"channel"`
-	Views     string `json:"views"`
-	IsVideo   bool   `json:"is_video"`
-	Platform  string `json:"platform"`
+	QueueEntryID string `json:"-"`
+	URL          string `json:"url"`
+	Name         string `json:"name"`
+	Loop         int    `json:"loop"`
+	User         string `json:"user"`
+	FilePath     string `json:"file_path"`
+	Thumbnail    string `json:"thumbnail"`
+	TrackID      string `json:"track_id"`
+	Duration     int32  `json:"duration"`
+	Channel      string `json:"channel"`
+	Views        string `json:"views"`
+	IsVideo      bool   `json:"is_video"`
+	Platform     string `json:"platform"`
 }
 
 type TrackInfo struct {

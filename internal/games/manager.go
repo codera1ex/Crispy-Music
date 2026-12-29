@@ -8,6 +8,7 @@ package games
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -38,6 +39,10 @@ type GameManager struct {
 	groupCoinCooldown map[int64]time.Time
 	stateStore        StateStore
 	activeStore       *ActiveGameStore
+	persistMu         sync.Mutex
+	persistWG         sync.WaitGroup
+	persistClosing    bool
+	persistErr        error
 	settingsStore     *ChatSettingsStore
 	statsStore        *StatsStore
 	telemetry         *TelemetryTracker
@@ -480,6 +485,10 @@ func (m *GameManager) StartGame(chatID int64, onTimeout func(chatID int64, summa
 
 // StartGameWithStarter starts a new 8x8 Word Grid round for chatID with StartedBy set atomically.
 func (m *GameManager) StartGameWithStarter(chatID, starterID int64, onTimeout func(chatID int64, summary *RoundSummary)) (*WordGridGame, error) {
+	if !m.admitGamePersistenceOperation() {
+		return nil, errors.New("game manager draining")
+	}
+	defer m.persistWG.Done()
 	if m == nil || chatID == 0 {
 		return nil, ErrGameAlreadyActive
 	}
@@ -879,6 +888,10 @@ func (m *GameManager) IsBoardEditCurrent(chatID int64, editSeq uint64) bool {
 
 // AbortGame removes an unposted/failed game without triggering the post-round cooldown.
 func (m *GameManager) AbortGame(chatID int64) {
+	if !m.admitGamePersistenceOperation() {
+		return
+	}
+	defer m.persistWG.Done()
 	m.mu.Lock()
 	g := m.games[chatID]
 	if g != nil {
@@ -891,7 +904,6 @@ func (m *GameManager) AbortGame(chatID int64) {
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
-	m.deleteSnapshotAsync(chatID)
 
 	if g == nil {
 		return
@@ -901,7 +913,7 @@ func (m *GameManager) AbortGame(chatID int64) {
 	g.editSeq++
 	stopTimersLocked(g)
 	g.mu.Unlock()
-	m.deleteSnapshotAsync(chatID)
+	m.deleteSnapshotAsync(g)
 }
 
 // EndGame terminates an active round early and returns its final RoundSummary.
@@ -914,6 +926,10 @@ func (m *GameManager) EndGameForGame(chatID int64, gameID string) (*RoundSummary
 }
 
 func (m *GameManager) endGame(chatID int64, expectedGameID string) (*RoundSummary, bool) {
+	if !m.admitGamePersistenceOperation() {
+		return nil, false
+	}
+	defer m.persistWG.Done()
 	m.mu.Lock()
 	g := m.games[chatID]
 	if g != nil && expectedGameID != "" && g.GameID != expectedGameID {
@@ -931,7 +947,6 @@ func (m *GameManager) endGame(chatID int64, expectedGameID string) (*RoundSummar
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
-	m.deleteSnapshotAsync(chatID)
 
 	if g == nil {
 		return nil, false
@@ -947,6 +962,7 @@ func (m *GameManager) endGame(chatID int64, expectedGameID string) (*RoundSummar
 	stopTimersLocked(g)
 	summary := g.SummaryLocked(false)
 	g.mu.Unlock()
+	m.deleteSnapshotAsync(g)
 	m.onRoundFinished(summary)
 	return summary, true
 }
@@ -960,6 +976,10 @@ func (m *GameManager) ProcessGuess(
 	playerID int64,
 	onBoardEdit func(summary *RoundSummary),
 ) (GuessOutcome, *RoundSummary) {
+	if !m.admitGamePersistenceOperation() {
+		return GuessOutcome{Result: GuessInvalid}, nil
+	}
+	defer m.persistWG.Done()
 	g := m.getGame(chatID)
 	if g == nil {
 		return GuessOutcome{Result: GuessInvalid}, nil
@@ -997,7 +1017,7 @@ func (m *GameManager) ProcessGuess(
 		if store != nil {
 			store.RemoveActiveChat(chatID)
 		}
-		m.deleteSnapshotAsync(chatID)
+		m.deleteSnapshotAsync(g)
 		m.onRoundFinished(summary)
 		return outcome, summary
 	}
@@ -1083,6 +1103,10 @@ func (m *GameManager) triggerFinalClue(chatID int64, target *WordGridGame) {
 }
 
 func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
+	if !m.admitGamePersistenceOperation() {
+		return
+	}
+	defer m.persistWG.Done()
 	m.mu.Lock()
 	cur := m.games[chatID]
 	if cur != target {
@@ -1098,8 +1122,6 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 	if store != nil {
 		store.RemoveActiveChat(chatID)
 	}
-	m.deleteSnapshotAsync(chatID)
-
 	target.mu.Lock()
 	if target.Ended {
 		target.mu.Unlock()
@@ -1111,6 +1133,7 @@ func (m *GameManager) expireGame(chatID int64, target *WordGridGame) {
 	summary := target.SummaryLocked(true)
 	cb := target.onTimeout
 	target.mu.Unlock()
+	m.deleteSnapshotAsync(target)
 
 	m.onRoundFinished(summary)
 	if cb != nil {
@@ -1213,11 +1236,7 @@ func (m *GameManager) scheduleSnapshotPersistLocked(g *WordGridGame) {
 		g.snapshotDirty = false
 		g.lastSnapshotAt = time.Now()
 		snap := g.SnapshotLocked()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = activeStore.UpsertSnapshot(ctx, snap)
-		}()
+		m.queueSnapshot(activeStore, snap)
 		return
 	}
 	if g.snapshotTimer != nil {
@@ -1237,36 +1256,89 @@ func (m *GameManager) scheduleSnapshotPersistLocked(g *WordGridGame) {
 		g.snapshotDirty = false
 		g.lastSnapshotAt = time.Now()
 		snap := g.SnapshotLocked()
+		m.queueSnapshot(activeStore, snap)
 		g.mu.Unlock()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = activeStore.UpsertSnapshot(ctx, snap)
 	})
 }
 
-func (m *GameManager) deleteSnapshotAsync(chatID int64) {
-	if m == nil || chatID == 0 {
+func (m *GameManager) queueSnapshot(store *ActiveGameStore, snap ActiveGameSnapshot) {
+	m.persistMu.Lock()
+	if m.persistClosing {
+		m.persistMu.Unlock()
+		return
+	}
+	m.persistWG.Add(1)
+	m.persistMu.Unlock()
+	go func() {
+		defer m.persistWG.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var err error
+		if snap.Terminal {
+			err = store.DeleteSnapshot(ctx, snap)
+		} else {
+			err = store.UpsertSnapshot(ctx, snap)
+		}
+		if err != nil {
+			m.persistMu.Lock()
+			m.persistErr = errors.Join(m.persistErr, err)
+			m.persistMu.Unlock()
+		}
+	}()
+}
+func (m *GameManager) admitGamePersistenceOperation() bool {
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+	if m.persistClosing {
+		return false
+	}
+	m.persistWG.Add(1)
+	return true
+}
+
+// End callbacks are already admitted to the drain before removing a round.
+func (m *GameManager) deleteSnapshotAsync(g *WordGridGame) {
+	if m == nil || g == nil {
 		return
 	}
 	m.mu.RLock()
-	activeStore := m.activeStore
+	store := m.activeStore
 	m.mu.RUnlock()
-	if activeStore == nil {
+	if store == nil {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = activeStore.DeleteSnapshot(ctx, chatID)
-	}()
+	g.mu.Lock()
+	snap := g.SnapshotLocked()
+	snap.Terminal = true
+	g.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := store.DeleteSnapshot(ctx, snap); err != nil {
+		m.persistMu.Lock()
+		m.persistErr = errors.Join(m.persistErr, err)
+		m.persistMu.Unlock()
+	}
 }
 
 // FlushSnapshots synchronously persists all active rounds to ActiveGameStore on graceful shutdown.
-func (m *GameManager) FlushSnapshots(ctx context.Context) {
+func (m *GameManager) FlushSnapshots(ctx context.Context) error {
 	if m == nil {
-		return
+		return nil
 	}
+	m.persistMu.Lock()
+	m.persistClosing = true
+	m.persistMu.Unlock()
+	done := make(chan struct{})
+	go func() { m.persistWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	m.persistMu.Lock()
+	failure := m.persistErr
+	m.persistMu.Unlock()
+
 	m.mu.RLock()
 	activeStore := m.activeStore
 	activeGames := make([]*WordGridGame, 0, len(m.games))
@@ -1277,7 +1349,7 @@ func (m *GameManager) FlushSnapshots(ctx context.Context) {
 	}
 	m.mu.RUnlock()
 	if activeStore == nil || len(activeGames) == 0 {
-		return
+		return failure
 	}
 
 	for _, g := range activeGames {
@@ -1286,11 +1358,12 @@ func (m *GameManager) FlushSnapshots(ctx context.Context) {
 			g.mu.Unlock()
 			continue
 		}
-		g.snapshotDirty = false
+		stopTimersLocked(g)
 		snap := g.SnapshotLocked()
 		g.mu.Unlock()
-		_ = activeStore.UpsertSnapshot(ctx, snap)
+		failure = errors.Join(failure, activeStore.UpsertSnapshot(ctx, snap))
 	}
+	return failure
 }
 
 func (m *GameManager) scheduleBoardEditLocked(g *WordGridGame, onBoardEdit func(summary *RoundSummary)) {

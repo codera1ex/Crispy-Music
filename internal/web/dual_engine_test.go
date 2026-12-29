@@ -186,12 +186,12 @@ func TestMiniAppMusicBlockedWhileVCAssistantActiveAndPrivateTalkAllowed(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{
+	if _, err := fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{
 		TrackID:     "trk-vc-1",
 		Title:       "Midnight City",
 		URL:         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
 		RequestedBy: "Alice",
-	}); err != nil {
+	}, 1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -351,7 +351,7 @@ func TestCommandRoutingBetweenVCAssistantAndWebApp(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	activeRoom := Manager.getOrCreate(nil, chatID)
@@ -402,7 +402,7 @@ func TestEmptyVCGraceWebhookAndExpiryCleanup(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	activeRoom := Manager.getOrCreate(nil, chatID)
@@ -557,7 +557,7 @@ func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk1", Title: "Song"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	activeRoom := Manager.getOrCreate(nil, chatID)
@@ -608,8 +608,8 @@ func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
 	if state.VCSession == nil || state.VCSession.Muted {
 		t.Fatalf("expected VCSession.Muted to be false after auto-unmute, got %+v", state.VCSession)
 	}
-	if state.Playback.Status != "playing" {
-		t.Fatalf("expected playback status playing after auto-unmute, got %q", state.Playback.Status)
+	if state.Playback.Status != "paused" {
+		t.Fatalf("auto-unmute must preserve user pause, got %q", state.Playback.Status)
 	}
 }
 
@@ -661,19 +661,19 @@ func TestPlayVCWithInviteRecoveryOnExpiredHash(t *testing.T) {
 		TrackID: "b8VXFul_Tzs",
 		Title:   "Test Track",
 	})
-	if err != nil {
-		t.Fatalf("expected invite recovery to succeed, got err=%v", err)
+	if err == nil || assistant.ClassifyVCFailure(err) != "invite_invalid" {
+		t.Fatalf("expected accurate invite invalid error: %v", err)
 	}
 	if acc == nil || acc.ID != "assistant-1" {
 		t.Fatalf("expected assistant-1, got %+v", acc)
 	}
-	if creatorCalls != 1 {
-		t.Fatalf("expected 1 fresh invite link creation call, got %d", creatorCalls)
+	if creatorCalls != 0 {
+		t.Fatalf("expected no fresh invite creation call, got %d", creatorCalls)
 	}
 	drv.mu.Lock()
 	defer drv.mu.Unlock()
-	if len(drv.playCalls) != 2 {
-		t.Fatalf("expected 2 Play calls (stale + fresh retry), got %d", len(drv.playCalls))
+	if len(drv.playCalls) != 1 {
+		t.Fatalf("expected one Play call, got %d", len(drv.playCalls))
 	}
 }
 
@@ -715,7 +715,7 @@ func TestPlayVCAlreadyJoinedSkipsFreshInvite(t *testing.T) {
 	}
 }
 
-func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
+func TestMutedVCAssistantBlocksUntilConfirmedHandoff(t *testing.T) {
 	drv := &mockVCDriver{}
 	mgr, pool := setupDualTestEnv(t, drv)
 	chatID := int64(-1002664307340)
@@ -733,7 +733,7 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-muted", Title: "Muted VC Song"}); err != nil {
+	if _, err := fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk-muted", Title: "Muted VC Song"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	pool.MarkActive("vc-1", chatID)
@@ -756,19 +756,19 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 	activeRoom.Status = "playing"
 	activeRoom.mu.Unlock()
 
-	if blocked, _ := IsMiniAppMusicBlocked(chatID); blocked {
-		t.Fatal("expected IsMiniAppMusicBlocked to be false when VC assistant is muted")
+	if blocked, _ := IsMiniAppMusicBlocked(chatID); !blocked {
+		t.Fatal("muted transport is not proof of physical exit")
 	}
 
 	state := Manager.GetRoomStateData(nil, chatID)
-	if state.ActiveEngine == string(session.EngineVCAssistant) {
-		t.Fatalf("expected ActiveEngine not to lock Mini App while VC assistant is muted, got %q", state.ActiveEngine)
+	if state.ActiveEngine != string(session.EngineVCAssistant) {
+		t.Fatalf("expected VC ownership until confirmed handoff, got %q", state.ActiveEngine)
 	}
 	if state.VCSession == nil || state.VCSession.Active || !state.VCSession.Muted {
 		t.Fatalf("expected VCSession Active=false Muted=true, got %+v", state.VCSession)
 	}
-	if state.Track == nil || state.Track.AudioURL == "" {
-		t.Fatalf("expected Track.AudioURL preserved for Mini App playback while VC muted, got %+v", state.Track)
+	if state.Track == nil || state.Track.AudioURL != "" {
+		t.Fatalf("Mini App audio URL exposed before confirmed handoff, got %+v", state.Track)
 	}
 
 	webHandle, needCommit, err := AcquireWebAppLeaseForPlayback(ctx, chatID, &utils.PlayerCache{
@@ -795,7 +795,7 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 		Engine: session.EngineVCAssistant,
 		Track:  session.TrackSnapshot{TrackID: "trk-ho-1", Title: "Handover Song"},
 	})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-1", Title: "Handover Song"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-1", Title: "Handover Song"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
@@ -864,7 +864,7 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 		Engine: session.EngineVCAssistant,
 		Track:  session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"},
 	})
-	_, _ = mgr.Commit(ctx, h2, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h2, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"}, 1)
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ho-2", Name: "No Listener Song", FilePath: repairMediaFixture(t), Duration: 120})
 	activeRoom.mu.Lock()
 	activeRoom.activeEngine = session.EngineVCAssistant
@@ -1026,17 +1026,34 @@ func TestBannedAssistantFreshInviteExpiredFallsBackToMiniAppRoom(t *testing.T) {
 	room.ChatCache.AddSong(chatID, song)
 
 	res, err := StartGroupVCPlayback(nil, nil, chatID, song, 9001, false)
-	if err != nil {
-		t.Fatalf("expected Mini App room fallback instead of error, got: %v", err)
-	}
-	if res == nil || res.Outcome != OutcomeFallbackWebApp {
-		t.Fatalf("expected OutcomeFallbackWebApp, got %+v", res)
+	if err == nil || assistant.ClassifyVCFailure(err) != "invite_invalid" || res != nil {
+		t.Fatalf("expected explicit invalid invite, no fallback: %v %v", res, err)
 	}
 
 	noticeMu.Lock()
 	gotNotices := append([]string(nil), notices...)
 	noticeMu.Unlock()
-	if len(gotNotices) == 0 || !strings.Contains(gotNotices[0], "ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ") {
-		t.Fatalf("expected banned assistant notice, got %+v", gotNotices)
+	for _, n := range gotNotices {
+		if strings.Contains(n, "ᴀssɪsᴛᴀɴᴛ ʙᴀɴɴᴇᴅ") {
+			t.Fatal("expired invite incorrectly reported banned")
+		}
 	}
+}
+
+func fixtureWebVCCommit(t *testing.T, ctx context.Context, m *session.Manager, h *session.LeaseHandle, aid string, tr session.TrackSnapshot, gen uint64) (*session.SessionDoc, error) {
+	t.Helper()
+	if h == nil {
+		return nil, session.ErrLeaseLost
+	}
+	if err := m.BeginVCAttempt(ctx, h, aid, gen); err != nil {
+		return nil, err
+	}
+	doc, err := m.Commit(ctx, h, aid, tr, gen)
+	if err == nil {
+		r := Manager.getOrCreate(nil, h.ChatID)
+		r.mu.Lock()
+		r.playbackGen = gen
+		r.mu.Unlock()
+	}
+	return doc, err
 }

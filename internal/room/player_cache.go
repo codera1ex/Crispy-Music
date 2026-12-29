@@ -7,6 +7,8 @@
 package room
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"github.com/codera1ex/crispy-music/internal/utils"
 	"math"
 	"sync"
@@ -67,13 +69,25 @@ func (c *ChatCacher) getOrCreate(chatID int64) *VCData {
 	return data
 }
 
+func enqueueCopy(song *utils.PlayerCache) *utils.PlayerCache {
+	if song == nil {
+		return nil
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		panic("queue identity entropy unavailable")
+	}
+	song.QueueEntryID = hex.EncodeToString(raw[:])
+	return cloneTrack(song)
+}
+
 // AddSong appends a track to the end of the queue.
 func (c *ChatCacher) AddSong(chatID int64, song *utils.PlayerCache) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	data := c.getOrCreate(chatID)
-	data.Queue = append(data.Queue, cloneTrack(song))
+	data.Queue = append(data.Queue, enqueueCopy(song))
 
 	return len(data.Queue)
 }
@@ -89,7 +103,7 @@ func (c *ChatCacher) AddSongs(chatID int64, songs []*utils.PlayerCache) int {
 
 	data := c.getOrCreate(chatID)
 	for _, song := range songs {
-		data.Queue = append(data.Queue, cloneTrack(song))
+		data.Queue = append(data.Queue, enqueueCopy(song))
 	}
 
 	return len(data.Queue)
@@ -105,13 +119,13 @@ func (c *ChatCacher) AddSongToFront(chatID int64, song *utils.PlayerCache) int {
 	data := c.getOrCreate(chatID)
 
 	if len(data.Queue) == 0 {
-		data.Queue = append(data.Queue, cloneTrack(song))
+		data.Queue = append(data.Queue, enqueueCopy(song))
 		return 1
 	}
 
 	data.Queue = append(data.Queue, nil)
 	copy(data.Queue[2:], data.Queue[1:])
-	data.Queue[1] = cloneTrack(song)
+	data.Queue[1] = enqueueCopy(song)
 
 	return len(data.Queue)
 }
@@ -182,6 +196,15 @@ func (c *ChatCacher) RemoveCurrentSong(chatID int64) *utils.PlayerCache {
 }
 
 func (c *ChatCacher) RemoveCurrentSongIf(chatID int64, expected string) *utils.PlayerCache {
+	return c.removeCurrent(chatID, expected, "")
+}
+func (c *ChatCacher) RemoveCurrentEntry(chatID int64, expected string) *utils.PlayerCache {
+	if expected == "" {
+		return nil
+	}
+	return c.removeCurrent(chatID, "", expected)
+}
+func (c *ChatCacher) removeCurrent(chatID int64, expected, entry string) *utils.PlayerCache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -191,7 +214,7 @@ func (c *ChatCacher) RemoveCurrentSongIf(chatID int64, expected string) *utils.P
 	}
 
 	removed := data.Queue[0]
-	if expected != "" && (removed == nil || removed.TrackID != expected) {
+	if (expected != "" && (removed == nil || removed.TrackID != expected)) || (entry != "" && (removed == nil || removed.QueueEntryID != entry)) {
 		return nil
 	}
 
@@ -556,10 +579,19 @@ func cloneTrack(track *utils.PlayerCache) *utils.PlayerCache {
 // UpdatePlayingMedia publishes a completed download only if that track still owns playback.
 // A download finishing after skip/stop must never restart a superseded track.
 func (c *ChatCacher) UpdatePlayingMedia(chatID int64, trackID, filePath string, duration int32) bool {
+	return c.updatePlayingMedia(chatID, trackID, "", filePath, duration)
+}
+func (c *ChatCacher) UpdatePlayingEntryMedia(chatID int64, trackID, entry, filePath string, duration int32) bool {
+	if entry == "" {
+		return false
+	}
+	return c.updatePlayingMedia(chatID, trackID, entry, filePath, duration)
+}
+func (c *ChatCacher) updatePlayingMedia(chatID int64, trackID, entry, filePath string, duration int32) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	data, ok := c.chatCache[chatID]
-	if !ok || len(data.Queue) == 0 || data.Queue[0] == nil || data.Queue[0].TrackID != trackID {
+	if !ok || len(data.Queue) == 0 || data.Queue[0] == nil || data.Queue[0].TrackID != trackID || (entry != "" && data.Queue[0].QueueEntryID != entry) {
 		return false
 	}
 	data.Queue[0].FilePath = filePath

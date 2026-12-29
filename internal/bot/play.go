@@ -336,7 +336,7 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	stopProg1()
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
-		if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
+		if advErr := web.AdvanceFailedEntry(c, chatId, &saveCache); advErr != nil {
 			slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
 		}
 		_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
@@ -493,7 +493,7 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		stopProg2()
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
-			if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
+			if advErr := web.AdvanceFailedEntry(c, chatId, &saveCache); advErr != nil {
 				slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
 			}
 			_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
@@ -517,8 +517,10 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 	res, err := web.StartGroupVCPlayback(c, updater, chatId, saveCache, senderID, force, onStarted...)
 	if err != nil {
 		c.Logger.Warnf("play: VC playback start failed chat_id=%d: %v", chatId, err)
-		if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
-			slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
+		if !web.NonTerminalStartError(err) {
+			if advErr := web.AdvanceFailedEntry(c, chatId, saveCache); advErr != nil {
+				slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
+			}
 		}
 		msgText := formatVCStartError(err)
 		if updater != nil && updater.Id != 0 {

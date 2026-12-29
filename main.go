@@ -160,11 +160,20 @@ func main() {
 	if err := web.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("[Boot] Failed shutting down HTTP server cleanly", "error", err)
 	}
-	bot.ShutdownWordGrid()
+	recoveryCtx, cancelRecovery := context.WithTimeout(context.Background(), 5*time.Second)
+	recoveryErr := bot.StopGameEconomyRecovery(recoveryCtx)
+	cancelRecovery()
+	if recoveryErr != nil {
+		slog.Warn("[Boot] economy recovery drain incomplete", "error", recoveryErr)
+	}
+	wordgridErr := bot.ShutdownWordGrid()
+	if wordgridErr != nil {
+		slog.Warn("[Boot] Word Grid snapshot drain incomplete", "error", wordgridErr)
+	}
 	mafia.DefaultManager.ShutdownAll()
 	stopCleanup()
 	admin.StopMetricsFlusher() // join the final flush before closing Mongo
-	if store.Instance != nil {
+	if store.Instance != nil && recoveryErr == nil && wordgridErr == nil {
 		if err := store.Instance.Close(); err != nil {
 			slog.Warn("[Boot] Failed closing database connection", "error", err)
 		}

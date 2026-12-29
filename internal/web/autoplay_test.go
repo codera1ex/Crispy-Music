@@ -162,7 +162,7 @@ func TestVCAssistantAutoplayAdvancesOnWebhookAndPrewarms(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "vc-seed", Title: "VC Seed"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "vc-seed", Title: "VC Seed"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
@@ -284,7 +284,7 @@ func TestRoomStateDoesNotReportPlayingWhenVCStreamInactive(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ghost", Title: "Ghost"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "trk-ghost", Title: "Ghost"}, 1)
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ghost", Name: "Ghost", FilePath: "/tmp/g.m4a", Duration: 120})
 
 	activeRoom := Manager.getOrCreate(nil, chatID)
@@ -322,7 +322,7 @@ func TestVCAssistantAutoplayAdvancesEvenIfLocalEngineUnset(t *testing.T) {
 
 	ctx := context.Background()
 	h, _, _ := mgr.TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineVCAssistant})
-	_, _ = mgr.Commit(ctx, h, "vc-1", session.TrackSnapshot{TrackID: "seed-rec", Title: "Seed Rec"})
+	_, _ = fixtureWebVCCommit(t, ctx, mgr, h, "vc-1", session.TrackSnapshot{TrackID: "seed-rec", Title: "Seed Rec"}, 1)
 	pool.MarkActive("vc-1", chatID)
 
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "seed-rec", Name: "Seed Rec", FilePath: audioFile, Duration: 180, Platform: utils.YouTube})

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"math/rand/v2"
 	"sort"
 	"strings"
@@ -95,13 +96,14 @@ type NotifyMeHandler interface {
 
 // GameResult describes the outcome of a finished or cancelled Mafia game.
 type GameResult struct {
-	GameID      string
-	ChatID      int64
-	Cancelled   bool
-	PlayerCount int
-	WinnerTeam  Team
-	WinnerName  string
-	WinnerIDs   []int64
+	GameID           string
+	ChatID           int64
+	Cancelled        bool
+	PlayerCount      int
+	WinnerTeam       Team
+	WinnerName       string
+	WinnerIDs        []int64
+	StatsPersistence string // durable, durable_pending, unconfirmed, local_only, not_applicable
 }
 
 // Config controls room limits and phase durations.
@@ -2153,12 +2155,14 @@ func (r *GameRoom) finishCleanup(result GameResult, playerIDs []int64) {
 			r.mu.Unlock()
 			r.promptNotifyMe(notifyIDs)
 		}
+		result.StatsPersistence = "not_applicable"
 		if !result.Cancelled && r.buffStore != nil {
+			result.StatsPersistence = "unconfirmed"
 			r.mu.Lock()
 			alreadyRecorded := r.statsRecorded
 			var outcomes []PlayerMatchOutcome
 			if !alreadyRecorded {
-				r.statsRecorded = true
+				// Mark only after the durable outcome is acknowledged.
 				winnerSet := make(map[int64]bool, len(result.WinnerIDs))
 				for _, wid := range result.WinnerIDs {
 					winnerSet[wid] = true
@@ -2177,8 +2181,28 @@ func (r *GameRoom) finishCleanup(result GameResult, playerIDs []int64) {
 			r.mu.Unlock()
 			if len(outcomes) > 0 {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = r.buffStore.RecordMatchOutcome(ctx, result.GameID, outcomes)
+				err := r.buffStore.RecordMatchOutcome(ctx, result.GameID, outcomes)
 				cancel()
+				if err != nil {
+					if errors.Is(err, ErrOutcomeDurablePending) {
+						result.StatsPersistence = "durable_pending"
+						r.sendGroup("Match statistics are saved for recovery; ranking updates are pending.", nil)
+					} else {
+						// A failed first write must not be advertised as durable. The in-memory
+						// retry may be lost if the process stops before Mongo acknowledges it.
+						r.sendGroup("Match statistics could not be confirmed saved. Ranking updates may be missing if the bot restarts.", nil)
+					}
+					slog.Warn("[Mafia] match stats persistence not complete", "game_id", result.GameID, "persistence", result.StatsPersistence, "error", err)
+				} else {
+					r.mu.Lock()
+					r.statsRecorded = true
+					r.mu.Unlock()
+					result.StatsPersistence = "durable"
+					if store, ok := r.buffStore.(*MongoBuffStore); ok && store.db == nil {
+						result.StatsPersistence = "local_only"
+						r.sendGroup("Match statistics are stored only in memory; durable ranking storage is unavailable.", nil)
+					}
+				}
 			}
 		}
 		r.mu.RLock()

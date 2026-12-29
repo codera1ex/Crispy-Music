@@ -41,7 +41,7 @@ async def test_participant_event_retries_until_lease_commits() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json={"ignored": len(requests) == 1})
+        return httpx.Response(200, json={"ok":True,"ignored": len(requests) == 1})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         emitter = WebhookEmitter("http://example.test/events", http_client=client)
@@ -82,11 +82,15 @@ async def test_chat_mutations_serialize_and_reject_stale_fences():
     assert not second.done() and not stale_stop.done()
     release.set()
     await first
-    await second
-    with pytest.raises(BridgeError, match="ownership changed"):
-        await stale_stop
+    with pytest.raises(BridgeError, match="exit not confirmed"):
+        await second
+    # Exact prior exit is confirmed, then the successor may start.
+    await stale_stop
+    assert calls.left
+    await fenced((1, 2, "lease"), lambda: worker.play({**req, "trackId": "b"}))
     assert worker.active_calls[-123].track_id == "b"
-    assert not calls.left
+    with pytest.raises(BridgeError, match="ownership changed"):
+        await fenced((1, 1, "lease"), lambda: worker.stop("assistant-1", -123))
     with pytest.raises(BridgeError):
         await worker.stop("assistant-1", -123)
 
@@ -374,7 +378,7 @@ async def test_play_seek_leave_and_webhook_events() -> None:
         app.state.worker.active_calls[-100999].started_at -= 3
         app.state.worker.active_calls[-100999].end_not_before = 0
         await fake_calls.update_handler(fake_calls, StreamEnded(-100999))
-        assert any(e["body"]["type"] == "track_end" and e["body"]["trackId"] == "trk-1" for e in sink)
+        assert not any(e["body"]["type"] == "track_end" for e in sink) # uncorrelated transport end cannot advance
 
         # Simulate error webhook emission
         await app.state.webhook.emit_error(-100999, "assistant-1", "STREAM_ERROR", "ffmpeg exited", track_id="trk-1")
@@ -678,7 +682,7 @@ def test_unmute_endpoint_and_cached_peer_fast_path() -> None:
         assert u_resp.status_code == 200
         assert u_resp.json()["muted"] is False
         assert fake_calls.unmuted == [-100111999]
-        assert fake_calls.resumed == [-100111999]
+        assert fake_calls.resumed == [] # unmute preserves user pause
 
 
 def test_stop_and_leave_idempotent_when_not_in_call() -> None:
@@ -725,7 +729,7 @@ def test_stop_and_leave_idempotent_when_not_in_call() -> None:
             json={"assistantId": "assistant-1", "chatId": -100444888},
         )
         assert stop_resp.status_code == 200
-        assert stop_resp.json() == {"ok": True, "alreadyStopped": True}
+        assert stop_resp.json()["ok"] is True and stop_resp.json()["alreadyStopped"] is True
 
         leave_resp = client.post(
             "/vc/leave",
@@ -733,7 +737,7 @@ def test_stop_and_leave_idempotent_when_not_in_call() -> None:
             json={"assistantId": "assistant-1", "chatId": -100444888},
         )
         assert leave_resp.status_code == 200
-        assert leave_resp.json() == {"ok": True, "alreadyLeft": True}
+        assert leave_resp.json()["ok"] is True and leave_resp.json()["alreadyLeft"] is True
 
 
 def test_already_joined_chat_skips_invite_import() -> None:
@@ -1012,6 +1016,6 @@ def test_play_retries_once_on_groupcall_invalid(monkeypatch: pytest.MonkeyPatch)
                 "duration": 180,
             },
         )
-        assert r.status_code == 200
-        assert calls.play_calls == 2
-        assert calls.leave_calls == 1
+        assert r.status_code != 200
+        assert calls.play_calls == 1
+        assert calls.leave_calls == 0

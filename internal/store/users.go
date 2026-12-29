@@ -27,7 +27,7 @@ type Users struct {
 // AddUser adds a new user to the database if they do not already exist.
 func (db *Database) AddUser(userID int64) error {
 	if db == nil || db.userDB == nil || userID <= 0 {
-		return nil
+		return fmt.Errorf("user directory unavailable or invalid ID")
 	}
 	key := toKey(userID)
 	if db.userCache != nil {
@@ -97,11 +97,14 @@ func (db *Database) DirectoryAvailable() bool {
 
 // GetAllUsers retrieves a deduplicated list of all valid positive user IDs from the database.
 func (db *Database) GetAllUsers() ([]int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return db.directoryUsers(ctx, true)
+}
+func (db *Database) directoryUsers(ctx context.Context, refresh bool) ([]int64, error) {
 	if db == nil || db.userDB == nil {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	cursor, err := db.userDB.Find(ctx, bson.M{})
 	if err != nil {
@@ -134,7 +137,7 @@ func (db *Database) GetAllUsers() ([]int64, error) {
 		}
 		seen[userID] = struct{}{}
 		users = append(users, userID)
-		if db.userCache != nil {
+		if refresh && db.userCache != nil {
 			db.userCache.Set(toKey(userID), &Users{ID: userID})
 		}
 	}

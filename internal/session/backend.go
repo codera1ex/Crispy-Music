@@ -14,6 +14,10 @@ import (
 
 // Backend abstracts atomic per-chat session persistence (MongoDB in production, in-memory in tests).
 type Backend interface {
+	BeginVCAttempt(ctx context.Context, chatID int64, token, assistantID string, version int64, generation uint64, now time.Time) error
+	ClearVCAttempt(ctx context.Context, chatID int64, token string, version int64, generation uint64) error
+	ConfirmVCActive(ctx context.Context, chatID int64, token, assistantID string, version int64, generation uint64) error
+	PrepareVCStop(ctx context.Context, chatID int64, token, assistantID string, version int64, generation uint64) error
 	AcquireStarting(ctx context.Context, params acquireParams) (*SessionDoc, error)
 	CommitLease(ctx context.Context, params commitParams) (*SessionDoc, error)
 	TakeoverWebApp(ctx context.Context, params takeoverParams) (*SessionDoc, error)
@@ -38,13 +42,15 @@ type acquireParams struct {
 }
 
 type commitParams struct {
-	ChatID         int64
-	LeaseToken     string
-	Engine         EngineType
-	AssistantID    string
-	Track          TrackSnapshot
-	Now            time.Time
-	LeaseExpiresAt time.Time
+	AcquisitionVersion int64
+	Generation         uint64
+	ChatID             int64
+	LeaseToken         string
+	Engine             EngineType
+	AssistantID        string
+	Track              TrackSnapshot
+	Now                time.Time
+	LeaseExpiresAt     time.Time
 }
 
 type takeoverParams struct {
@@ -92,6 +98,9 @@ func cloneDoc(doc *SessionDoc) *SessionDoc {
 func canAcquireDoc(doc *SessionDoc, p acquireParams) bool {
 	if doc == nil {
 		return true
+	}
+	if doc.HasUnresolvedVC() {
+		return false
 	}
 	if doc.State == StateIdle {
 		return true
@@ -151,6 +160,7 @@ func (m *MemoryBackend) AcquireStarting(_ context.Context, p acquireParams) (*Se
 		LastHeartbeatAt:   p.Now,
 		UpdatedAt:         p.Now,
 		Version:           nextVer,
+		VCTransportState:  VCReserved,
 	}
 	m.docs[p.ChatID] = doc
 	return cloneDoc(doc), nil
@@ -161,13 +171,22 @@ func (m *MemoryBackend) CommitLease(_ context.Context, p commitParams) (*Session
 	defer m.mu.Unlock()
 
 	existing := m.docs[p.ChatID]
-	if existing == nil || existing.LeaseToken != p.LeaseToken || existing.State == StateIdle {
+	if existing == nil || existing.LeaseToken != p.LeaseToken || existing.State != StateStarting || existing.PendingEngine != p.Engine {
 		return nil, ErrLeaseLost
 	}
 	if existing.IsExpired(p.Now) {
 		return nil, ErrLeaseLost
 	}
 
+	if p.Engine == EngineVCAssistant {
+		if existing.VCTransportState != VCPreparing || !existing.HasExactVC() || existing.AttemptAssistant != p.AssistantID || existing.AttemptVersion != p.AcquisitionVersion || existing.AttemptGeneration != p.Generation {
+			return nil, ErrLeaseLost
+		}
+		existing.VCTransportState = VCActive
+		existing.VCAttemptPending = false
+	} else if existing.HasUnresolvedVC() {
+		return nil, ErrVCCleanupPending
+	}
 	existing.Engine = p.Engine
 	existing.PendingEngine = ""
 	existing.State = StateActive
@@ -189,7 +208,7 @@ func (m *MemoryBackend) TakeoverWebApp(_ context.Context, p takeoverParams) (*Se
 	if existing == nil {
 		return nil, ErrLeaseLost
 	}
-	if existing.Engine != EngineWebApp && existing.PendingEngine != EngineWebApp {
+	if existing.HasUnresolvedVC() || (existing.Engine != EngineWebApp && existing.PendingEngine != EngineWebApp) {
 		return nil, conflictForDoc(existing, EngineVCAssistant)
 	}
 	if p.ExpectedVersion > 0 && existing.Version != p.ExpectedVersion {
@@ -212,6 +231,7 @@ func (m *MemoryBackend) TakeoverWebApp(_ context.Context, p takeoverParams) (*Se
 		LastHeartbeatAt:   p.Now,
 		UpdatedAt:         p.Now,
 		Version:           existing.Version + 1,
+		VCTransportState:  VCReserved,
 	}
 	m.docs[p.ChatID] = doc
 	return cloneDoc(doc), nil
@@ -227,6 +247,9 @@ func (m *MemoryBackend) RenewLease(_ context.Context, p renewParams) (*SessionDo
 	}
 	if existing.IsExpired(p.Now) {
 		return nil, ErrLeaseLost
+	}
+	if existing.Engine == EngineVCAssistant && (existing.VCTransportState == VCStopping || (p.AssistantID != "" && existing.AttemptAssistant != "" && p.AssistantID != existing.AttemptAssistant)) {
+		return nil, ErrVCCleanupPending
 	}
 	if p.AssistantID != "" {
 		existing.AssistantID = p.AssistantID
@@ -249,6 +272,13 @@ func (m *MemoryBackend) ReleaseLease(_ context.Context, chatID int64, leaseToken
 	if existing == nil || existing.LeaseToken != leaseToken {
 		return ErrLeaseLost
 	}
+	if existing.HasUnresolvedVC() {
+		return ErrVCCleanupPending
+	}
+	existing.VCTransportState = ""
+	existing.AttemptAssistant = ""
+	existing.AttemptVersion = 0
+	existing.AttemptGeneration = 0
 	existing.Engine = EngineNone
 	existing.PendingEngine = ""
 	existing.State = StateIdle
@@ -270,6 +300,13 @@ func (m *MemoryBackend) ForceIdle(_ context.Context, chatID int64, now time.Time
 	if existing == nil {
 		return nil
 	}
+	if existing.HasUnresolvedVC() {
+		return ErrVCCleanupPending
+	}
+	existing.VCTransportState = ""
+	existing.AttemptAssistant = ""
+	existing.AttemptVersion = 0
+	existing.AttemptGeneration = 0
 	existing.Engine = EngineNone
 	existing.PendingEngine = ""
 	existing.State = StateIdle
@@ -295,7 +332,7 @@ func (m *MemoryBackend) ListNonIdle(_ context.Context) ([]*SessionDoc, error) {
 
 	out := make([]*SessionDoc, 0, len(m.docs))
 	for _, doc := range m.docs {
-		if doc != nil && doc.State != StateIdle && doc.Engine != EngineNone {
+		if doc != nil && doc.State != StateIdle {
 			out = append(out, cloneDoc(doc))
 		}
 	}
@@ -312,7 +349,11 @@ func (m *MemoryBackend) RecoverStaleBootLocks(_ context.Context, currentBootID s
 			continue
 		}
 		// A different process may still be live during a rolling restart.
-		if doc.IsExpired(now) {
+		if !doc.HasUnresolvedVC() && doc.IsExpired(now) {
+			doc.VCTransportState = ""
+			doc.AttemptAssistant = ""
+			doc.AttemptVersion = 0
+			doc.AttemptGeneration = 0
 			doc.Engine = EngineNone
 			doc.PendingEngine = ""
 			doc.State = StateIdle
@@ -327,4 +368,61 @@ func (m *MemoryBackend) RecoverStaleBootLocks(_ context.Context, currentBootID s
 		}
 	}
 	return recovered, nil
+}
+
+func exactVC(d *SessionDoc, token, aid string, version int64, gen uint64) bool {
+	return d != nil && token != "" && version > 0 && gen > 0 && d.LeaseToken == token && d.AttemptVersion == version && d.AttemptGeneration == gen && d.AttemptAssistant != "" && (aid == "" || aid == d.AttemptAssistant)
+}
+func (m *MemoryBackend) BeginVCAttempt(_ context.Context, id int64, token, aid string, version int64, gen uint64, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.docs[id]
+	if d == nil || d.LeaseToken != token || d.State == StateIdle || d.IsExpired(now) || (d.Engine != EngineVCAssistant && d.PendingEngine != EngineVCAssistant) || aid == "" || version <= 0 || gen == 0 {
+		return ErrLeaseLost
+	}
+	if exactVC(d, token, aid, version, gen) && (d.VCTransportState == VCPreparing || d.VCTransportState == VCActive) {
+		return nil
+	}
+	if d.HasUnresolvedVC() || (d.VCTransportState == VCReserved && (d.State != StateStarting || d.Version != version)) || (d.VCTransportState != VCReserved && d.VCTransportState != VCReleased) || (d.VCTransportState == VCReleased && (d.AttemptVersion != version || gen <= d.AttemptGeneration)) {
+		return ErrVCCleanupPending
+	}
+	d.VCTransportState = VCPreparing
+	d.VCAttemptPending = true
+	d.AttemptAssistant = aid
+	d.AttemptVersion = version
+	d.AttemptGeneration = gen
+	return nil
+}
+func (m *MemoryBackend) ConfirmVCActive(_ context.Context, id int64, token, aid string, version int64, gen uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.docs[id]
+	if !exactVC(d, token, aid, version, gen) || (d.VCTransportState != VCPreparing && d.VCTransportState != VCActive) {
+		return ErrLeaseLost
+	}
+	d.VCTransportState = VCActive
+	d.VCAttemptPending = false
+	return nil
+}
+func (m *MemoryBackend) PrepareVCStop(_ context.Context, id int64, token, aid string, version int64, gen uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.docs[id]
+	if !exactVC(d, token, aid, version, gen) || !d.HasExactVC() {
+		return ErrLeaseLost
+	}
+	d.VCTransportState = VCStopping
+	d.VCAttemptPending = true
+	return nil
+}
+func (m *MemoryBackend) ClearVCAttempt(_ context.Context, id int64, token string, version int64, gen uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.docs[id]
+	if !exactVC(d, token, "", version, gen) || (d.VCTransportState != VCStopping && d.VCTransportState != VCReleased) {
+		return ErrLeaseLost
+	}
+	d.VCTransportState = VCReleased
+	d.VCAttemptPending = false
+	return nil
 }

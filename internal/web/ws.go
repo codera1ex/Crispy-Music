@@ -783,7 +783,7 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 		}
 		if isMusicControlWSCommand(msg.Type) {
 			if blocked, _ := IsMiniAppMusicBlocked(client.RoomID); blocked {
-				sendErrorCode(client, "Voice Chat Assistant is currently playing in the group Voice Chat.", "vc_assistant_active")
+				sendErrorCode(client, "Voice Chat owns this room; Mini App playback waits for confirmed cleanup.", "vc_assistant_active")
 				HubInstance.BroadcastRoomState(bot, client.RoomID)
 				return
 			}
@@ -1455,7 +1455,11 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendError(client, "Failed to rename playlist: "+err.Error())
 			return
 		}
-		updatedList, _ := store.Instance.GetUserPlaylists(userID)
+		updatedList, refreshErr := store.Instance.GetUserPlaylists(userID)
+		if refreshErr != nil {
+			sendError(client, "Rename completed; playlist list refresh failed. Reload the list.")
+			return
+		}
 		resp := map[string]any{
 			"event": "playlist_renamed",
 			"data": map[string]any{
@@ -1527,7 +1531,11 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			sendError(client, "Failed to delete playlist: "+err.Error())
 			return
 		}
-		updatedList, _ := store.Instance.GetUserPlaylists(userID)
+		updatedList, refreshErr := store.Instance.GetUserPlaylists(userID)
+		if refreshErr != nil {
+			sendError(client, "Delete completed; playlist list refresh failed. Reload the list.")
+			return
+		}
 		resp := map[string]any{
 			"event": "playlist_deleted",
 			"data": map[string]any{

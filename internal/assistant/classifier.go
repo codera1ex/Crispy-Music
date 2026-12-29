@@ -285,6 +285,8 @@ func ClassifyVCFailure(err error) string {
 	c := ClassifyError(err)
 	upper := strings.ToUpper(c.Code + " " + c.Reason + " " + err.Error())
 	switch {
+	case strings.Contains(upper, "INVITE_HASH_EXPIRED"), strings.Contains(upper, "INVITE_HASH_INVALID"), strings.Contains(upper, "INVITEHASHEXPIRED"), strings.Contains(upper, "INVITEHASHINVALID"):
+		return "invite_invalid"
 	case strings.Contains(upper, "USER_BANNED_IN_CHAT"),
 		strings.Contains(upper, "USER_BANNED_IN_CHANNEL"),
 		strings.Contains(upper, "PARTICIPANT_BANNED"),

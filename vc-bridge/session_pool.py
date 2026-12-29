@@ -22,6 +22,9 @@ class AssistantEntry:
     client: Any = None
     calls: Any = None
     started: bool = False
+    lifecycle_uncertain: bool = False
+    calls_stop_confirmed: bool = False
+    client_stop_confirmed: bool = False
     _start_lock: asyncio.Lock | None = field(default=None, init=False, repr=False, compare=False)
 
     def start_lock(self) -> asyncio.Lock:
@@ -183,10 +186,12 @@ class SessionPool:
         entry: AssistantEntry,
         on_calls_created: Callable[[AssistantEntry], None] | None = None,
     ) -> AssistantEntry:
-        if entry.started and entry.client is not None and entry.calls is not None:
+        if entry.started and not entry.lifecycle_uncertain and entry.client is not None and entry.calls is not None:
             return entry
 
         async with entry.start_lock():
+            if entry.lifecycle_uncertain:
+                raise RuntimeError("assistant lifecycle cleanup pending")
             if entry.started and entry.client is not None and entry.calls is not None:
                 return entry
 
@@ -199,6 +204,9 @@ class SessionPool:
 
             if not entry.started:
                 calls_starting = False
+                entry.lifecycle_uncertain=True
+                entry.client_stop_confirmed=False
+                entry.calls_stop_confirmed=True
                 try:
                     await entry.client.start()
                     if entry.user_id == 0 or not entry.username or not entry.name:
@@ -215,19 +223,15 @@ class SessionPool:
                         except Exception as exc:  # pragma: no cover - defensive
                             logger.warning("Failed to fetch assistant self profile id=%s: %s", entry.id, exc)
                     calls_starting = True
+                    entry.calls_stop_confirmed=False
                     await entry.calls.start()
                 except BaseException:
-                    if calls_starting and hasattr(entry.calls, "stop"):
-                        try:
-                            await entry.calls.stop()
-                        except Exception as exc:
-                            logger.warning("Failed to roll back calls id=%s: %s", entry.id, exc)
-                    try:
-                        await entry.client.stop()
-                    except Exception as exc:
-                        logger.warning("Failed to roll back client id=%s: %s", entry.id, exc)
+                    # Both starts can fail after side effects. Preserve unknown
+                    # lifecycle when either rollback cannot be confirmed.
+                    await self._stop_components(entry)
                     raise
                 entry.started = True
+                entry.lifecycle_uncertain=False
                 await self.warm_peer_cache(entry, limit=100)
         return entry
 
@@ -264,18 +268,37 @@ class SessionPool:
             except Exception as exc:
                 logger.error("Failed starting assistant session id=%s: %s", entry.id, exc)
 
-    async def stop_all(self) -> None:
-        for entry in list(self._entries.values()):
-            if not entry.started:
+    async def _stop_components(self, entry: AssistantEntry) -> bool:
+        entry.lifecycle_uncertain=True
+        for attr, confirmed in (("calls","calls_stop_confirmed"),("client","client_stop_confirmed")):
+            if getattr(entry,confirmed):
+                continue
+            component=getattr(entry,attr)
+            stop=getattr(component,"stop",None)
+            if not callable(stop):
                 continue
             try:
-                if entry.calls is not None and hasattr(entry.calls, "stop"):
-                    await entry.calls.stop()
-            except Exception as exc:
-                logger.debug("Error stopping calls for id=%s: %s", entry.id, exc)
+                await asyncio.wait_for(stop(),timeout=4.0)
+                setattr(entry,confirmed,True)
+            except Exception:
+                logger.warning("Assistant %s stop not confirmed id=%s",attr,entry.id)
+        if entry.calls_stop_confirmed and entry.client_stop_confirmed:
+            entry.started=False
+            entry.lifecycle_uncertain=False
+            return True
+        return False
+
+    async def stop_all(self) -> None:
+        async def stop_one(entry):
+            if not entry.started and not entry.lifecycle_uncertain:
+                return True
+            entry.lifecycle_uncertain=True
             try:
-                if entry.client is not None and hasattr(entry.client, "stop"):
-                    await entry.client.stop()
-            except Exception as exc:
-                logger.debug("Error stopping client for id=%s: %s", entry.id, exc)
-            entry.started = False
+                async with asyncio.timeout(9.0):
+                    async with entry.start_lock():
+                        return await self._stop_components(entry)
+            except TimeoutError:
+                return False
+        results=await asyncio.gather(*(stop_one(e) for e in list(self._entries.values())))
+        if not all(results):
+            raise RuntimeError("one or more assistant session stops unconfirmed")

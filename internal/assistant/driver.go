@@ -160,61 +160,86 @@ func (d *BridgeDriver) postJSON(ctx context.Context, path string, body any, out 
 		}
 	}
 
-	if out != nil && len(respBytes) > 0 {
-		return json.Unmarshal(respBytes, out)
+	if out != nil {
+		if len(respBytes) == 0 {
+			return &BridgeError{Code: "ACK_UNCONFIRMED", Message: "empty bridge acknowledgement", StatusCode: 502}
+		}
+		if err := json.Unmarshal(respBytes, out); err != nil {
+			return &BridgeError{Code: "ACK_UNCONFIRMED", Message: "invalid bridge acknowledgement", StatusCode: 502}
+		}
 	}
 	return nil
 }
 
+type bridgeAck struct {
+	OK          *bool   `json:"ok"`
+	AssistantID string  `json:"assistantId"`
+	ChatID      *int64  `json:"chatId"`
+	Operation   string  `json:"operation"`
+	TrackID     string  `json:"trackId"`
+	Version     *int64  `json:"playbackVersion"`
+	Generation  *uint64 `json:"playbackGeneration"`
+}
+
+func (d *BridgeDriver) postAck(ctx context.Context, path, operation string, body any, aid string, chatID int64, track string, fenced bool) error {
+	var ack bridgeAck
+	if err := d.postJSON(ctx, path, body, &ack); err != nil {
+		return err
+	}
+	if ack.OK == nil || !*ack.OK || ack.ChatID == nil || *ack.ChatID != chatID || ack.AssistantID != aid || ack.Operation != operation || (track != "" && ack.TrackID != track) {
+		return &BridgeError{Code: "ACK_UNCONFIRMED", Message: "bridge did not confirm requested operation and identity", StatusCode: 502}
+	}
+	if _, version, gen, ok := PlaybackFence(ctx); ok && fenced {
+		if ack.Version == nil || ack.Generation == nil || *ack.Version != version || *ack.Generation != gen {
+			return &BridgeError{Code: "ACK_UNCONFIRMED", Message: "bridge did not confirm requested generation", StatusCode: 502}
+		}
+	}
+	return nil
+}
 func (d *BridgeDriver) Play(ctx context.Context, req PlayRequest) error {
-	return d.postJSON(ctx, "/vc/play", req, nil)
+	return d.postAck(ctx, "/vc/play", "play", req, req.AssistantID, req.ChatID, req.TrackID, true)
 }
-
 func (d *BridgeDriver) Prepare(ctx context.Context, req PrepareRequest) error {
-	return d.postJSON(ctx, "/vc/prepare", req, nil)
+	return d.postAck(ctx, "/vc/prepare", "prepare", req, req.AssistantID, req.ChatID, "", false)
 }
-
-func (d *BridgeDriver) Pause(ctx context.Context, assistantID string, chatID int64) error {
-	return d.postJSON(ctx, "/vc/pause", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+func (d *BridgeDriver) Pause(ctx context.Context, aid string, id int64) error {
+	return d.postAck(ctx, "/vc/pause", "pause", map[string]any{"assistantId": aid, "chatId": id}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) Resume(ctx context.Context, assistantID string, chatID int64) error {
-	return d.postJSON(ctx, "/vc/resume", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+func (d *BridgeDriver) Resume(ctx context.Context, aid string, id int64) error {
+	return d.postAck(ctx, "/vc/resume", "resume", map[string]any{"assistantId": aid, "chatId": id}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) Unmute(ctx context.Context, assistantID string, chatID int64) error {
-	return d.postJSON(ctx, "/vc/unmute", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+func (d *BridgeDriver) Unmute(ctx context.Context, aid string, id int64) error {
+	return d.postAck(ctx, "/vc/unmute", "unmute", map[string]any{"assistantId": aid, "chatId": id}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) Seek(ctx context.Context, assistantID string, chatID int64, positionSec float64) error {
-	return d.postJSON(ctx, "/vc/seek", map[string]any{"assistantId": assistantID, "chatId": chatID, "positionSec": positionSec}, nil)
+func (d *BridgeDriver) Seek(ctx context.Context, aid string, id int64, pos float64) error {
+	return d.postAck(ctx, "/vc/seek", "seek", map[string]any{"assistantId": aid, "chatId": id, "positionSec": pos}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) Stop(ctx context.Context, assistantID string, chatID int64) error {
-	return d.postJSON(ctx, "/vc/stop", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+func (d *BridgeDriver) Stop(ctx context.Context, aid string, id int64) error {
+	return d.postAck(ctx, "/vc/stop", "stop", map[string]any{"assistantId": aid, "chatId": id}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) Leave(ctx context.Context, assistantID string, chatID int64) error {
-	return d.postJSON(ctx, "/vc/leave", map[string]any{"assistantId": assistantID, "chatId": chatID}, nil)
+func (d *BridgeDriver) Leave(ctx context.Context, aid string, id int64) error {
+	return d.postAck(ctx, "/vc/leave", "leave", map[string]any{"assistantId": aid, "chatId": id}, aid, id, "", true)
 }
-
-func (d *BridgeDriver) CheckGroupAccess(ctx context.Context, account *Account, chatID int64) error {
+func (d *BridgeDriver) CheckGroupAccess(ctx context.Context, account *Account, id int64) error {
 	if account == nil {
 		return errors.New("nil assistant account")
 	}
-	return d.postJSON(ctx, "/vc/check", map[string]any{
-		"assistantId":   account.ID,
-		"sessionString": account.SessionString,
-		"chatId":        chatID,
-	}, nil)
+	return d.postAck(ctx, "/vc/check", "check", map[string]any{"assistantId": account.ID, "sessionString": account.SessionString, "chatId": id}, account.ID, id, "", false)
 }
-
-func (d *BridgeDriver) ParticipantCount(ctx context.Context, assistantID string, chatID int64) (int, error) {
+func (d *BridgeDriver) ParticipantCount(ctx context.Context, aid string, id int64) (int, error) {
 	var resp struct {
-		Count int `json:"count"`
+		Count       *int   `json:"count"`
+		AssistantID string `json:"assistantId"`
+		ChatID      *int64 `json:"chatId"`
 	}
-	err := d.postJSON(ctx, "/vc/participants", map[string]any{"assistantId": assistantID, "chatId": chatID}, &resp)
-	return resp.Count, err
+	err := d.postJSON(ctx, "/vc/participants", map[string]any{"assistantId": aid, "chatId": id}, &resp)
+	if err != nil {
+		return 0, err
+	}
+	if resp.Count == nil || *resp.Count < 0 || resp.AssistantID != aid || resp.ChatID == nil || *resp.ChatID != id {
+		return 0, &BridgeError{Code: "PARTICIPANTS_UNAVAILABLE", Message: "participant observation not confirmed", StatusCode: 502}
+	}
+	return *resp.Count, nil
 }
 
 // BridgeSessionInfo describes an assistant session's live Telegram profile reported by vc-bridge.

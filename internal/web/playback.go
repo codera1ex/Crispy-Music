@@ -139,10 +139,30 @@ func AdvanceFailed(bot *td.Client, chatID int64, trackID string) error {
 	if trackID == "" {
 		return nil
 	}
+	r := Manager.getOrCreate(bot, chatID)
+	r.mu.Lock()
+	prior := r.lastFinishedTrackID == trackID
+	r.mu.Unlock()
+	if prior {
+		return nil
+	}
 	return advancePlayback(bot, chatID, trackID, nil, 0, nil, false)
 }
+func AdvanceFailedEntry(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
+	if song == nil || song.QueueEntryID == "" {
+		return nil
+	}
+	r := Manager.getOrCreate(bot, chatID)
+	r.mu.Lock()
+	alreadyPlaying := (r.Status == "playing" || r.Status == "paused") && r.currentEntryID == song.QueueEntryID
+	r.mu.Unlock()
+	if alreadyPlaying {
+		return nil
+	}
+	return advancePlayback(bot, chatID, song.TrackID, nil, 0, nil, false, song.QueueEntryID)
+}
 
-func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64, timerGen *uint64, natural bool) error {
+func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64, timerGen *uint64, natural bool, occurrence ...string) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	if timerGen != nil && activeRoom.trackTimerGen != *timerGen {
@@ -158,7 +178,7 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 		return nil
 	}
 
-	if activeRoom.isTransitioning || activeRoom.Status == "stopping" {
+	if activeRoom.isTransitioning || activeRoom.startInFlight || activeRoom.Status == "stopping" {
 		activeRoom.mu.Unlock()
 		return nil
 	}
@@ -166,10 +186,14 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 
 	if !natural && fromTrackID != "" {
 		head := room.ChatCache.GetPlayingTrack(chatID)
-		if head == nil || head.TrackID != fromTrackID {
+		if head == nil || head.TrackID != fromTrackID || (len(occurrence) > 0 && head.QueueEntryID != occurrence[0]) {
 			activeRoom.mu.Unlock()
 			return nil
 		}
+	}
+	if natural && activeRoom.Status == "paused" {
+		activeRoom.mu.Unlock()
+		return nil
 	}
 	if natural && fromTrackID != "" && activeRoom.currentTrackID != "" && activeRoom.currentTrackID != fromTrackID {
 		activeRoom.mu.Unlock()
@@ -230,7 +254,7 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 
 	var finishedTrack *utils.PlayerCache
 	if current := room.ChatCache.GetPlayingTrack(chatID); current != nil && (fromTrackID == "" || current.TrackID == fromTrackID) {
-		finishedTrack = room.ChatCache.RemoveCurrentSongIf(chatID, current.TrackID)
+		finishedTrack = room.ChatCache.RemoveCurrentEntry(chatID, current.QueueEntryID)
 		if finishedTrack == nil {
 			activeRoom.isTransitioning = false
 			activeRoom.mu.Unlock()
@@ -600,9 +624,7 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 	return handleNoSong(bot, chatID)
 }
 
-func StopPlayback(c *td.Client, chatID int64) {
-	Manager.Stop(c, chatID)
-}
+func StopPlayback(c *td.Client, chatID int64) bool { return Manager.Stop(c, chatID) }
 
 const vcIdleLingerDuration = 90 * time.Second
 
@@ -738,45 +760,44 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		return fmt.Errorf("previous voice chat stop not confirmed")
 	}
 	current := room.ChatCache.GetPlayingTrack(chatID)
-	if current == nil || current.TrackID != song.TrackID {
+	if current == nil || current.TrackID != song.TrackID || (song.QueueEntryID != "" && song.QueueEntryID != current.QueueEntryID) {
 		activeRoom.mu.Unlock()
 		if reply != nil && reply.Id != 0 && bot != nil {
 			_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
 		}
 		return nil
 	}
+	song.QueueEntryID = current.QueueEntryID
 	currentEngine := activeRoom.activeEngine
 	currentLease := activeRoom.leaseHandle
-	currentAssistant := activeRoom.assistantID
-	activeRoom.currentTrackID = song.TrackID
-	gen := activeRoom.nextPlaybackGenLocked()
-	activeRoom.cancelTrackEndTimerLocked()
-	activeRoom.Status = "loading"
-	activeRoom.vcStreamActive = false
-	activeRoom.Position = 0
-	activeRoom.ServerTime = time.Now().UnixMilli()
-	activeRoom.isTransitioning = false
-	activeRoom.mu.Unlock()
-
-	if currentEngine != session.EngineVCAssistant {
-		if eff, doc := activeEngineForChat(chatID); eff == session.EngineVCAssistant {
-			currentEngine = eff
-			if currentAssistant == "" && doc != nil {
-				currentAssistant = doc.AssistantID
-			}
+	if activeRoom.startInFlight || activeRoom.stopInFlight {
+		activeRoom.mu.Unlock()
+		return session.ErrEngineConflict
+	}
+	activeRoom.startInFlight = true
+	ownsAdmission := true
+	dropAdmission := func() {
+		if ownsAdmission {
 			activeRoom.mu.Lock()
-			if activeRoom.playbackGen != gen {
-				activeRoom.mu.Unlock()
-				return session.ErrLeaseLost
-			}
-			activeRoom.activeEngine = session.EngineVCAssistant
-			if activeRoom.assistantID == "" {
-				activeRoom.assistantID = currentAssistant
-			}
+			activeRoom.startInFlight = false
 			activeRoom.mu.Unlock()
+			ownsAdmission = false
 		}
 	}
-
+	defer dropAdmission()
+	gen := activeRoom.playbackGen
+	activeRoom.mu.Unlock()
+	if currentEngine != session.EngineVCAssistant {
+		if eff, doc := activeEngineForChat(chatID); eff == session.EngineVCAssistant {
+			if doc != nil && doc.HasUnresolvedVC() && doc.VCTransportState != session.VCActive {
+				return session.ErrVCCleanupPending
+			}
+			if doc == nil || currentLease == nil || doc.LeaseToken != currentLease.LeaseToken {
+				return session.ErrVCAssistantActive
+			}
+			currentEngine = session.EngineVCAssistant
+		}
+	}
 	var webHandle *session.LeaseHandle
 	var webNeedCommit bool
 	leaseCommitted := false
@@ -803,6 +824,27 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		webNeedCommit = needCommit
 	}
 
+	if currentEngine == session.EngineVCAssistant {
+		if err := stopPreviousVC(chatID, activeRoom, currentLease); err != nil {
+			return err
+		}
+	}
+
+	activeRoom.mu.Lock()
+	current = room.ChatCache.GetPlayingTrack(chatID)
+	if current == nil || current.QueueEntryID != song.QueueEntryID {
+		activeRoom.mu.Unlock()
+		return session.ErrLeaseLost
+	}
+	activeRoom.currentTrackID = song.TrackID
+	gen = activeRoom.nextPlaybackGenLocked()
+	activeRoom.cancelTrackEndTimerLocked()
+	activeRoom.Status = "loading"
+	activeRoom.vcStreamActive = false
+	activeRoom.Position = 0
+	activeRoom.ServerTime = time.Now().UnixMilli()
+	activeRoom.isTransitioning = false
+	activeRoom.mu.Unlock()
 	HubInstance.BroadcastRoomState(bot, chatID)
 
 	tStart := time.Now()
@@ -837,7 +879,17 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			} else if bot != nil {
 				_, _ = bot.SendMessage(chatID, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.SendMessageOpts{ParseMode: "HTML"})
 			}
-			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
+			if webNeedCommit && webHandle != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				err := session.Default().Release(ctx, webHandle)
+				cancel()
+				if err != nil {
+					return err
+				}
+				webNeedCommit = false
+			}
+			dropAdmission()
+			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false, song.QueueEntryID)
 		}
 	}
 	release := disk.Hold(song.FilePath)
@@ -852,7 +904,8 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			}
 			webNeedCommit = false
 		}
-		nextErr := advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
+		dropAdmission()
+		nextErr := advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false, song.QueueEntryID)
 		if nextErr != nil {
 			return nextErr
 		}
@@ -863,7 +916,14 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		song.Duration = utils.GetMediaDuration(song.FilePath)
 	}
 
-	if !room.ChatCache.UpdatePlayingMedia(chatID, song.TrackID, song.FilePath, song.Duration) {
+	if currentEngine == session.EngineVCAssistant && song.Duration <= 0 {
+		dropAdmission()
+		if err := advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false, song.QueueEntryID); err != nil {
+			return err
+		}
+		return ErrVCUnknownDuration
+	}
+	if !room.ChatCache.UpdatePlayingEntryMedia(chatID, song.TrackID, song.QueueEntryID, song.FilePath, song.Duration) {
 		if reply != nil && reply.Id != 0 && bot != nil {
 			_ = reply.Delete(bot, &td.DeleteMessagesOpts{Revoke: true})
 		}
@@ -894,52 +954,41 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		cancelVC()
 		vcJoinMs := time.Since(tVC).Milliseconds()
 		if !activeRoom.isCurrentGen(gen) {
-			log.Info("[PlaybackGen] Discarding stale VC transition after play", "chat_id", chatID, "track_id", song.TrackID, "gen", gen)
-			if acc != nil {
-				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = pool.Driver().Stop(fencePlayback(stopCtx, currentLease, gen), acc.ID, chatID)
-				cancel()
+			if acc != nil && !settleVCAttempt(chatID, activeRoom, currentLease, gen, acc.ID, pool) {
+				return session.ErrVCCleanupPending
 			}
 			return session.ErrLeaseLost
 		}
 		if vcErr != nil {
-			category := assistant.ClassifyVCFailure(vcErr)
-			log.Warn("[VC] Auto-advance VC failed", "chat_id", chatID, "track_id", song.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", vcErr)
-			if category == "banned" || category == "kicked" {
-				HandleAssistantBannedInGroup(bot, chatID, 0, "", "")
+			if acc == nil {
+				return vcErr
 			}
-			if reply != nil && reply.Id != 0 {
-				_, _ = reply.EditText(bot, "⚠ <b>Voice Chat Stream Unavailable</b> · Skipping to next track…", &td.EditMessageTextOpts{ParseMode: "HTML"})
+			if !settleVCAttempt(chatID, activeRoom, currentLease, gen, acc.ID, pool) {
+				return session.ErrVCCleanupPending
 			}
-			activeRoom.mu.Lock()
-			if activeRoom.playbackGen != gen || activeRoom.currentTrackID != song.TrackID {
-				activeRoom.mu.Unlock()
-				return nil
-			}
-			activeRoom.isTransitioning = false
-			activeRoom.mu.Unlock()
-			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
+			dropAdmission()
+			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false, song.QueueEntryID)
 		}
 		log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", song.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "queue_transition_ms", time.Since(tStart).Milliseconds())
 		if currentLease != nil {
 			snap := snapshotFromTrack(song, 0)
 			renewCtx, cancelRenew := context.WithTimeout(context.Background(), 3*time.Second)
 			_, renewErr := session.Default().RenewHeartbeat(renewCtx, currentLease, acc.ID, &snap)
+			if renewErr == nil {
+				renewErr = session.Default().ConfirmVCActive(renewCtx, currentLease, acc.ID, gen)
+			}
 			cancelRenew()
 			if renewErr != nil {
-				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = pool.Driver().Stop(fencePlayback(stopCtx, currentLease, gen), acc.ID, chatID)
-				cancel()
-				Manager.stopOwned(bot, chatID, currentLease, gen)
+				if !settleVCAttempt(chatID, activeRoom, currentLease, gen, acc.ID, pool) {
+					return session.ErrVCCleanupPending
+				}
 				return renewErr
 			}
 		}
 		activeRoom.mu.Lock()
 		if activeRoom.playbackGen != gen || activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != currentLease.LeaseToken {
 			activeRoom.mu.Unlock()
-			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = pool.Driver().Stop(fencePlayback(stopCtx, currentLease, gen), acc.ID, chatID)
-			cancel()
+			_ = settleVCAttempt(chatID, activeRoom, currentLease, gen, acc.ID, pool)
 			return session.ErrLeaseLost
 		}
 		activeRoom.assistantID = acc.ID
@@ -1018,7 +1067,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	if notifier != nil && bot != nil {
 		if err := notifier(bot, reply, chatID, song); err != nil {
 			bot.Logger.Error("Failed to send custom playback message", "chatID", chatID, "error", err)
-			return err
+			return nil
 		}
 		return nil
 	}
@@ -1034,7 +1083,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 		DisableWebPagePreview: true,
 	}); err != nil {
 		bot.Logger.Error("Failed to update playback message", "chatID", chatID, "error", err)
-		return err
+		return nil
 	}
 
 	return nil

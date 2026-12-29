@@ -20,7 +20,10 @@ func stopHandler(c *td.Client, m *td.Message) error {
 
 	chatID := m.ChatId
 
-	web.StopPlayback(c, chatID)
-	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), "⏹ <b>sᴛʀᴇᴀᴍ sᴛᴏᴘᴘᴇᴅ</b>")
+	feedback := "⏹ <b>sᴛʀᴇᴀᴍ sᴛᴏᴘᴘᴇᴅ</b>"
+	if !web.StopPlayback(c, chatID) {
+		feedback = "⚠ <b>Stop not confirmed. Playback cleanup pending.</b>"
+	}
+	sendActionFeedback(c, chatID, m.SenderID(), firstName(c, m), feedback)
 	return nil
 }

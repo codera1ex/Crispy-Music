@@ -465,7 +465,7 @@ func (p *Pool) PrepareChat(ctx context.Context, chatID int64, inviteLink string)
 }
 
 // PlayWithFailover tries healthy candidates in order, failing over cleanly and never banning on transient/ambiguous errors.
-func (p *Pool) PlayWithFailover(ctx context.Context, req PlayRequest, makeReq func(acc *Account) PlayRequest) (*Account, error) {
+func (p *Pool) PlayWithFailover(ctx context.Context, req PlayRequest, makeReq func(acc *Account) PlayRequest, guard ...func(*Account) error) (*Account, error) {
 	if p.driver == nil {
 		return nil, ErrBridgeNotConfigured
 	}
@@ -484,13 +484,21 @@ func (p *Pool) PlayWithFailover(ctx context.Context, req PlayRequest, makeReq fu
 			playReq.SessionString = acc.SessionString
 		}
 
+		if len(guard) > 0 && guard[0] != nil {
+			if err := guard[0](acc); err != nil {
+				return nil, err
+			}
+		}
 		if err := p.driver.Play(ctx, playReq); err != nil {
 			if failure := ClassifyError(err); failure.Code == "STALE_PLAYBACK" {
 				// A room-level fence is not an assistant outage or a reason to try another account.
-				return nil, &failure
+				return acc, &failure
 			}
 			ce := p.RecordError(acc.ID, req.ChatID, err)
 			lastErr = &ce
+			if len(guard) > 0 || ce.Kind != ErrKindVerifiedRestriction {
+				return acc, lastErr
+			}
 			continue
 		}
 		p.MarkActive(acc.ID, req.ChatID)

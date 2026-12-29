@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/disk"
@@ -107,6 +108,8 @@ type RoomState struct {
 	recentPlayedIDs     []string
 	recentPlayedTitles  []string
 	leaseHandle         *session.LeaseHandle
+	startInFlight       bool
+	currentEntryID      string
 	activeEngine        session.EngineType
 	assistantID         string
 	vcMuted             bool
@@ -291,6 +294,7 @@ func (m *RoomPlayerManager) playTrack(bot *td.Client, chatID int64, track *utils
 	activeRoom.isTransitioning = false
 
 	activeRoom.currentTrackID = track.TrackID
+	activeRoom.currentEntryID = track.QueueEntryID
 	disk.SetPlaying(chatID, track.FilePath)
 	activeRoom.scheduleTrackEndTimerLocked(track.Duration, 0)
 
@@ -399,7 +403,7 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 	r.controlMu.Lock()
 	defer r.controlMu.Unlock()
 	r.mu.Lock()
-	if r.isTransitioning || (r.Status != "playing" && r.Status != "paused") {
+	if r.startInFlight || r.stopInFlight || r.isTransitioning || (r.Status != "playing" && r.Status != "paused") {
 		r.mu.Unlock()
 		return 0, fmt.Errorf("no stable playback")
 	}
@@ -425,11 +429,14 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 			seconds = float64(track.Duration)
 		}
 	}
+	// Hold the same per-room admission guard during the transport mutation.
+	r.startInFlight = true
 	// Invalidate an already-running timer before sending the control.
 	r.cancelTrackEndTimerLocked()
 	r.mu.Unlock()
 
 	var controlErr error
+	attempted := false
 	if engine == session.EngineVCAssistant {
 		pool := assistant.DefaultPool()
 		drv := pool.Driver()
@@ -441,19 +448,29 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			ctx = fencePlayback(ctx, handle, gen)
-			switch action {
-			case "pause":
-				controlErr = drv.Pause(ctx, aid, chatID)
-			case "resume":
-				controlErr = drv.Resume(ctx, aid, chatID)
-			case "seek":
-				controlErr = drv.Seek(ctx, aid, chatID, seconds)
+			if gen > 0 {
+				controlErr = session.Default().BeginVCAttempt(ctx, handle, aid, gen)
+			}
+			if controlErr == nil {
+				attempted = true
+				switch action {
+				case "pause":
+					controlErr = drv.Pause(ctx, aid, chatID)
+				case "resume":
+					controlErr = drv.Resume(ctx, aid, chatID)
+				case "seek":
+					controlErr = drv.Seek(ctx, aid, chatID, seconds)
+				}
+				if gen > 0 && controlErr == nil {
+					controlErr = session.Default().ConfirmVCActive(ctx, handle, aid, gen)
+				}
 			}
 			cancel()
 		}
 	}
 
 	r.mu.Lock()
+	r.startInFlight = false
 	if r.playbackGen != gen || r.leaseHandle != handle {
 		r.mu.Unlock()
 		return 0, session.ErrLeaseLost
@@ -499,6 +516,9 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 	}
 	r.mu.Unlock()
 	if controlErr != nil {
+		if engine == session.EngineVCAssistant && attempted {
+			m.stopOwnedIf(c, chatID, handle, gen, nil)
+		}
 		return pos, controlErr
 	}
 	if finishedWhilePausing {
@@ -521,8 +541,40 @@ func (m *RoomPlayerManager) SeekRoom(c *td.Client, chatID int64, seconds float64
 	return m.controlPlayback(c, chatID, "seek", seconds)
 }
 
-func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) {
-	m.stopOwned(c, chatID, nil, 0)
+func (m *RoomPlayerManager) Stop(c *td.Client, chatID int64) bool {
+	r := m.getOrCreate(c, chatID)
+	r.mu.Lock()
+	local := r.leaseHandle
+	busy := r.startInFlight
+	r.mu.Unlock()
+	if busy {
+		return false
+	}
+	if local == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		doc, engine, err := session.Default().Current(ctx, chatID)
+		cancel()
+		if err != nil {
+			return false
+		}
+		if doc != nil && doc.HasExactVC() {
+			h := &session.LeaseHandle{ChatID: chatID, Engine: session.EngineVCAssistant, LeaseToken: doc.LeaseToken, BootID: doc.OwnerBootID, Version: doc.AttemptVersion}
+			r.mu.Lock()
+			if r.leaseHandle != nil || r.startInFlight {
+				r.mu.Unlock()
+				return false
+			}
+			r.leaseHandle = h
+			r.assistantID = doc.AttemptAssistant
+			r.activeEngine = session.EngineVCAssistant
+			r.playbackGen = doc.AttemptGeneration
+			r.Status = "stopping"
+			r.mu.Unlock()
+		} else if engine != session.EngineNone {
+			return false
+		}
+	}
+	return m.stopOwnedIf(c, chatID, nil, 0, nil)
 }
 
 // stopOwned only tears down the specified generation when one is supplied.
@@ -546,7 +598,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.cancelLingerTimerLocked()
 	prevAssistant := activeRoom.assistantID
-	if activeRoom.stopInFlight {
+	if activeRoom.startInFlight || activeRoom.stopInFlight {
 		activeRoom.mu.Unlock()
 		return false
 	}
@@ -555,13 +607,33 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 		activeRoom.stopInFlight = true
 		activeRoom.mu.Unlock()
 		var stopErr error
-		if drv := assistant.DefaultPool().Driver(); drv != nil && prevAssistant != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			stopErr = drv.Stop(fencePlayback(ctx, handle, gen), prevAssistant, chatID)
-			cancel()
-		} else {
-			stopErr = fmt.Errorf("voice chat stop transport unavailable")
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		doc, _, readErr := session.Default().Current(ctx, chatID)
+		switch {
+		case readErr != nil || doc == nil || doc.LeaseToken != handle.LeaseToken:
+			stopErr = session.ErrLeaseLost
+		case !doc.HasUnresolvedVC():
+			if doc.VCTransportState != session.VCReserved && doc.VCTransportState != session.VCReleased {
+				stopErr = session.ErrVCCleanupPending
+			}
+		case !doc.HasExactVC() || doc.AttemptVersion != handle.Version:
+			stopErr = session.ErrVCCleanupPending
+		default:
+			drv := assistant.DefaultPool().Driver()
+			if drv == nil {
+				stopErr = session.ErrVCCleanupPending
+			} else {
+				ackGen, ackAid := doc.AttemptGeneration, doc.AttemptAssistant
+				stopErr = session.Default().PrepareVCStop(ctx, handle, ackAid, ackGen)
+				if stopErr == nil {
+					stopErr = drv.Stop(fencePlayback(ctx, handle, ackGen), ackAid, chatID)
+				}
+				if stopErr == nil {
+					stopErr = clearConfirmedAttempt(ctx, handle, ackGen)
+				}
+			}
 		}
+		cancel()
 		activeRoom.mu.Lock()
 		activeRoom.stopInFlight = false
 		if activeRoom.leaseHandle != handle || activeRoom.playbackGen != gen {
@@ -592,6 +664,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 	activeRoom.Position = 0
 	activeRoom.ServerTime = time.Now().UnixMilli()
 	activeRoom.currentTrackID = ""
+	activeRoom.currentEntryID = ""
 	activeRoom.lastFinishedTrackID = ""
 	activeRoom.lastFinishedAt = time.Time{}
 	activeRoom.hasFinishedGen = false
@@ -621,13 +694,15 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	releaseOK := true
 	if handle != nil {
-		_ = session.Default().Release(ctx, handle)
+		if err := session.Default().Release(ctx, handle); err != nil && !errors.Is(err, session.ErrLeaseLost) {
+			releaseOK = false
+		}
 	}
 	cancel()
-
 	HubInstance.BroadcastRoomState(c, chatID)
-	return true
+	return releaseOK
 }
 
 func (m *RoomPlayerManager) PlayedTime(c *td.Client, chatID int64) (float64, error) {
@@ -756,14 +831,17 @@ func (m *RoomPlayerManager) GetRoomStateData(c *td.Client, chatID int64) RoomSta
 			}
 			activeRoom.mu.Unlock()
 		}
-		if vcMuted || vcBanned {
-			// When VC assistant is muted or banned, do not lock Mini App audio or strip trackData.AudioURL.
-			reportedEngine = session.EngineNone
-		} else if trackData != nil {
+		cleanupPending := sessionDoc == nil || sessionDoc.VCTransportState != session.VCActive || sessionDoc.IsExpired(time.Now()) || sessionDoc.OwnerBootID != session.Default().BootID() || vcMuted || vcBanned || handoverPending || status == "stopping"
+		if trackData != nil {
 			trackData.AudioURL = ""
 		}
+		if cleanupPending {
+			status = "stopping"
+			pos = 0
+		}
 		vcSession = &VCSessionInfo{
-			Active:          !vcMuted && !vcBanned,
+			Active:          !cleanupPending,
+			CleanupPending:  cleanupPending,
 			Engine:          string(session.EngineVCAssistant),
 			Muted:           vcMuted,
 			Banned:          vcBanned,

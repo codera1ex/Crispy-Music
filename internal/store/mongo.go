@@ -166,29 +166,41 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 	return nil
 }
 
-// CountUsersAndGroups returns fast MongoDB document counts for users and group chats.
-func (db *Database) CountUsersAndGroups(ctx context.Context) (users int64, groups int64, err error) {
-	if db == nil {
-		return 0, 0, nil
+type DirectoryCounts struct{ RawUsers, RawGroups, ValidUsers, ValidGroups int64 }
+
+// Counts raw documents and normalized unique IDs separately. Presence does not imply consent.
+func (db *Database) CountDirectory(ctx context.Context) (DirectoryCounts, error) {
+	var out DirectoryCounts
+	if db == nil || db.userDB == nil || db.chatDB == nil {
+		return out, fmt.Errorf("directory unavailable")
 	}
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = db.ctx()
 		defer cancel()
 	}
-	if db.userDB != nil {
-		users, err = db.userDB.CountDocuments(ctx, bson.M{})
-		if err != nil {
-			return 0, 0, err
-		}
+	var err error
+	if out.RawUsers, err = db.userDB.CountDocuments(ctx, bson.M{}); err != nil {
+		return out, err
 	}
-	if db.chatDB != nil {
-		groups, err = db.chatDB.CountDocuments(ctx, bson.M{"_id": bson.M{"$lt": 0}})
-		if err != nil {
-			return users, 0, err
-		}
+	if out.RawGroups, err = db.chatDB.CountDocuments(ctx, bson.M{}); err != nil {
+		return out, err
 	}
-	return users, groups, nil
+	u, err := db.directoryUsers(ctx, false)
+	if err != nil {
+		return out, err
+	}
+	g, err := db.directoryChats(ctx, false)
+	if err != nil {
+		return out, err
+	}
+	out.ValidUsers = int64(len(u))
+	out.ValidGroups = int64(len(g))
+	return out, nil
+}
+func (db *Database) CountUsersAndGroups(ctx context.Context) (int64, int64, error) {
+	d, err := db.CountDirectory(ctx)
+	return d.ValidUsers, d.ValidGroups, err
 }
 
 // ListChatsPaginated returns a paginated slice of group chats from MongoDB with optional ID search.

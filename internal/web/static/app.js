@@ -584,17 +584,17 @@ function renderPermissions() {
 function renderRoom() {
     const room = state.room;
     if (!room) return;
-    const vcLocked = room.activeEngine === 'vc_assistant' && room.vcSession?.active !== false && !room.vcSession?.muted && !room.vcSession?.banned && !room.vcSession?.handoverPending;
+    const vcLocked = room.activeEngine === 'vc_assistant';
     document.body.dataset.engine = vcLocked ? 'vc_assistant' : (room.activeEngine === 'vc_assistant' ? 'none' : (room.activeEngine || 'none'));
     if (dom['vc-engine-banner']) {
         dom['vc-engine-banner'].hidden = !vcLocked;
         if (vcLocked) {
             const vcTitle = room.vcSession?.trackTitle || room.track?.title || 'Voice Chat stream active';
             const vcRequester = room.vcSession?.requestedBy || room.track?.user || 'Listener';
-            text('vc-engine-track', vcTitle);
-            text('vc-engine-requester', `Requested by ${vcRequester} · Engine: VC Assistant`);
+            text('vc-engine-track', room.vcSession?.cleanupPending ? 'Voice Chat cleanup pending' : vcTitle);
+            text('vc-engine-requester', room.vcSession?.cleanupPending ? 'Waiting for confirmed voice transport exit' : `Requested by ${vcRequester} · Engine: VC Assistant`);
             if (dom['vc-engine-join-btn']) {
-                dom['vc-engine-join-btn'].disabled = false;
+                dom['vc-engine-join-btn'].disabled = Boolean(room.vcSession?.cleanupPending);
             }
         }
     }
@@ -689,7 +689,7 @@ function renderQueue() {
     document.querySelector('[data-action="clear-queue"]').hidden = !queue.length;
     const destPill = document.getElementById('queue-destination-pill');
     if (destPill) {
-        const vcActive = room?.activeEngine === 'vc_assistant' && room?.vcSession?.active !== false && !room?.vcSession?.muted && !room?.vcSession?.banned && !room?.vcSession?.handoverPending;
+        const vcActive = room?.activeEngine === 'vc_assistant';
         destPill.textContent = !room?.track ? 'Idle' : vcActive ? 'Voice Chat' : 'Mini App';
     }
     const summaryBar = document.getElementById('queue-summary-bar');
@@ -725,7 +725,7 @@ function renderProgress(position) {
 }
 
 function renderListening() {
-    const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted && !state.room?.vcSession?.banned && !state.room?.vcSession?.handoverPending;
+    const vcLocked = state.room?.activeEngine === 'vc_assistant';
     dom['listen-banner'].hidden = vcLocked || !hasSession || state.connection !== 'connected' || !state.permissions.userId || state.joinedListening || state.stopped || !dom['session-notice'].hidden;
     dom['listen-banner'].querySelector('strong').textContent = state.audioBlocked ? 'Audio needs a tap to resume' : 'Your music is waiting';
     text('listen-banner-label', state.audioBlocked ? 'Resume audio' : 'Listen now');

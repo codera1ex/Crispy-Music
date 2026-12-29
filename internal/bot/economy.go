@@ -748,6 +748,9 @@ func refundWordGridHintCoins(chatID, userID int64, gameID, attemptID string, hin
 }
 
 func settleDuelPayout(summary *games.DuelSummary) error {
+	return settleDuelPayoutCtx(context.Background(), summary)
+}
+func settleDuelPayoutCtx(parent context.Context, summary *games.DuelSummary) error {
 	if summary == nil || summary.Wager <= 0 {
 		return nil
 	}
@@ -755,7 +758,7 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 	if s == nil {
 		return fmt.Errorf("economy store unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ecoSettleTimeout)
+	ctx, cancel := context.WithTimeout(parent, ecoSettleTimeout)
 	defer cancel()
 
 	if summary.IsDraw || summary.WinnerID <= 0 {
@@ -780,7 +783,9 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 				if firstErr == nil {
 					firstErr = err
 				}
-				enqueueEconomyRetry(req)
+				if parent.Err() == nil {
+					enqueueEconomyRetry(req)
+				}
 			}
 		}
 		return firstErr
@@ -801,7 +806,9 @@ func settleDuelPayout(summary *games.DuelSummary) error {
 			err = economy.ErrWalletFrozen
 		}
 		slog.Warn("[Economy][Duel] Payout failed; enqueuing retry", "duel_id", summary.DuelID, "winner_id", summary.WinnerID, "error", err)
-		enqueueEconomyRetry(req)
+		if parent.Err() == nil {
+			enqueueEconomyRetry(req)
+		}
 		return err
 	}
 	if res.Credited > 0 {

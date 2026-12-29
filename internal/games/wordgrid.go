@@ -154,6 +154,8 @@ type WordGridGame struct {
 	snapshotTimer    *time.Timer
 	lastSnapshotAt   time.Time
 	snapshotDirty    bool
+	snapshotRevision uint64
+	roundEpoch       int64
 	onTimeout        func(chatID int64, summary *RoundSummary)
 }
 
@@ -1211,6 +1213,10 @@ func CalculateRoundCoinPayouts(summary *RoundSummary, rules CoinRules) CoinEligi
 
 // SnapshotLocked builds a persistable ActiveGameSnapshot. Caller must hold g.mu.
 func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
+	g.snapshotRevision++
+	if g.roundEpoch == 0 {
+		g.roundEpoch = g.StartedAt.UnixNano()
+	}
 	dim := g.effectiveGridSizeLocked()
 	rows := make([]string, dim)
 	for r := 0; r < dim; r++ {
@@ -1253,6 +1259,7 @@ func (g *WordGridGame) SnapshotLocked() ActiveGameSnapshot {
 	}
 
 	return ActiveGameSnapshot{
+		RoundEpoch: g.roundEpoch, Revision: g.snapshotRevision,
 		GameID:            g.GameID,
 		ChatID:            g.ChatID,
 		BoardMessageID:    g.BoardMessageID,
@@ -1352,5 +1359,6 @@ func GameFromSnapshot(snap ActiveGameSnapshot) *WordGridGame {
 		PlayerHints:       hints,
 		Ready:             snap.BoardMessageID != 0,
 		editSeq:           snap.EditSeq,
+		snapshotRevision:  snap.Revision, roundEpoch: snap.RoundEpoch,
 	}
 }

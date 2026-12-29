@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -33,6 +32,7 @@ import (
 // VCSessionInfo exposes active VC Assistant metadata to the Mini App UI while music is locked.
 type VCSessionInfo struct {
 	Active          bool   `json:"active"`
+	CleanupPending  bool   `json:"cleanupPending,omitempty"`
 	Engine          string `json:"engine"`
 	Muted           bool   `json:"muted,omitempty"`
 	Banned          bool   `json:"banned,omitempty"`
@@ -295,7 +295,17 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 	if req.InviteLink == "" && groupInviteResolver != nil {
 		req.InviteLink = groupInviteResolver(bot, req.ChatID)
 	}
-	acc, playErr := pool.PlayWithFailover(ctx, req, nil)
+	var guard []func(*assistant.Account) error
+	if token, version, generation, ok := assistant.PlaybackFence(ctx); ok {
+		h := &session.LeaseHandle{ChatID: req.ChatID, Engine: session.EngineVCAssistant, LeaseToken: token, Version: version}
+		guard = []func(*assistant.Account) error{func(a *assistant.Account) error {
+			if err := session.Default().BeginVCAttempt(ctx, h, a.ID, generation); err != nil {
+				return fmt.Errorf("%w: attempt reservation not confirmed", session.ErrVCCleanupPending)
+			}
+			return nil
+		}}
+	}
+	acc, playErr := pool.PlayWithFailover(ctx, req, nil, guard...)
 	if playErr != nil && strings.Contains(playErr.Error(), "STALE_PLAYBACK") && ctx.Err() == nil {
 		refCtx, cancelRef := context.WithTimeout(ctx, 3*time.Second)
 		// A renew/commit increments the Mongo document version, not the
@@ -308,43 +318,19 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 			doc.LeaseToken == token && generation > 0 && r.isCurrentGen(generation) {
 			// One replay under the identical still-owned fence. A genuinely
 			// superseding bridge owner will reject it again, which is final.
-			retryAcc, retryErr := pool.PlayWithFailover(ctx, req, nil)
-			if retryAcc != nil {
-				acc = retryAcc
+			if acc != nil {
+				req.AssistantID = acc.ID
+				req.SessionString = acc.SessionString
+				playErr = pool.Driver().Play(ctx, req)
+				if playErr == nil {
+					pool.MarkActive(acc.ID, req.ChatID)
+				}
 			}
-			playErr = retryErr
 		}
 		cancelRef()
 	}
-	if playErr == nil || !isInviteRetryableError(playErr) {
-		return acc, playErr
-	}
-
-	invalidateGroupInviteCache(req.ChatID)
-	slog.Warn("[VCJoin] VC join/invite failed; requesting fresh invite link", "chat_id", req.ChatID, "track_id", req.TrackID, "error", playErr)
-
-	var freshLink string
-	if groupInviteCreator != nil {
-		freshLink = strings.TrimSpace(groupInviteCreator(bot, req.ChatID))
-	}
-	if freshLink == "" || freshLink == req.InviteLink {
-		slog.Warn("[VCJoin] Unable to obtain fresh invite link for retry (bot may lack invite permission)", "chat_id", req.ChatID)
-		return acc, playErr
-	}
-
-	slog.Info("[VCJoin] Retrying VC playback with freshly created invite link", "chat_id", req.ChatID, "track_id", req.TrackID)
-	req.InviteLink = freshLink
-	retryAcc, retryErr := pool.PlayWithFailover(ctx, req, nil)
-	if retryErr != nil && isInviteRetryableError(retryErr) {
-		if retryAcc == nil {
-			retryAcc = acc
-		}
-		return retryAcc, fmt.Errorf("ASSISTANT_BANNED: %w", retryErr)
-	}
-	if retryAcc == nil && retryErr != nil {
-		retryAcc = acc
-	}
-	return retryAcc, retryErr
+	// An expired or invalid invite is not evidence of a ban. Do not create or retry a new invite here.
+	return acc, playErr
 }
 
 func activeEngineForChat(chatID int64) (session.EngineType, *session.SessionDoc) {
@@ -370,20 +356,13 @@ func IsMiniAppMusicBlocked(chatID int64) (bool, *session.SessionDoc) {
 	if chatID >= 0 {
 		return false, nil
 	}
-	eff, doc := activeEngineForChat(chatID)
-	if eff == session.EngineVCAssistant {
-		activeRoom := Manager.getOrCreate(nil, chatID)
-		activeRoom.mu.Lock()
-		muted := activeRoom.vcMuted
-		banned := activeRoom.vcBanned
-		handover := activeRoom.handoverPending
-		activeRoom.mu.Unlock()
-		if muted || banned || handover {
-			return false, doc
-		}
-		return true, doc
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	doc, eff, err := session.Default().Current(ctx, chatID)
+	if err != nil {
+		return true, nil
 	}
-	return false, doc
+	return eff == session.EngineVCAssistant, doc
 }
 
 func buildOpenWebAppKeyboard(bot *td.Client, chatID int64) *td.ReplyMarkupInlineKeyboard {
@@ -617,18 +596,30 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
 	}
 
-	EmptyVCGrace.OnNewTrackRequested(chatID)
-
 	tStart := time.Now()
 	snap := snapshotFromTrack(song, requesterID)
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	if activeRoom.Status == "stopping" {
 		activeRoom.mu.Unlock()
-		return nil, errors.New("previous voice chat stop not confirmed")
+		return nil, session.ErrVCCleanupPending
 	}
-	activeRoom.cancelLingerTimerLocked()
-	gen := activeRoom.nextPlaybackGenLocked()
+	if activeRoom.startInFlight || activeRoom.stopInFlight {
+		activeRoom.mu.Unlock()
+		return nil, session.ErrEngineConflict
+	}
+	activeRoom.startInFlight = true
+	ownsAdmission := true
+	dropAdmission := func() {
+		if ownsAdmission {
+			activeRoom.mu.Lock()
+			activeRoom.startInFlight = false
+			activeRoom.mu.Unlock()
+			ownsAdmission = false
+		}
+	}
+	defer dropAdmission()
+	gen := activeRoom.playbackGen
 	localEngine := activeRoom.activeEngine
 	localHandle := activeRoom.leaseHandle
 	localAssistant := activeRoom.assistantID
@@ -637,6 +628,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.mu.Unlock()
 
 	if localBanned && time.Now().Before(localBanCooldown) {
+		dropAdmission()
 		if err := PlayTrackWithMessage(bot, reply, chatID, song, onStarted...); err != nil {
 			return nil, err
 		}
@@ -706,6 +698,18 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 		}
 	}
 
+	if !needCommit {
+		if err := stopPreviousVC(chatID, activeRoom, handle); err != nil {
+			return nil, err
+		}
+	}
+
+	activeRoom.mu.Lock()
+	activeRoom.cancelLingerTimerLocked()
+	gen = activeRoom.nextPlaybackGenLocked()
+	activeRoom.mu.Unlock()
+	EmptyVCGrace.OnNewTrackRequested(chatID)
+
 	// Ensure uncommitted starting lock is ALWAYS released on failure (commit-only-after-start).
 	committed := false
 	defer func() {
@@ -718,6 +722,11 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	value := *song
 	songCopy := &value
+	current := room.ChatCache.GetPlayingTrack(chatID)
+	if current == nil || current.TrackID != songCopy.TrackID || (songCopy.QueueEntryID != "" && songCopy.QueueEntryID != current.QueueEntryID) {
+		return nil, session.ErrLeaseLost
+	}
+	songCopy.QueueEntryID = current.QueueEntryID
 
 	pool := assistant.DefaultPool()
 	useVC := pool.HasAssistants() && pool.Driver() != nil
@@ -742,7 +751,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	}
 	if !activeRoom.isCurrentGen(gen) {
 		log.Info("[PlaybackGen] Discarding stale group playback after download", "chat_id", chatID, "track_id", songCopy.TrackID, "gen", gen)
-		return nil, errors.New("playback superseded by newer request")
+		return nil, session.ErrLeaseLost
 	}
 
 	releaseDisk := disk.Hold(songCopy.FilePath)
@@ -754,7 +763,10 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	if songCopy.Duration == 0 {
 		songCopy.Duration = utils.GetMediaDuration(songCopy.FilePath)
 	}
-	if !room.ChatCache.UpdatePlayingMedia(chatID, songCopy.TrackID, songCopy.FilePath, songCopy.Duration) {
+	if useVC && songCopy.Duration <= 0 {
+		return nil, ErrVCUnknownDuration
+	}
+	if !room.ChatCache.UpdatePlayingEntryMedia(chatID, songCopy.TrackID, songCopy.QueueEntryID, songCopy.FilePath, songCopy.Duration) {
 		return nil, errors.New("track was removed from queue before start")
 	}
 
@@ -766,6 +778,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 				cancelRel()
 				handle = nil
 			}
+			dropAdmission()
 			if err := PlayTrackWithMessage(bot, reply, chatID, songCopy, onStarted...); err != nil {
 				return nil, err
 			}
@@ -799,92 +812,61 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	cancelPlay()
 	vcJoinMs := time.Since(tVC).Milliseconds()
 	if playErr != nil {
-		category := assistant.ClassifyVCFailure(playErr)
-		log.Warn("[VC] StartGroupVCPlayback failed", "chat_id", chatID, "track_id", songCopy.TrackID, "category", category, "vc_join_ms", vcJoinMs, "error", playErr)
-		if category == "banned" || category == "kicked" {
-			var banUserID int64
-			var banAssistantID, banUsername string
-			if acc != nil {
-				banUserID = acc.UserID
-				banAssistantID = acc.ID
-				banUsername = acc.Username
-			}
-			HandleAssistantBannedInGroup(bot, chatID, banUserID, banAssistantID, banUsername)
-			activeRoom.mu.Lock()
-			stillBanned := activeRoom.vcBanned
-			activeRoom.mu.Unlock()
-			if category == "banned" && !stillBanned {
-				retryCtx, cancelRetry := context.WithTimeout(context.Background(), 50*time.Second)
-				if needCommit && !handle.StartingExpiresAt.IsZero() {
-					var cancelDeadline context.CancelFunc
-					retryCtx, cancelDeadline = context.WithDeadline(retryCtx, handle.StartingExpiresAt)
-					defer cancelDeadline()
-				}
-				retryCtx = fencePlayback(retryCtx, handle, gen)
-				retryAcc, retryErr := playVCWithInviteRecovery(retryCtx, bot, pool, assistant.PlayRequest{
-					ChatID:   chatID,
-					TrackID:  songCopy.TrackID,
-					Title:    songCopy.Name,
-					FilePath: songCopy.FilePath,
-					Duration: songCopy.Duration,
-				})
-				cancelRetry()
-				if retryErr == nil && retryAcc != nil {
-					acc = retryAcc
-					playErr = nil
-				}
-			}
-		}
-	}
-	if playErr != nil {
+		// Never assume a lost response means the transport is absent. Keep the
+		// exact persisted attempt until its own transport acknowledges stop.
 		if acc != nil {
-			cleanCtx, cancelClean := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = pool.Driver().Leave(fencePlayback(cleanCtx, handle, gen), acc.ID, chatID)
-			cancelClean()
-			pool.MarkInactive(acc.ID, chatID)
-		}
-		category := assistant.ClassifyVCFailure(playErr)
-		if category == "banned" || category == "kicked" || HubInstance.CountActiveMusicListeners(chatID) > 0 || config.VCAllowWebAppFallback {
-			if needCommit && handle != nil {
-				relCtx, cancelRel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = session.Default().Release(relCtx, handle)
-				cancelRel()
-				handle = nil
+			if !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+				return nil, session.ErrVCCleanupPending
 			}
-			if fbErr := PlayTrackWithMessage(bot, reply, chatID, songCopy, onStarted...); fbErr == nil {
+			// An acknowledged stop makes this attempt terminal. Report the actual
+			// reason; a later request may choose an authorized playback mode.
+			category := assistant.ClassifyVCFailure(playErr)
+			if needCommit && (category == "banned" || category == "kicked" || category == "permission_denied") && config.VCAllowWebAppFallback {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				err := session.Default().Release(ctx, handle)
+				cancel()
+				if err != nil {
+					return nil, session.ErrVCCleanupPending
+				}
+				handle = nil
+				dropAdmission()
+				if err := PlayTrackWithMessage(bot, reply, chatID, songCopy, onStarted...); err != nil {
+					return nil, err
+				}
 				return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
 			}
+			return nil, fmt.Errorf("vc_%s: %w", category, playErr)
 		}
-		return nil, fmt.Errorf("vc_%s: %w", category, playErr)
+		return nil, playErr
 	}
 	if !activeRoom.isCurrentGen(gen) {
-		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
-		stopCtx = fencePlayback(stopCtx, handle, gen)
-		_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
-		_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
-		cancelStop()
-		pool.MarkInactive(acc.ID, chatID)
-		return nil, errors.New("playback superseded by newer request")
+		if acc != nil && !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+			return nil, session.ErrVCCleanupPending
+		}
+		return nil, session.ErrLeaseLost
 	}
 	log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", songCopy.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "playback_start_ms", time.Since(tStart).Milliseconds())
 
 	commitCtx, cancelCommit := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelCommit()
 	if needCommit {
-		if _, commitErr := session.Default().Commit(commitCtx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID)); commitErr != nil {
-			stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
-			stopCtx = fencePlayback(stopCtx, handle, gen)
-			_ = pool.Driver().Stop(stopCtx, acc.ID, chatID)
-			_ = pool.Driver().Leave(stopCtx, acc.ID, chatID)
-			cancelStop()
-			pool.MarkInactive(acc.ID, chatID)
+		if _, commitErr := session.Default().Commit(commitCtx, handle, acc.ID, snapshotFromTrack(songCopy, requesterID), gen); commitErr != nil {
+			if !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+				return nil, session.ErrVCCleanupPending
+			}
 			return nil, commitErr
 		}
 	} else {
 		if _, err := session.Default().RenewHeartbeat(commitCtx, handle, acc.ID, &snap); err != nil {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = pool.Driver().Stop(fencePlayback(stopCtx, handle, gen), acc.ID, chatID)
-			cancel()
+			if !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+				return nil, session.ErrVCCleanupPending
+			}
+			return nil, err
+		}
+		if err := session.Default().ConfirmVCActive(commitCtx, handle, acc.ID, gen); err != nil {
+			if !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+				return nil, session.ErrVCCleanupPending
+			}
 			return nil, err
 		}
 	}
@@ -893,9 +875,9 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.mu.Lock()
 	if activeRoom.playbackGen != gen {
 		activeRoom.mu.Unlock()
-		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = pool.Driver().Stop(fencePlayback(stopCtx, handle, gen), acc.ID, chatID)
-		cancel()
+		if !settleVCAttempt(chatID, activeRoom, handle, gen, acc.ID, pool) {
+			return nil, session.ErrVCCleanupPending
+		}
 		if needCommit {
 			_ = session.Default().Release(commitCtx, handle)
 		}
@@ -1006,8 +988,7 @@ func EnsureVCUnmutedForActiveListeners(bot *td.Client, chatID int64) bool {
 		return false
 	}
 	activeRoom.vcMuted = false
-	activeRoom.Status = "playing"
-	activeRoom.ServerTime = time.Now().UnixMilli()
+	// Muting and user pause are independent. Never resume or change clock here.
 	activeRoom.mu.Unlock()
 
 	log.Info("[VC] Auto-unmuted VC assistant for active Mini App listeners", "chat_id", chatID, "assistant_id", aid)
@@ -1082,7 +1063,15 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 		return false
 	}
 	fenced := fencePlayback(ctx, old, gen)
+	if gen > 0 {
+		if err := session.Default().PrepareVCStop(ctx, old, aid, gen); err != nil {
+			return false
+		}
+	}
 	if err := drv.Stop(fenced, aid, chatID); err != nil {
+		return false
+	}
+	if err := clearConfirmedAttempt(ctx, old, gen); err != nil {
 		return false
 	}
 	if err := session.Default().Release(ctx, old); err != nil {
@@ -1614,4 +1603,68 @@ func vcEventsHandler(bot *td.Client, w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+func clearConfirmedAttempt(ctx context.Context, h *session.LeaseHandle, gen uint64) error {
+	err := session.Default().ClearVCAttempt(ctx, h, gen)
+	if errors.Is(err, session.ErrLeaseLost) {
+		doc, _, readErr := session.Default().Current(ctx, h.ChatID)
+		if readErr == nil && (doc == nil || doc.LeaseToken != h.LeaseToken) {
+			return nil
+		}
+	}
+	return err
+}
+func settleVCAttempt(chatID int64, r *RoomState, h *session.LeaseHandle, gen uint64, aid string, p *assistant.Pool) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if h == nil || aid == "" || p.Driver() == nil || session.Default().PrepareVCStop(ctx, h, aid, gen) != nil || p.Driver().Stop(fencePlayback(ctx, h, gen), aid, chatID) != nil || clearConfirmedAttempt(ctx, h, gen) != nil {
+		r.mu.Lock()
+		if r.playbackGen == gen {
+			r.Status = "stopping"
+			r.leaseHandle = h
+			r.assistantID = aid
+			r.activeEngine = session.EngineVCAssistant
+			r.vcStreamActive = false
+		}
+		r.mu.Unlock()
+		return false
+	}
+	p.MarkInactive(aid, chatID)
+	return true
+}
+
+func NonTerminalStartError(err error) bool {
+	return errors.Is(err, session.ErrEngineConflict) || errors.Is(err, session.ErrVCAssistantActive) || errors.Is(err, session.ErrWebAppActive) || errors.Is(err, session.ErrLeaseLost) || errors.Is(err, session.ErrVCCleanupPending)
+}
+
+// A raw bridge end event cannot be proven to belong to a particular track.
+var ErrVCUnknownDuration = errors.New("voice playback requires a known track duration; choose a supported track")
+
+// Retain the real prior transport until its exact stop is acknowledged.
+func stopPreviousVC(chatID int64, r *RoomState, h *session.LeaseHandle) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	doc, _, err := session.Default().Current(ctx, chatID)
+	if err != nil || doc == nil || h == nil || doc.LeaseToken != h.LeaseToken {
+		return session.ErrLeaseLost
+	}
+	if !doc.HasUnresolvedVC() {
+		return nil
+	}
+	if !doc.HasExactVC() || doc.AttemptVersion != h.Version {
+		return session.ErrVCCleanupPending
+	}
+	p := assistant.DefaultPool()
+	if !settleVCAttempt(chatID, r, h, doc.AttemptGeneration, doc.AttemptAssistant, p) {
+		return session.ErrVCCleanupPending
+	}
+	r.mu.Lock()
+	if r.leaseHandle == h {
+		r.cancelTrackEndTimerLocked()
+		r.vcStreamActive = false
+		r.Status = "loading"
+	}
+	r.mu.Unlock()
+	return nil
 }

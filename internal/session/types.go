@@ -36,6 +36,7 @@ var (
 	ErrEngineConflict    = errors.New("another playback engine holds the room lease")
 	ErrVCAssistantActive = errors.New("voice chat assistant is active in this group")
 	ErrWebAppActive      = errors.New("web app music session is active in this group")
+	ErrVCCleanupPending  = errors.New("voice transport cleanup not confirmed")
 	ErrLeaseLost         = errors.New("playback lease was lost, expired, or preempted")
 )
 
@@ -61,6 +62,11 @@ type SessionDoc struct {
 	OwnerBootID       string        `bson:"owner_boot_id" json:"ownerBootId"`
 	LeaseToken        string        `bson:"lease_token,omitempty" json:"-"`
 	AssistantID       string        `bson:"assistant_id,omitempty" json:"assistantId,omitempty"`
+	VCTransportState  string        `bson:"vc_transport_state,omitempty" json:"vcTransportState,omitempty"`
+	VCAttemptPending  bool          `bson:"vc_attempt_pending,omitempty" json:"vcAttemptPending,omitempty"`
+	AttemptAssistant  string        `bson:"attempt_assistant,omitempty" json:"-"`
+	AttemptVersion    int64         `bson:"attempt_version,omitempty" json:"-"`
+	AttemptGeneration uint64        `bson:"attempt_generation,omitempty" json:"-"`
 	Track             TrackSnapshot `bson:"track,omitempty" json:"track,omitempty"`
 	LeaseExpiresAt    time.Time     `bson:"lease_expires_at" json:"leaseExpiresAt"`
 	StartingExpiresAt time.Time     `bson:"starting_expires_at" json:"startingExpiresAt"`
@@ -69,9 +75,46 @@ type SessionDoc struct {
 	Version           int64         `bson:"version" json:"version"`
 }
 
+// Physical transport ownership is independent of logical lease expiry.
+const (
+	VCReserved  = "reserved"
+	VCPreparing = "preparing"
+	VCActive    = "active"
+	VCStopping  = "stopping"
+	VCReleased  = "released"
+)
+
+func (d *SessionDoc) HasUnresolvedVC() bool {
+	if d == nil {
+		return false
+	}
+	if d.VCAttemptPending {
+		return true
+	}
+	switch d.VCTransportState {
+	case VCReserved, VCReleased:
+		return false
+	case VCPreparing, VCActive, VCStopping:
+		return true
+	case "":
+		return d.Engine == EngineVCAssistant || d.PendingEngine == EngineVCAssistant
+	default:
+		return true
+	}
+}
+func (d *SessionDoc) HasExactVC() bool {
+	return d != nil && d.HasUnresolvedVC() && d.LeaseToken != "" && d.AttemptAssistant != "" && d.AttemptVersion > 0 && d.AttemptGeneration > 0
+}
+
 // EffectiveEngine returns the active/pending engine at now, returning EngineNone if expired.
 func (d *SessionDoc) EffectiveEngine(now time.Time) EngineType {
-	if d == nil || d.State == StateIdle {
+	if d == nil {
+		return EngineNone
+	}
+	if d.HasUnresolvedVC() {
+		return EngineVCAssistant
+	}
+	if d.State == StateIdle {
 		return EngineNone
 	}
 	if d.IsExpired(now) {

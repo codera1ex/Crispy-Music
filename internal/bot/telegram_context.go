@@ -1,12 +1,14 @@
 package bot
 
 import (
-	"github.com/codera1ex/crispy-music/internal/web"
-	"strings"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/codera1ex/crispy-music/internal/web"
+	"log/slog"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/codera1ex/crispy-music/internal/config"
@@ -23,23 +25,35 @@ type telegramChatInstanceBinder interface {
 	BindTelegramChatInstance(chatID int64, instance string) error
 }
 
+var trackingInFlight sync.Map
+
+func persistTrackedEntity(key string, write func() error) {
+	if _, ok := seenTrackedEntities.Get(key); ok {
+		return
+	}
+	if _, busy := trackingInFlight.LoadOrStore(key, true); busy {
+		return
+	}
+	defer trackingInFlight.Delete(key)
+	if _, ok := seenTrackedEntities.Get(key); ok {
+		return
+	}
+	if err := write(); err != nil {
+		slog.Warn("[Directory] entity persistence unavailable")
+		return
+	}
+	seenTrackedEntities.Set(key, true)
+}
 func trackChatAndUser(botID, chatID, userID int64) {
-	if store.Instance == nil {
+	db := store.Instance
+	if db == nil {
 		return
 	}
 	if chatID < 0 && chatID != botID {
-		key := fmt.Sprintf("c:%d", chatID)
-		if _, ok := seenTrackedEntities.Get(key); !ok {
-			seenTrackedEntities.Set(key, true)
-			go func(id int64) { _ = store.Instance.AddChat(id) }(chatID)
-		}
+		go persistTrackedEntity(fmt.Sprintf("c:%d", chatID), func() error { return db.AddChat(chatID) })
 	}
 	if userID > 0 && userID != botID {
-		key := fmt.Sprintf("u:%d", userID)
-		if _, ok := seenTrackedEntities.Get(key); !ok {
-			seenTrackedEntities.Set(key, true)
-			go func(id int64) { _ = store.Instance.AddUser(id) }(userID)
-		}
+		go persistTrackedEntity(fmt.Sprintf("u:%d", userID), func() error { return db.AddUser(userID) })
 	}
 }
 

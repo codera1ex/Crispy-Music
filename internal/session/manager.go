@@ -172,12 +172,20 @@ func (m *Manager) TryAcquireStarting(ctx context.Context, req AcquireRequest) (*
 }
 
 // Commit marks a previously acquired starting lock as an active lease (commit-only-after-start).
-func (m *Manager) Commit(ctx context.Context, handle *LeaseHandle, assistantID string, track TrackSnapshot) (*SessionDoc, error) {
+func (m *Manager) Commit(ctx context.Context, handle *LeaseHandle, assistantID string, track TrackSnapshot, generation ...uint64) (*SessionDoc, error) {
 	if handle == nil || handle.ChatID == 0 || handle.LeaseToken == "" {
 		return nil, ErrLeaseLost
 	}
+	var gen uint64
+	if handle.Engine == EngineVCAssistant {
+		if len(generation) != 1 || generation[0] == 0 || assistantID == "" {
+			return nil, ErrLeaseLost
+		}
+		gen = generation[0]
+	}
 	now := m.now()
 	doc, err := m.backend.CommitLease(ctx, commitParams{
+		AcquisitionVersion: handle.Version, Generation: gen,
 		ChatID:         handle.ChatID,
 		LeaseToken:     handle.LeaseToken,
 		Engine:         handle.Engine,
@@ -297,4 +305,30 @@ func (m *Manager) ListActive(ctx context.Context) ([]*SessionDoc, error) {
 		}
 	}
 	return active, nil
+}
+
+func (m *Manager) BeginVCAttempt(ctx context.Context, h *LeaseHandle, assistantID string, generation uint64) error {
+	if h == nil || h.Engine != EngineVCAssistant || h.LeaseToken == "" || generation == 0 || assistantID == "" {
+		return ErrLeaseLost
+	}
+	return m.backend.BeginVCAttempt(ctx, h.ChatID, h.LeaseToken, assistantID, h.Version, generation, m.now())
+}
+func (m *Manager) ClearVCAttempt(ctx context.Context, h *LeaseHandle, generation uint64) error {
+	if h == nil || h.LeaseToken == "" {
+		return ErrLeaseLost
+	}
+	return m.backend.ClearVCAttempt(ctx, h.ChatID, h.LeaseToken, h.Version, generation)
+}
+
+func (m *Manager) ConfirmVCActive(ctx context.Context, h *LeaseHandle, aid string, gen uint64) error {
+	if h == nil || h.Engine != EngineVCAssistant || h.LeaseToken == "" || aid == "" || gen == 0 {
+		return ErrLeaseLost
+	}
+	return m.backend.ConfirmVCActive(ctx, h.ChatID, h.LeaseToken, aid, h.Version, gen)
+}
+func (m *Manager) PrepareVCStop(ctx context.Context, h *LeaseHandle, aid string, gen uint64) error {
+	if h == nil || h.Engine != EngineVCAssistant || h.LeaseToken == "" || aid == "" || gen == 0 {
+		return ErrLeaseLost
+	}
+	return m.backend.PrepareVCStop(ctx, h.ChatID, h.LeaseToken, aid, h.Version, gen)
 }

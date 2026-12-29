@@ -40,7 +40,7 @@ func TestStartingLeaseCannotBeReplacedWithoutExplicitPreemption(t *testing.T) {
 		t.Fatalf("stale release: %v", err)
 	}
 	version := next.Version
-	if _, err := mgr.Commit(ctx, next, "assistant-1", TrackSnapshot{}); err != nil {
+	if _, err := fixtureVCCommit(t, ctx, mgr, next, "assistant-1", TrackSnapshot{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.RenewHeartbeat(ctx, next, "assistant-1", nil); err != nil {
@@ -92,7 +92,7 @@ func TestCommitOnlyAfterStartAndReleaseOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-acquire failed: %v", err)
 	}
-	committed, err := mgr.Commit(ctx, handle, "assistant-1", TrackSnapshot{TrackID: "trk2", Title: "Song Two"})
+	committed, err := fixtureVCCommit(t, ctx, mgr, handle, "assistant-1", TrackSnapshot{TrackID: "trk2", Title: "Song Two"})
 	if err != nil {
 		t.Fatalf("commit failed: %v", err)
 	}
@@ -123,23 +123,23 @@ func TestApplicationLevelLeaseExpiryWithoutTTLIndex(t *testing.T) {
 
 	handle, _, err := mgr.TryAcquireStarting(ctx, AcquireRequest{
 		ChatID: chatID,
-		Engine: EngineVCAssistant,
+		Engine: EngineWebApp,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.Commit(ctx, handle, "assistant-1", TrackSnapshot{TrackID: "t1", Title: "Track 1"}); err != nil {
+	if _, err := mgr.Commit(ctx, handle, "", TrackSnapshot{TrackID: "t1", Title: "Track 1"}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Advance 30s and renew heartbeat -> still valid past original 60s.
 	now = now.Add(30 * time.Second)
-	if _, err := mgr.RenewHeartbeat(ctx, handle, "assistant-1", nil); err != nil {
+	if _, err := mgr.RenewHeartbeat(ctx, handle, "", nil); err != nil {
 		t.Fatalf("heartbeat renewal failed: %v", err)
 	}
 	now = now.Add(50 * time.Second) // 80s from start, 50s from renewal -> still active.
 	_, eff, _ := mgr.Current(ctx, chatID)
-	if eff != EngineVCAssistant {
+	if eff != EngineWebApp {
 		t.Fatalf("expected renewed lease to stay active, got %s", eff)
 	}
 
@@ -177,12 +177,12 @@ func TestCrashRestartStaleLockRecovery(t *testing.T) {
 
 	h, _, err := crashedMgr.TryAcquireStarting(ctx, AcquireRequest{
 		ChatID: chatID,
-		Engine: EngineVCAssistant,
+		Engine: EngineWebApp,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := crashedMgr.Commit(ctx, h, "assistant-1", TrackSnapshot{TrackID: "t1"}); err != nil {
+	if _, err := crashedMgr.Commit(ctx, h, "", TrackSnapshot{TrackID: "t1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +210,7 @@ func TestCrashRestartStaleLockRecovery(t *testing.T) {
 	}
 
 	// Old boot's commit/heartbeat must fail.
-	if _, err := crashedMgr.RenewHeartbeat(ctx, h, "assistant-1", nil); !errors.Is(err, ErrLeaseLost) {
+	if _, err := crashedMgr.RenewHeartbeat(ctx, h, "", nil); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("expected ErrLeaseLost for old boot handle, got %v", err)
 	}
 }
@@ -251,7 +251,7 @@ func TestConcurrentPlayVsMiniAppRaceVCAssistantWins(t *testing.T) {
 		t.Fatalf("expected preempted webapp Commit to fail with ErrLeaseLost, got %v", err)
 	}
 
-	if _, err := mgr.Commit(ctx, vcHandle, "assistant-1", TrackSnapshot{TrackID: "vc1", Title: "VC Track"}); err != nil {
+	if _, err := fixtureVCCommit(t, ctx, mgr, vcHandle, "assistant-1", TrackSnapshot{TrackID: "vc1", Title: "VC Track"}); err != nil {
 		t.Fatalf("vc_assistant Commit failed: %v", err)
 	}
 
@@ -288,7 +288,7 @@ func TestConcurrentPlayVsMiniAppRaceVCAssistantWins(t *testing.T) {
 	if vcErr != nil {
 		t.Fatalf("vc_assistant must always win starting race against webapp, got err=%v (webErr=%v)", vcErr, webErr)
 	}
-	if _, err := mgr.Commit(ctx, vcH, "assistant-1", TrackSnapshot{TrackID: "vc-race"}); err != nil {
+	if _, err := fixtureVCCommit(t, ctx, mgr, vcH, "assistant-1", TrackSnapshot{TrackID: "vc-race"}); err != nil {
 		t.Fatalf("vc_assistant commit failed: %v", err)
 	}
 	if webErr == nil {
@@ -332,7 +332,7 @@ func TestTakeoverFromIdleWebApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("takeover failed: %v", err)
 	}
-	if _, err := mgr.Commit(ctx, vcH, "assistant-1", TrackSnapshot{TrackID: "v1", Title: "VC Track"}); err != nil {
+	if _, err := fixtureVCCommit(t, ctx, mgr, vcH, "assistant-1", TrackSnapshot{TrackID: "v1", Title: "VC Track"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -340,4 +340,12 @@ func TestTakeoverFromIdleWebApp(t *testing.T) {
 	if _, err := mgr.RenewHeartbeat(ctx, webH, "", nil); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("expected old webapp lease to be rejected after takeover, got %v", err)
 	}
+}
+
+func fixtureVCCommit(t *testing.T, ctx context.Context, m *Manager, h *LeaseHandle, aid string, tr TrackSnapshot) (*SessionDoc, error) {
+	t.Helper()
+	if err := m.BeginVCAttempt(ctx, h, aid, 1); err != nil {
+		return nil, err
+	}
+	return m.Commit(ctx, h, aid, tr, 1)
 }

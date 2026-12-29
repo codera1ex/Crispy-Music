@@ -47,13 +47,15 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 	defer cancel()
 
 	// 1. Users & Groups from MongoDB
-	var usersCount, groupsCount int64
+	var usersCount, groupsCount, rawUserDocuments, rawGroupDocuments int64
 	dbAvailable := false
 	if store.Instance != nil {
-		dbAvailable = true
-		if u, g, err := store.Instance.CountUsersAndGroups(ctx); err == nil {
-			usersCount = u
-			groupsCount = g
+		if counts, err := store.Instance.CountDirectory(ctx); err == nil {
+			dbAvailable = true
+			usersCount = counts.ValidUsers
+			groupsCount = counts.ValidGroups
+			rawUserDocuments = counts.RawUsers
+			rawGroupDocuments = counts.RawGroups
 		}
 	}
 
@@ -66,9 +68,12 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 				if doc == nil {
 					continue
 				}
-				if doc.Engine == session.EngineVCAssistant || doc.PendingEngine == session.EngineVCAssistant {
+				if doc.State != session.StateActive || doc.VCAttemptPending || doc.IsExpired(time.Now()) {
+					continue
+				}
+				if doc.Engine == session.EngineVCAssistant && doc.VCTransportState == session.VCActive {
 					activeVCs++
-				} else if doc.Engine == session.EngineWebApp || doc.PendingEngine == session.EngineWebApp {
+				} else if doc.Engine == session.EngineWebApp {
 					activeWebRooms++
 				}
 			}
@@ -247,6 +252,7 @@ func adminOverviewHandler(w http.ResponseWriter, r *http.Request, principal *Adm
 			"dbAvailable":      dbAvailable,
 			"usersCount":       usersCount,
 			"groupsCount":      groupsCount,
+			"rawUserDocuments": rawUserDocuments, "rawGroupDocuments": rawGroupDocuments, "explicitlyEligibleCount": nil,
 			"activeVCs":        activeVCs,
 			"activeWebRooms":   activeWebRooms,
 			"activeCacheRooms": activeCacheRooms,

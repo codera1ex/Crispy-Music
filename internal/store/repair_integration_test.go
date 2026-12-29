@@ -63,6 +63,22 @@ func TestRepairMongoPlaylistAndDirectory(t *testing.T) {
 	if u, err := s.GetAllUsers(); err != nil || len(u) != 2 {
 		t.Fatal(len(u), err)
 	}
+	counts, err := s.CountDirectory(ctx)
+	if err != nil || counts.ValidUsers != 2 || counts.RawUsers != 3 || counts.ValidGroups != 48 {
+		t.Fatalf("directory count mismatch: %v %v", counts, err)
+	}
+	if err = s.RenamePlaylist(p, "renamed", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeletePlaylist(p, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RenamePlaylist(p, "stale rename", 7); err == nil {
+		t.Fatal("rename succeeded after delete")
+	}
+	if err = s.DeletePlaylist(p, 7); err == nil {
+		t.Fatal("delete replay falsely reported deletion")
+	}
 	if _, err = s.userDB.InsertOne(ctx, bson.M{"_id": "bad", "user_id": bson.M{"unexpected": 1}}); err != nil {
 		t.Fatal(err)
 	}

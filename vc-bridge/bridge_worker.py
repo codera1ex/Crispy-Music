@@ -47,6 +47,7 @@ def serialized_playback(fn):
         async with self._chat_lock(chat_id):
             fence = playback_fence.get()
             current = self._fences.get(chat_id)
+            terminal = self._stopped_fences.get(chat_id)
             if current is not None:
                 if fence is None or fence[:2] < current[:2] or (
                     fence[:2] == current[:2] and fence[2] != current[2]
@@ -55,24 +56,36 @@ def serialized_playback(fn):
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
                 if fn.__name__ != "play" and fence != current:
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
+                if fn.__name__ == "play" and fence != current and (
+                    terminal is None or terminal[0] != current
+                ):
+                    raise BridgeError("STOP_UNCONFIRMED", "previous fenced transport exit not confirmed", status_code=503)
             elif fence is not None and fn.__name__ != "play":
                 raise BridgeError("STALE_PLAYBACK", "playback ownership is unknown", status_code=409)
+            if terminal is not None and fence == terminal[0]:
+                if fn.__name__ == "stop" and args[0] == terminal[1]:
+                    return {"ok": True, "operation": "stop", "alreadyStopped": True,
+                            "assistantId": args[0], "chatId": chat_id,
+                            "playbackVersion": fence[0], "playbackGeneration": fence[1]}
+                raise BridgeError("STALE_PLAYBACK", "fence already stopped", status_code=409)
             state = self.active_calls.get(chat_id)
             if fn.__name__ != "play" and state is not None and args[0] and args[0] != state.assistant_id:
                 raise BridgeError("STALE_PLAYBACK", "assistant ownership changed", status_code=409)
+            if state is not None and getattr(state,"transport_uncertain",False) and fn.__name__ not in ("stop", "leave"):
+                raise BridgeError("STOP_UNCONFIRMED", "previous transport cleanup pending", status_code=503)
             if fn.__name__ == "play" and fence is not None:
                 self._fences[chat_id] = fence
-            try:
-                return await fn(self, *args, **kwargs)
-            except BaseException:
-                # A failed preparation may leave the previous stream intact.
-                # Keep its controls usable if no replacement was installed.
-                if fn.__name__ == "play" and state is not None and self.active_calls.get(chat_id) is state:
-                    if current is None:
-                        self._fences.pop(chat_id, None)
-                    else:
-                        self._fences[chat_id] = current
-                raise
+            # Retain attempted fence on all ambiguous mutations. Only an
+            # affirmative stop for this fence releases transport ownership.
+            result=await fn(self,*args,**kwargs)
+            if isinstance(result,dict) and result.get("ok") is True:
+                result["operation"]=fn.__name__
+                if fence is not None:
+                    result["playbackVersion"]=fence[0]
+                    result["playbackGeneration"]=fence[1]
+                    if fn.__name__ == "stop":
+                        self._stopped_fences[chat_id] = (fence, args[0])
+            return result
     return wrapped
 
 
@@ -193,6 +206,7 @@ class ActiveCallState:
     started_at: float = field(default_factory=time.monotonic)
     fence: tuple[int, int, str] | None = None
     end_not_before: float = 0.0
+    transport_uncertain: bool = False
 
 
 class WebhookEmitter:
@@ -229,14 +243,15 @@ class WebhookEmitter:
                         await asyncio.sleep(delay)
                     resp = await self._client.post(self.callback_url, json=payload, headers=headers)
                     resp.raise_for_status()
-                    if event_type != "participants" or not resp.content:
-                        return True
                     try:
-                        body = resp.json()
+                        body=resp.json()
                     except ValueError:
-                        return True
-                    if not isinstance(body, dict) or body.get("ignored") is not True:
-                        return True
+                        return False
+                    if not isinstance(body,dict):
+                        return False
+                    if body.get("ignored") is True:
+                        continue
+                    return body.get("ok") is True
                 return False
         except Exception as exc:
             logger.warning("Failed delivering webhook event=%s chat_id=%s: %s", event_type, chat_id, exc)
@@ -305,6 +320,7 @@ class BridgeWorker:
         self._verified_chats: set[tuple[str, int]] = set()
         self._locks: dict[int, asyncio.Lock] = {}
         self._fences: dict[int, tuple[int, int, str]] = {}
+        self._stopped_fences: dict[int, tuple[tuple[int, int, str], str]] = {}
 
     def _chat_lock(self, chat_id: int) -> asyncio.Lock:
         return self._locks.setdefault(chat_id, asyncio.Lock())
@@ -327,33 +343,17 @@ class BridgeWorker:
         cls_name = type(update).__name__
         logger.info("[VCUpdate] chat_id=%s session_id=%s update=%s", chat_id, entry.id, cls_name)
         if "StreamEnded" in cls_name or "StreamAudioEnded" in cls_name:
-            state = self.active_calls.get(chat_id)
-            if state is None or not state.track_id or state.assistant_id != entry.id:
-                logger.info("[VCUpdate] Ignoring %s without active track chat_id=%s session_id=%s", cls_name, chat_id, entry.id)
-                return
-            age_sec = time.monotonic() - state.started_at
-            if age_sec < 2.0 or (state.end_not_before and time.monotonic() < state.end_not_before):
-                logger.warning(
-                    "[VCUpdate] Ignoring premature %s (age=%.3fs) chat_id=%s session_id=%s track_id=%s source=%s",
-                    cls_name,
-                    age_sec,
-                    chat_id,
-                    entry.id,
-                    state.track_id,
-                    state.source,
-                )
-                return
-            fields = {} if state.fence is None else {
-                "playbackVersion": state.fence[0], "playbackGeneration": state.fence[1],
-                "playbackLease": state.fence[2],
-            }
-            await self.webhook.emit("track_end", chat_id, assistantId=entry.id, trackId=state.track_id, **fields)
+            # PyTgCalls does not carry the originating playback generation in
+            # these updates. A late end of A must not be relabeled as end of B.
+            # The Go owned timer handles known-duration tracks; unknown-duration
+            # transport completion requires an independently correlated signal.
+            logger.info("Uncorrelated stream end ignored chat_id=%s session_id=%s", chat_id, entry.id)
             return
 
         if "Participant" in cls_name or "GroupCall" in cls_name:
             try:
                 state = self.active_calls.get(chat_id)
-                if state is None or state.assistant_id != entry.id:
+                if state is None or state.assistant_id != entry.id or state.transport_uncertain:
                     return
                 count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
                 if self.active_calls.get(chat_id) is state:
@@ -368,11 +368,13 @@ class BridgeWorker:
         return entry
 
     async def _inspect_vc_participants(self, entry: AssistantEntry, chat_id: int) -> tuple[int, bool | None]:
-        if entry.calls is None or not hasattr(entry.calls, "get_participants"):
-            return 0, None
+        if entry.calls is None or not callable(getattr(entry.calls,"get_participants",None)):
+            raise BridgeError("PARTICIPANTS_UNAVAILABLE","participant observation unavailable",status_code=503)
         participants = await _call_maybe_async(entry.calls.get_participants, chat_id)
+        if participants is None:
+            raise BridgeError("PARTICIPANTS_UNAVAILABLE","participant observation unknown",status_code=503)
         if not participants:
-            return 0, None
+            return 0,None
         count = 0
         assistant_muted: bool | None = None
         for p in participants:
@@ -543,6 +545,7 @@ class BridgeWorker:
                 source=source,
                 duration=int(req.get("duration") or 0),
                 paused=False,
+                transport_uncertain=True,
                 started_at=time.monotonic(),
                 fence=playback_fence.get(),
                 end_not_before=time.monotonic() + max(0.0, float(req.get("duration") or 0) - pos - 1.0)
@@ -550,90 +553,26 @@ class BridgeWorker:
             )
             new_state = self.active_calls[chat_id]
             t_calls = time.monotonic()
-            try:
-                await _call_maybe_async(entry.calls.play, chat_id, media)
-            except Exception as play_exc:
-                play_classified = classify_telegram_error(play_exc)
-                upper_code = play_classified.code.upper()
-                upper_msg = str(play_exc).upper()
-                if invite_link and play_classified.code in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "PEER_ID_INVALID"):
-                    self._verified_chats.discard((entry.id, chat_id))
-                    logger.info(
-                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; joining via invite link and retrying",
-                        play_classified.code,
-                        chat_id,
-                        entry.id,
-                    )
-                    await self._ensure_group_joined(entry, chat_id, invite_link, force_invite=True)
-                    await _call_maybe_async(entry.calls.play, chat_id, media)
-                elif not isinstance(play_exc, TimeoutError) and any(tok in upper_code or tok in upper_msg for tok in ("TELEGRAMSERVERERROR", "TELEGRAM_SERVER_ERROR", "ALREADY_JOINED", "GROUPCALL_INVALID")):
-                    logger.exception(
-                        "[VCJoin] calls.play hit %s for chat_id=%s session_id=%s; forcing clean leave_call and retrying once",
-                        play_classified.code,
-                        chat_id,
-                        entry.id,
-                    )
-                    if entry.calls is not None and hasattr(entry.calls, "leave_call"):
-                        try:
-                            await _call_maybe_async(entry.calls.leave_call, chat_id)
-                        except Exception:
-                            pass
-                    await asyncio.sleep(1.0)
-                    await _call_maybe_async(entry.calls.play, chat_id, media)
-                else:
-                    raise
+            # One requested transport start. No retry through a different
+            # access path or while a previous leave is unconfirmed.
+            await _call_maybe_async(entry.calls.play, chat_id, media)
             t_play_ms = (time.monotonic() - t_calls) * 1000.0
-        except asyncio.CancelledError:
-            if new_state is not None and self.active_calls.get(chat_id) is new_state:
-                self.active_calls.pop(chat_id, None)
-                if entry.calls is not None and hasattr(entry.calls, "leave_call"):
-                    try:
-                        await asyncio.shield(_call_maybe_async(entry.calls.leave_call, chat_id))
-                    except Exception:
-                        logger.warning("Failed to clean up cancelled play chat_id=%s", chat_id)
-            raise
-        except BridgeError as be:
-            if new_state is not None and self.active_calls.get(chat_id) is new_state:
-                self.active_calls.pop(chat_id, None)
-            if new_state is not None and entry.calls is not None and hasattr(entry.calls, "leave_call"):
-                try:
-                    await _call_maybe_async(entry.calls.leave_call, chat_id)
-                except Exception:
-                    pass
-            if be.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
-                self._verified_chats.discard((entry.id, chat_id))
-            logger.error(
-                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
-                chat_id,
-                entry.id,
-                be.code,
-                be.status_code,
-                be.message,
-            )
-            raise
-        except Exception as exc:
-            if new_state is not None and self.active_calls.get(chat_id) is new_state:
-                self.active_calls.pop(chat_id, None)
-            if new_state is not None and entry.calls is not None and hasattr(entry.calls, "leave_call"):
-                try:
-                    await _call_maybe_async(entry.calls.leave_call, chat_id)
-                except Exception:
-                    pass
-            classified = classify_telegram_error(exc)
-            if classified.code in ("CHANNEL_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHAT", "CHANNEL_PRIVATE"):
-                self._verified_chats.discard((entry.id, chat_id))
-            logger.exception(
-                "VC play failed chat_id=%s session_id=%s code=%s status=%d error=%s",
-                chat_id,
-                entry.id,
-                classified.code,
-                classified.status_code,
-                classified.message,
-            )
-            raise classified from exc
+        except BaseException as exc:
+            state = self.active_calls.get(chat_id)
+            if state is not None:
+                state.transport_uncertain = True
+                state.fence = playback_fence.get()
+            # Keep state and fence for explicit stop/reconciliation, even if
+            # the transport operation timed out or was canceled.
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if isinstance(exc, BridgeError):
+                raise
+            raise classify_telegram_error(exc) from exc
 
         if chat_id in self.active_calls:
             self.active_calls[chat_id].started_at = time.monotonic()
+            self.active_calls[chat_id].transport_uncertain = False
 
         total_ms = (time.monotonic() - t_start) * 1000.0
         logger.info(
@@ -648,7 +587,7 @@ class BridgeWorker:
         async def _emit_participants_bg() -> None:
             try:
                 state = self.active_calls.get(chat_id)
-                if state is None or state.assistant_id != entry.id or state.fence != playback_fence.get():
+                if state is None or state.assistant_id != entry.id or state.transport_uncertain or state.fence != playback_fence.get():
                     return
                 count, assistant_muted = await self._inspect_vc_participants(entry, chat_id)
                 if self.active_calls.get(chat_id) is state:
@@ -658,7 +597,7 @@ class BridgeWorker:
 
         asyncio.create_task(_emit_participants_bg())
 
-        return {"ok": True, "assistantId": entry.id, "chatId": chat_id}
+        return {"ok": True, "assistantId": entry.id, "chatId": chat_id,"trackId":str(req.get("trackId") or "")}
 
     @serialized_playback
     async def pause(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
@@ -669,7 +608,7 @@ class BridgeWorker:
             await _call_maybe_async(fn, chat_id)
             if state := self.active_calls.get(chat_id):
                 state.paused = True
-            return {"ok": True}
+            return {"ok": True,"assistantId":entry.id,"chatId":chat_id}
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -682,32 +621,7 @@ class BridgeWorker:
             await _call_maybe_async(fn, chat_id)
             if state := self.active_calls.get(chat_id):
                 state.paused = False
-            return {"ok": True}
-        except Exception as exc:
-            raise classify_telegram_error(exc) from exc
-
-    @serialized_playback
-    async def unmute(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
-        state = self.active_calls.get(chat_id)
-        aid = assistant_id or (state.assistant_id if state else "")
-        if not aid:
-            raise BridgeError("ASSISTANT_NOT_FOUND", "assistantId or active call required to unmute", status_code=404)
-        entry = self._resolve_entry(aid)
-        try:
-            await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
-            unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
-            if unmute_fn is not None:
-                await _call_maybe_async(unmute_fn, chat_id)
-            if state is not None and state.paused:
-                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
-                if resume_fn is not None:
-                    await _call_maybe_async(resume_fn, chat_id)
-                state.paused = False
-            if state is not None:
-                state.muted = False
-            return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}
-        except BridgeError:
-            raise
+            return {"ok": True,"assistantId":entry.id,"chatId":chat_id}
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -723,13 +637,34 @@ class BridgeWorker:
             # Replacing a stream resets its transport pause state.
             pause = None
             if state.paused:
-                pause = getattr(entry.calls, "pause_stream", None) or getattr(entry.calls, "pause")
+                pause = getattr(entry.calls, "pause_stream", None) or getattr(entry.calls, "pause",None)
+                if not callable(pause):
+                    raise BridgeError("PAUSE_UNSUPPORTED","cannot seek while preserving pause",status_code=503)
+            was_paused=state.paused
+            state.transport_uncertain=True
+            state.paused=False
             await _call_maybe_async(entry.calls.play, chat_id, media)
             if pause is not None:
-                await _call_maybe_async(pause, chat_id)
+                try:
+                    await _call_maybe_async(pause, chat_id)
+                except Exception as pause_error:
+                    # The replacement is already active; old paused state is no longer true.
+                    state.paused = False
+                    state.transport_uncertain = True
+                    try:
+                        await asyncio.wait_for(_call_maybe_async(entry.calls.leave_call, chat_id), timeout=4.0)
+                    except Exception as stop_error:
+                        if not _is_not_in_call_error(stop_error):
+                            raise BridgeError("SEEK_STOP_UNCONFIRMED", "replacement transport stop unconfirmed", status_code=503) from pause_error
+                    self.active_calls.pop(chat_id, None)
+                    raise BridgeError("SEEK_STOPPED", "replacement stopped after pause failed", status_code=409) from pause_error
+            state.paused=was_paused
+            state.transport_uncertain=False
             state.started_at = time.monotonic()
             state.end_not_before = state.started_at + max(0.0, state.duration - position_sec - 1.0) if state.duration > 0 else 0.0
-            return {"ok": True}
+            return {"ok": True,"assistantId":entry.id,"chatId":chat_id}
+        except BridgeError:
+            raise
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -738,27 +673,28 @@ class BridgeWorker:
         state = self.active_calls.get(chat_id)
         aid = assistant_id or (state.assistant_id if state else "")
         if not aid:
-            return {"ok": True, "alreadyStopped": True}
+            raise BridgeError("STOP_UNCONFIRMED","assistant identity required",status_code=503)
         entry = self._resolve_entry(aid)
         if entry.calls is None or not entry.started:
-            if state is not None:
+            if state is not None or playback_fence.get() is not None:
                 raise BridgeError("STOP_UNCONFIRMED", "call transport unavailable", status_code=503)
-            return {"ok": True, "alreadyStopped": True}
+            return {"ok": True, "alreadyStopped": True,"assistantId":aid,"chatId":chat_id}
         try:
             await _call_maybe_async(entry.calls.leave_call, chat_id)
         except Exception as exc:
             if _is_not_in_call_error(exc):
                 self.active_calls.pop(chat_id, None)
-                return {"ok": True, "alreadyStopped": True}
+                return {"ok": True, "alreadyStopped": True,"assistantId":aid,"chatId":chat_id}
+            if state is not None: state.transport_uncertain=True
             raise classify_telegram_error(exc) from exc
         self.active_calls.pop(chat_id, None)
-        return {"ok": True}
+        return {"ok": True,"assistantId":aid,"chatId":chat_id}
 
     async def leave(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
         res = await self.stop(assistant_id, chat_id)
         if res.get("alreadyStopped"):
-            return {"ok": True, "alreadyLeft": True}
-        return res
+            return {**res,"alreadyLeft":True,"operation":"leave"}
+        return {**res,"operation":"leave"}
 
     async def prepare(self, req: dict[str, Any]) -> dict[str, Any]:
         chat_id = int(req["chatId"])
@@ -803,7 +739,7 @@ class BridgeWorker:
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             count = await self._count_human_participants(entry, chat_id)
-            return {"count": count}
+            return {"count":count,"assistantId":entry.id,"chatId":chat_id}
         except Exception as exc:
             raise classify_telegram_error(exc) from exc
 
@@ -817,13 +753,9 @@ class BridgeWorker:
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             unmute_fn = getattr(entry.calls, "unmute", None) or getattr(entry.calls, "unmute_stream", None)
-            if unmute_fn is not None:
-                await _call_maybe_async(unmute_fn, chat_id)
-            if state is not None and state.paused:
-                resume_fn = getattr(entry.calls, "resume_stream", None) or getattr(entry.calls, "resume", None)
-                if resume_fn is not None:
-                    await _call_maybe_async(resume_fn, chat_id)
-                state.paused = False
+            if not callable(unmute_fn):
+                raise BridgeError("UNMUTE_UNSUPPORTED","transport unmute unavailable",status_code=503)
+            await _call_maybe_async(unmute_fn,chat_id)
             if state is not None:
                 state.muted = False
             return {"ok": True, "assistantId": entry.id, "chatId": chat_id, "muted": False}

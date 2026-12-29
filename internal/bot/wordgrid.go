@@ -139,7 +139,7 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 
 	for _, snap := range snaps {
 		if snap.ChatID >= 0 {
-			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap)
 			continue
 		}
 		remaining := time.Until(snap.Deadline)
@@ -153,18 +153,18 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 					_, _ = c.EditMessageCaption(snap.ChatID, snap.BoardMessageID, expiredMsg, &gotdbot.EditMessageCaptionOpts{ParseMode: "HTML"})
 				}
 			}
-			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap)
 			continue
 		}
 
 		// Live round: verify board message still exists with one safe Telegram call.
 		if snap.BoardMessageID == 0 {
-			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap)
 			continue
 		}
 		if msg, getErr := c.GetMessage(snap.ChatID, snap.BoardMessageID); getErr != nil || msg == nil || msg.Id == 0 {
 			slog.Info("[WordGrid][Persist] Board message missing; aborting snapshot", "chat_id", snap.ChatID, "msg_id", snap.BoardMessageID)
-			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap)
 			continue
 		}
 
@@ -179,7 +179,7 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 			}()
 		})
 		if g == nil {
-			_ = activeStore.DeleteSnapshot(context.Background(), snap.ChatID)
+			_ = activeStore.DeleteSnapshot(context.Background(), snap)
 			continue
 		}
 		games.DefaultManager.SetFinalClueHandler(snap.ChatID, func(summary *games.RoundSummary) {
@@ -195,10 +195,10 @@ func recoverWordGridGames(c *gotdbot.Client, activeStore *games.ActiveGameStore)
 }
 
 // ShutdownWordGrid flushes active Word Grid snapshots to storage on graceful shutdown (SIGTERM).
-func ShutdownWordGrid() {
+func ShutdownWordGrid() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	games.DefaultManager.FlushSnapshots(ctx)
+	return games.DefaultManager.FlushSnapshots(ctx)
 }
 
 func toggleWordGridQuietHandler(c *gotdbot.Client, m *gotdbot.Message) error {

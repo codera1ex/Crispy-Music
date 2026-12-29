@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 )
 
 // BuffType identifies a coin-purchased Mafia buff.
@@ -38,10 +42,12 @@ const (
 )
 
 var (
-	ErrUnknownBuff    = errors.New("mafia: unknown buff type")
-	ErrStoreNil       = errors.New("mafia: store is nil")
-	ErrEconomyOffline = errors.New("mafia: economy store is unavailable")
-	ErrGrantRejected  = errors.New("mafia: buff grant permanently rejected")
+	ErrUnknownBuff           = errors.New("mafia: unknown buff type")
+	ErrStoreNil              = errors.New("mafia: store is nil")
+	ErrEconomyOffline        = errors.New("mafia: economy store is unavailable")
+	ErrGrantRejected         = errors.New("mafia: buff grant permanently rejected")
+	ErrOutcomeNotDurable     = errors.New("mafia: match journal durability not confirmed")
+	ErrOutcomeDurablePending = errors.New("mafia: durable match journal pending application")
 )
 
 // BuffPrice returns the configured coin price for a buff.
@@ -128,28 +134,34 @@ type BuffStore interface {
 
 // MongoBuffStore implements BuffStore backed by MongoDB (with an in-memory fallback when db == nil).
 type MongoBuffStore struct {
-	db      *mongo.Database
-	invColl *mongo.Collection
-	stColl  *mongo.Collection
+	db          *mongo.Database
+	invColl     *mongo.Collection
+	stColl      *mongo.Collection
+	outcomeColl *mongo.Collection
 
-	memMu      sync.Mutex
-	memInv     map[int64]Inventory
-	memStats   map[int64]PlayerStats
-	memGames   map[string]struct{}
-	injectFail error
+	memMu          sync.Mutex
+	memInv         map[int64]Inventory
+	memStats       map[int64]PlayerStats
+	memGames       map[string]struct{}
+	pendingMatches map[string][]PlayerMatchOutcome
+	injectFail     error
 }
 
 // NewBuffStore creates a MongoBuffStore (or in-memory store when db is nil).
 func NewBuffStore(db *mongo.Database) *MongoBuffStore {
 	s := &MongoBuffStore{
-		db:       db,
-		memInv:   make(map[int64]Inventory),
-		memStats: make(map[int64]PlayerStats),
-		memGames: make(map[string]struct{}),
+		db:             db,
+		memInv:         make(map[int64]Inventory),
+		memStats:       make(map[int64]PlayerStats),
+		memGames:       make(map[string]struct{}),
+		pendingMatches: make(map[string][]PlayerMatchOutcome),
 	}
 	if db != nil {
 		s.invColl = db.Collection(inventoryCollection)
-		s.stColl = db.Collection(statsCollection)
+		journal := true
+		durability := options.Collection().SetWriteConcern(&writeconcern.WriteConcern{W: writeconcern.WCMajority, Journal: &journal}).SetReadConcern(readconcern.Majority())
+		s.stColl = db.Collection(statsCollection, durability)
+		s.outcomeColl = db.Collection("mafia_match_outcomes", durability)
 	}
 	return s
 }
@@ -414,23 +426,46 @@ func (s *MongoBuffStore) GetStats(ctx context.Context, userID int64) (PlayerStat
 	return st, nil
 }
 
-func (s *MongoBuffStore) RecordMatchOutcome(ctx context.Context, gameID string, outcomes []PlayerMatchOutcome) error {
+type matchJournal struct {
+	ID       string               `bson:"_id"`
+	Outcomes []PlayerMatchOutcome `bson:"outcomes"`
+	Done     bool                 `bson:"done"`
+}
+
+func canonicalOutcomes(in []PlayerMatchOutcome) ([]PlayerMatchOutcome, error) {
+	out := append([]PlayerMatchOutcome(nil), in...)
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	for i, v := range out {
+		if v.UserID <= 0 || (i > 0 && out[i-1].UserID == v.UserID) {
+			return nil, fmt.Errorf("invalid or duplicated match participant")
+		}
+	}
+	return out, nil
+}
+func (s *MongoBuffStore) RecordMatchOutcome(ctx context.Context, gameID string, in []PlayerMatchOutcome) error {
 	if s == nil {
 		return ErrStoreNil
 	}
 	gameID = strings.TrimSpace(gameID)
-	if gameID == "" || len(outcomes) == 0 {
-		return nil
+	if gameID == "" || len(in) == 0 {
+		return fmt.Errorf("%w: missing match identity or outcomes", ErrOutcomeNotDurable)
 	}
-
+	outcomes, err := canonicalOutcomes(in)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if s.db == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
 		if _, dup := s.memGames[gameID]; dup {
+			if !slices.Equal(s.pendingMatches[gameID], outcomes) {
+				return fmt.Errorf("conflicting match outcome")
+			}
 			return nil
 		}
 		s.memGames[gameID] = struct{}{}
+		s.pendingMatches[gameID] = outcomes
 		for _, o := range outcomes {
 			if o.UserID <= 0 {
 				continue
@@ -457,71 +492,120 @@ func (s *MongoBuffStore) RecordMatchOutcome(ctx context.Context, gameID string, 
 		return nil
 	}
 
-	for _, o := range outcomes {
-		if o.UserID <= 0 {
-			continue
+	// Retain a locally pending copy even if the initial journal operation fails.
+	// Acknowledged Mongo journal writes, not this memory copy, survive restart.
+	s.memMu.Lock()
+	if old, ok := s.pendingMatches[gameID]; ok && !slices.Equal(old, outcomes) {
+		s.memMu.Unlock()
+		return fmt.Errorf("conflicting match outcome")
+	}
+	s.pendingMatches[gameID] = outcomes
+	s.memMu.Unlock()
+	_, err = s.outcomeColl.UpdateOne(ctx, bson.M{"_id": gameID}, bson.M{"$setOnInsert": bson.M{"outcomes": outcomes, "done": false, "created_at": now}}, options.UpdateOne().SetUpsert(true))
+	if err != nil && !mongo.IsDuplicateKeyError(err) {
+		return errors.Join(ErrOutcomeNotDurable, err)
+	}
+	var journal matchJournal
+	if err = s.outcomeColl.FindOne(ctx, bson.M{"_id": gameID}).Decode(&journal); err != nil {
+		return errors.Join(ErrOutcomeNotDurable, err)
+	}
+	saved, err := canonicalOutcomes(journal.Outcomes)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(saved, outcomes) {
+		return fmt.Errorf("conflicting durable match outcome")
+	}
+	if !journal.Done {
+		for _, o := range outcomes {
+			if err := s.applyMatchPlayer(ctx, gameID, o, now); err != nil {
+				return errors.Join(ErrOutcomeDurablePending, err)
+			}
 		}
-		cur, err := s.GetStats(ctx, o.UserID)
+		res, err := s.outcomeColl.UpdateOne(ctx, bson.M{"_id": gameID}, bson.M{"$set": bson.M{"done": true, "completed_at": time.Now().UTC()}})
 		if err != nil {
-			return err
+			return errors.Join(ErrOutcomeDurablePending, err)
 		}
-		alreadyApplied := false
-		for _, gid := range cur.AppliedGameIDs {
-			if gid == gameID {
-				alreadyApplied = true
-				break
-			}
+		if res.MatchedCount != 1 {
+			return fmt.Errorf("%w: match journal disappeared", ErrOutcomeDurablePending)
 		}
-		if alreadyApplied {
-			continue
+	}
+	s.memMu.Lock()
+	delete(s.pendingMatches, gameID)
+	s.memMu.Unlock()
+	return nil
+}
+func (s *MongoBuffStore) applyMatchPlayer(ctx context.Context, gameID string, o PlayerMatchOutcome, now time.Time) error {
+	nil0 := func(field string) bson.M { return bson.M{"$ifNull": bson.A{"$" + field, 0}} }
+	increment := func(field string, n int) bson.M { return bson.M{"$add": bson.A{nil0(field), n}} }
+	win, loss, surv := 0, 0, 0
+	var streak any = 0
+	if o.Won {
+		win = 1
+		streak = increment("current_streak", 1)
+	} else {
+		loss = 1
+	}
+	if o.Survived {
+		surv = 1
+	}
+	pipe := mongo.Pipeline{bson.D{{Key: "$set", Value: bson.M{
+		"user_id": o.UserID, "games_played": increment("games_played", 1), "wins": increment("wins", win), "losses": increment("losses", loss), "survived": increment("survived", surv),
+		"current_streak": streak, "best_streak": bson.M{"$max": bson.A{nil0("best_streak"), streak}}, "updated_at": now,
+		"applied_game_ids": bson.M{"$concatArrays": bson.A{bson.M{"$ifNull": bson.A{"$applied_game_ids", bson.A{}}}, bson.M{"$literal": bson.A{gameID}}}},
+	}}}}
+	filter := bson.M{"user_id": o.UserID, "applied_game_ids": bson.M{"$ne": gameID}}
+	for range 2 {
+		res, err := s.stColl.UpdateOne(ctx, filter, pipe, options.UpdateOne().SetUpsert(true))
+		if err == nil && (res.MatchedCount == 1 || res.UpsertedCount == 1) {
+			return nil
 		}
-
-		winInc, lossInc, survInc := 0, 0, 0
-		nextStreak := 0
-		bestStreak := cur.BestStreak
-		if o.Survived {
-			survInc = 1
-		}
-		if o.Won {
-			winInc = 1
-			nextStreak = cur.CurrentStreak + 1
-			if nextStreak > bestStreak {
-				bestStreak = nextStreak
-			}
-		} else {
-			lossInc = 1
-		}
-
-		filter := bson.M{
-			"user_id":          o.UserID,
-			"applied_game_ids": bson.M{"$ne": gameID},
-		}
-		update := bson.M{
-			"$setOnInsert": bson.M{"user_id": o.UserID},
-			"$inc": bson.M{
-				"games_played": 1,
-				"wins":         winInc,
-				"losses":       lossInc,
-				"survived":     survInc,
-			},
-			"$set": bson.M{
-				"current_streak": nextStreak,
-				"best_streak":    bestStreak,
-				"updated_at":     now,
-			},
-			"$push": bson.M{
-				"applied_game_ids": bson.M{
-					"$each":  []string{gameID},
-					"$slice": -50,
-				},
-			},
-		}
-		_, err = s.stColl.UpdateOne(ctx, filter, update, options.UpdateOne().SetUpsert(true))
 		if err != nil && !mongo.IsDuplicateKeyError(err) {
 			return err
 		}
+		err = s.stColl.FindOne(ctx, bson.M{"user_id": o.UserID, "applied_game_ids": gameID}).Err()
+		if err == nil {
+			return nil
+		}
+		if err != mongo.ErrNoDocuments {
+			return err
+		}
 	}
-	return nil
+	return fmt.Errorf("match player update not confirmed")
+}
+func (s *MongoBuffStore) RecoverMatchOutcomes(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.memMu.Lock()
+	local := make(map[string][]PlayerMatchOutcome)
+	for id, o := range s.pendingMatches {
+		local[id] = append([]PlayerMatchOutcome(nil), o...)
+		if len(local) >= 20 {
+			break
+		}
+	}
+	s.memMu.Unlock()
+	var errs error
+	for id, o := range local {
+		if ctx.Err() != nil {
+			return errors.Join(errs, ctx.Err())
+		}
+		errs = errors.Join(errs, s.RecordMatchOutcome(ctx, id, o))
+	}
+	cur, err := s.outcomeColl.Find(ctx, bson.M{"done": false}, options.Find().SetLimit(20).SetSort(bson.D{{Key: "created_at", Value: 1}}))
+	if err != nil {
+		return errors.Join(errs, err)
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var j matchJournal
+		if err = cur.Decode(&j); err != nil {
+			return errors.Join(errs, err)
+		}
+		errs = errors.Join(errs, s.RecordMatchOutcome(ctx, j.ID, j.Outcomes))
+	}
+	return errors.Join(errs, cur.Err())
 }
 
 // PurchaseResult describes the outcome of PurchaseBuff.

@@ -81,8 +81,14 @@ func (db *Database) DeletePlaylist(id string, userID int64) error {
 	ctx, cancel := db.ctx()
 	defer cancel()
 
-	_, err := db.playlistDB.DeleteOne(ctx, bson.M{"_id": id, "user_id": userID})
-	return err
+	res, err := db.playlistDB.DeleteOne(ctx, bson.M{"_id": id, "user_id": userID})
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return fmt.Errorf("playlist not found or unauthorized; no deletion performed")
+	}
+	return nil
 }
 
 // RenamePlaylist updates the name of a playlist.
@@ -90,12 +96,18 @@ func (db *Database) RenamePlaylist(id string, name string, userID int64) error {
 	ctx, cancel := db.ctx()
 	defer cancel()
 
-	_, err := db.playlistDB.UpdateOne(
+	res, err := db.playlistDB.UpdateOne(
 		ctx,
 		bson.M{"_id": id, "user_id": userID},
 		bson.M{"$set": bson.M{"name": name}},
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("playlist not found or unauthorized; no rename performed")
+	}
+	return nil
 }
 
 // AddSongToPlaylist adds a song to a playlist.

@@ -187,6 +187,9 @@ func finishDuelRefund(ctx context.Context, s *economy.Store, w economy.Workflow)
 }
 
 func finishDuelPayout(w economy.Workflow, s *economy.Store) error {
+	return finishDuelPayoutCtx(context.Background(), w, s)
+}
+func finishDuelPayoutCtx(parent context.Context, w economy.Workflow, s *economy.Store) error {
 	var d duelEscrowData
 	var p duelPayoutIntent
 	if err := bson.Unmarshal(w.Data, &d); err != nil {
@@ -197,10 +200,10 @@ func finishDuelPayout(w economy.Workflow, s *economy.Store) error {
 	}
 	summary := &games.DuelSummary{DuelID: d.DuelID, EscrowID: d.EscrowID, ChatID: d.ChatID,
 		ChallengerID: d.ChallengerID, OpponentID: d.OpponentID, Wager: d.Wager, WinnerID: p.WinnerID, IsDraw: p.Draw}
-	if err := settleDuelPayout(summary); err != nil {
+	if err := settleDuelPayoutCtx(parent, summary); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	_, err := s.TransitionWorkflow(ctx, w.ID, "payout", "done", true, nil)
 	return err
@@ -213,12 +216,17 @@ func recoverDuelWorkflows(ctx context.Context, s *economy.Store) {
 		return
 	}
 	for _, w := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
 		var d duelEscrowData
 		if err := bson.Unmarshal(w.Data, &d); err != nil {
 			continue
 		}
 		lock := duelWorkflowLock(d.EscrowID)
-		lock.Lock()
+		if !lock.TryLock() {
+			continue
+		}
 		w, err = s.GetWorkflow(ctx, w.ID)
 		if err != nil {
 			lock.Unlock()
@@ -245,7 +253,7 @@ func recoverDuelWorkflows(ctx context.Context, s *economy.Store) {
 		case "refund":
 			err = finishDuelRefund(ctx, s, w)
 		case "payout":
-			err = finishDuelPayout(w, s)
+			err = finishDuelPayoutCtx(ctx, w, s)
 		default:
 			lock.Unlock()
 			continue

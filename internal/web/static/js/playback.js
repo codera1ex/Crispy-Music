@@ -208,12 +208,12 @@ export function createPlayback(audio) {
 
     function synchronize() {
         if (disposed) return;
-        const vcLocked = state.room?.activeEngine === 'vc_assistant' && state.room?.vcSession?.active !== false && !state.room?.vcSession?.muted && !state.room?.vcSession?.banned && !state.room?.vcSession?.handoverPending;
+        const vcLocked = state.room?.activeEngine === 'vc_assistant';
         if (vcLocked) {
             activeTrackKey = '';
             if (source) load('');
             audio.pause();
-            status('Playing in Voice Chat');
+            status(state.room?.vcSession?.cleanupPending ? 'Voice Chat cleanup pending' : 'Playing in Voice Chat');
             return;
         }
         const track = state.room?.track;

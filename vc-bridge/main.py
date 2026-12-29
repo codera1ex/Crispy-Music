@@ -78,15 +78,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if start_sessions_on_boot:
-            install_pytgcalls_cleanup_cache()
-            await prewarm_ffmpeg_flag_cache()
-            await resolved_pool.start_all(on_calls_created=worker.attach_handlers)
         try:
+            if start_sessions_on_boot:
+                install_pytgcalls_cleanup_cache()
+                await prewarm_ffmpeg_flag_cache()
+                await resolved_pool.start_all(on_calls_created=worker.attach_handlers)
             yield
         finally:
-            await resolved_pool.stop_all()
-            await resolved_webhook.close()
+            try:
+                await resolved_pool.stop_all()
+            finally:
+                await resolved_webhook.close()
 
     app = FastAPI(title="Crispy Music VC Bridge", version="1.0.0", lifespan=lifespan)
     app.state.pool = resolved_pool
@@ -167,14 +169,15 @@ def create_app(
         return {
             "ok": True,
             "assistants": len(entries),
-            "started": sum(1 for a in entries if a.started),
+            "started": sum(1 for a in entries if a.started and not a.lifecycle_uncertain),
             "sessions": [
                 {
                     "id": a.id,
                     "userId": a.user_id,
                     "username": a.username,
                     "name": a.name,
-                    "started": a.started,
+                    "started": a.started and not a.lifecycle_uncertain,
+                    "lifecycleUncertain":a.lifecycle_uncertain,
                 }
                 for a in entries
             ],
@@ -218,15 +221,15 @@ def create_app(
     @app.post("/vc/prepare", dependencies=[Depends(require_auth)])
     @app.post("/prepare", dependencies=[Depends(require_auth)])
     async def prepare(payload: PreparePayload) -> dict[str, Any]:
-        return await worker.prepare(payload.model_dump())
+        return {**(await worker.prepare(payload.model_dump())),"operation":"prepare"}
 
     @app.post("/vc/check", dependencies=[Depends(require_auth)])
     @app.post("/recheck", dependencies=[Depends(require_auth)])
     async def recheck(payload: RecheckPayload) -> dict[str, Any]:
-        return await worker.recheck(payload.assistantId, payload.chatId, session_string=payload.sessionString)
+        return {**(await worker.recheck(payload.assistantId,payload.chatId,session_string=payload.sessionString)),"operation":"check"}
 
     @app.post("/vc/participants", dependencies=[Depends(require_auth)])
-    async def participants(payload: ChatActionPayload) -> dict[str, int]:
+    async def participants(payload: ChatActionPayload) -> dict[str, Any]:
         return await worker.participant_count(payload.assistantId, payload.chatId)
 
     return app
