@@ -325,8 +325,13 @@ func broadcastHandler(c *td.Client, m *td.Message) error {
 	if c != nil && c.Me() != nil {
 		botID = c.Me().Id
 	}
-	rawChats, _ := store.Instance.GetAllChats()
-	rawUsers, _ := store.Instance.GetAllUsers()
+	rawChats, chatsErr := store.Instance.GetAllChats()
+	rawUsers, usersErr := store.Instance.GetAllUsers()
+	if !store.Instance.DirectoryAvailable() || chatsErr != nil || usersErr != nil {
+		// Do not mistake a failed directory lookup for an empty/valid audience.
+		_, err := SendHTML(c, m.ChatId, "Audience database unavailable or incomplete; nothing was sent.", nil)
+		return err
+	}
 	chats := store.FilterUniqueGroupIDs(rawChats, botID)
 	users := store.FilterUniqueUserIDs(rawUsers, botID)
 

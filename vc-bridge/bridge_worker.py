@@ -32,6 +32,7 @@ _VERIFIED_RESTRICTION_CODES = (
     "CHAT_SEND_MEDIA_FORBIDDEN",
     "GROUPCALL_FORBIDDEN",
     "VOICECHAT_FORBIDDEN",
+    "VOICE_MESSAGES_FORBIDDEN",
 )
 
 
@@ -50,7 +51,7 @@ def serialized_playback(fn):
                 if fence is None or fence[:2] < current[:2] or (
                     fence[:2] == current[:2] and fence[2] != current[2]
                 ):
-                    logger.warning("STALE_PLAYBACK chat_id=%s op=%s current=%s incoming=%s", chat_id, fn.__name__, current, fence)
+                    logger.warning("STALE_PLAYBACK chat_id=%s op=%s current=%s incoming=%s", chat_id, fn.__name__, current[:2], fence[:2] if fence else None)
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
                 if fn.__name__ != "play" and fence != current:
                     raise BridgeError("STALE_PLAYBACK", "playback ownership changed", status_code=409)
@@ -719,8 +720,13 @@ class BridgeWorker:
         try:
             await self.pool.ensure_started(entry, on_calls_created=self.attach_handlers)
             media = _build_media_stream(state.source, position_sec=max(0.0, position_sec))
+            # Replacing a stream resets its transport pause state.
+            pause = None
+            if state.paused:
+                pause = getattr(entry.calls, "pause_stream", None) or getattr(entry.calls, "pause")
             await _call_maybe_async(entry.calls.play, chat_id, media)
-            state.paused = False
+            if pause is not None:
+                await _call_maybe_async(pause, chat_id)
             state.started_at = time.monotonic()
             state.end_not_before = state.started_at + max(0.0, state.duration - position_sec - 1.0) if state.duration > 0 else 0.0
             return {"ok": True}
@@ -729,19 +735,23 @@ class BridgeWorker:
 
     @serialized_playback
     async def stop(self, assistant_id: str, chat_id: int) -> dict[str, Any]:
-        state = self.active_calls.pop(chat_id, None)
+        state = self.active_calls.get(chat_id)
         aid = assistant_id or (state.assistant_id if state else "")
         if not aid:
             return {"ok": True, "alreadyStopped": True}
         entry = self._resolve_entry(aid)
         if entry.calls is None or not entry.started:
+            if state is not None:
+                raise BridgeError("STOP_UNCONFIRMED", "call transport unavailable", status_code=503)
             return {"ok": True, "alreadyStopped": True}
         try:
             await _call_maybe_async(entry.calls.leave_call, chat_id)
         except Exception as exc:
             if _is_not_in_call_error(exc):
+                self.active_calls.pop(chat_id, None)
                 return {"ok": True, "alreadyStopped": True}
             raise classify_telegram_error(exc) from exc
+        self.active_calls.pop(chat_id, None)
         return {"ok": True}
 
     async def leave(self, assistant_id: str, chat_id: int) -> dict[str, Any]:

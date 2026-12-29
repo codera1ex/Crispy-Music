@@ -178,6 +178,10 @@ func (c *ChatCacher) GetUpcomingTrack(chatID int64) *utils.PlayerCache {
 
 // RemoveCurrentSong removes and returns the currently playing track.
 func (c *ChatCacher) RemoveCurrentSong(chatID int64) *utils.PlayerCache {
+	return c.RemoveCurrentSongIf(chatID, "")
+}
+
+func (c *ChatCacher) RemoveCurrentSongIf(chatID int64, expected string) *utils.PlayerCache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -187,6 +191,9 @@ func (c *ChatCacher) RemoveCurrentSong(chatID int64) *utils.PlayerCache {
 	}
 
 	removed := data.Queue[0]
+	if expected != "" && (removed == nil || removed.TrackID != expected) {
+		return nil
+	}
 
 	queue := data.Queue
 	queue[0] = nil

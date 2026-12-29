@@ -311,8 +311,8 @@ func (m *MemoryBackend) RecoverStaleBootLocks(_ context.Context, currentBootID s
 		if doc == nil || doc.State == StateIdle {
 			continue
 		}
-		staleBoot := doc.OwnerBootID != "" && doc.OwnerBootID != currentBootID
-		if staleBoot || doc.IsExpired(now) {
+		// A different process may still be live during a rolling restart.
+		if doc.IsExpired(now) {
 			doc.Engine = EngineNone
 			doc.PendingEngine = ""
 			doc.State = StateIdle

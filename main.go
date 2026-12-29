@@ -14,6 +14,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/cleanup"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/disk"
+	"github.com/codera1ex/crispy-music/internal/games/mafia"
 	"github.com/codera1ex/crispy-music/internal/room"
 	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
@@ -160,7 +161,9 @@ func main() {
 		slog.Warn("[Boot] Failed shutting down HTTP server cleanly", "error", err)
 	}
 	bot.ShutdownWordGrid()
+	mafia.DefaultManager.ShutdownAll()
 	stopCleanup()
+	admin.StopMetricsFlusher() // join the final flush before closing Mongo
 	if store.Instance != nil {
 		if err := store.Instance.Close(); err != nil {
 			slog.Warn("[Boot] Failed closing database connection", "error", err)

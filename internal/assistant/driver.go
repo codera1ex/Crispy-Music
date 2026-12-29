@@ -35,6 +35,16 @@ func WithPlaybackFence(ctx context.Context, token string, version int64, generat
 	}{token, version, generation})
 }
 
+// PlaybackFence returns the current request ownership tuple, not a new authority.
+func PlaybackFence(ctx context.Context) (string, int64, uint64, bool) {
+	f, ok := ctx.Value(playbackFenceKey{}).(struct {
+		token      string
+		version    int64
+		generation uint64
+	})
+	return f.token, f.version, f.generation, ok
+}
+
 // PlayRequest describes a track to stream into a group's Telegram Voice Chat via an assistant.
 type PlayRequest struct {
 	ChatID        int64   `json:"chatId"`

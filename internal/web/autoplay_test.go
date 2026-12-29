@@ -29,6 +29,9 @@ import (
 
 func setupAutoplayTestHooks(t *testing.T, recs []utils.GetUrlTrack, audioFile string) *atomic.Int32 {
 	t.Helper()
+	oldDir := config.DownloadsDir
+	config.DownloadsDir = filepath.Dir(audioFile)
+	t.Cleanup(func() { config.DownloadsDir = oldDir })
 	var dlCalls atomic.Int32
 
 	prevRec := recommendationsFetcher

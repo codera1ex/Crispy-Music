@@ -199,7 +199,7 @@ func TestMiniAppMusicBlockedWhileVCAssistantActiveAndPrivateTalkAllowed(t *testi
 		TrackID:  "trk-vc-1",
 		Name:     "Midnight City",
 		User:     "Alice",
-		FilePath: "/tmp/dummy.mp3",
+		FilePath: repairMediaFixture(t),
 		Duration: 240,
 	})
 
@@ -533,7 +533,7 @@ func TestForcePlayConflictPreservesActiveWebAppTrack(t *testing.T) {
 		return nil
 	})
 
-	res, err := StartGroupVCPlayback(nil, nil, chatID, &utils.PlayerCache{TrackID: "vc-req", Name: "VC Req", FilePath: "/tmp/a.mp3"}, 99, true)
+	res, err := StartGroupVCPlayback(nil, nil, chatID, &utils.PlayerCache{TrackID: "vc-req", Name: "VC Req", FilePath: repairMediaFixture(t)}, 99, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -570,7 +570,7 @@ func TestAutoUnmuteVCAssistantWhenMiniAppListenerJoins(t *testing.T) {
 	activeRoom.vcMuted = true
 	activeRoom.vcStreamActive = true
 	activeRoom.mu.Unlock()
-	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk1", Name: "Song", FilePath: "/tmp/a.mp3", Duration: 180})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk1", Name: "Song", FilePath: repairMediaFixture(t), Duration: 180})
 
 	// Private Talk-only connection must NOT trigger VC assistant auto-unmute.
 	ptClient := voiceTestClient(chatID, 1001, false)
@@ -741,7 +741,7 @@ func TestMutedVCAssistantUnlocksMiniAppPlayback(t *testing.T) {
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
 		TrackID:  "trk-muted",
 		Name:     "Muted VC Song",
-		FilePath: "/tmp/muted.m4a",
+		FilePath: repairMediaFixture(t),
 		Duration: 180,
 	})
 
@@ -801,7 +801,7 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
 		TrackID:  "trk-ho-1",
 		Name:     "Handover Song",
-		FilePath: "/tmp/ho.m4a",
+		FilePath: repairMediaFixture(t),
 		Duration: 180,
 	})
 	activeRoom := Manager.getOrCreate(nil, chatID)
@@ -865,7 +865,7 @@ func TestMutedVCAssistantHandoverWindowAndMiniAppLifecycle(t *testing.T) {
 		Track:  session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"},
 	})
 	_, _ = mgr.Commit(ctx, h2, "vc-1", session.TrackSnapshot{TrackID: "trk-ho-2", Title: "No Listener Song"})
-	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ho-2", Name: "No Listener Song", FilePath: "/tmp/ho2.m4a", Duration: 120})
+	room.ChatCache.AddSong(chatID, &utils.PlayerCache{TrackID: "trk-ho-2", Name: "No Listener Song", FilePath: repairMediaFixture(t), Duration: 120})
 	activeRoom.mu.Lock()
 	activeRoom.activeEngine = session.EngineVCAssistant
 	activeRoom.leaseHandle = h2
@@ -1021,7 +1021,7 @@ func TestBannedAssistantFreshInviteExpiredFallsBackToMiniAppRoom(t *testing.T) {
 		TrackID:  "ban-fb-1",
 		Name:     "Fallback Song",
 		Duration: 180,
-		FilePath: "/tmp/dummy-ban-fb.ogg",
+		FilePath: repairMediaFixture(t),
 	}
 	room.ChatCache.AddSong(chatID, song)
 

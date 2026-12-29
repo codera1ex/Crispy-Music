@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -89,6 +90,11 @@ func (db *Database) IsUserExist(userID int64) (bool, error) {
 	return true, nil
 }
 
+// DirectoryAvailable distinguishes an unavailable store from a legitimately empty list.
+func (db *Database) DirectoryAvailable() bool {
+	return db != nil && db.chatDB != nil && db.userDB != nil
+}
+
 // GetAllUsers retrieves a deduplicated list of all valid positive user IDs from the database.
 func (db *Database) GetAllUsers() ([]int64, error) {
 	if db == nil || db.userDB == nil {
@@ -117,7 +123,7 @@ func (db *Database) GetAllUsers() ([]int64, error) {
 			LegacyUserID int64 `bson:"user_id"`
 		}
 		if err := cursor.Decode(&raw); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid user directory record: %w", err)
 		}
 		userID := extractEntityID(raw.RawID, raw.LegacyUserID)
 		if userID <= 0 {

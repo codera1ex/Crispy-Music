@@ -315,7 +315,6 @@ func (m *MongoBackend) RecoverStaleBootLocks(ctx context.Context, currentBootID 
 	filter := bson.M{
 		"state": bson.M{"$ne": StateIdle},
 		"$or": bson.A{
-			bson.M{"owner_boot_id": bson.M{"$ne": currentBootID}},
 			bson.M{"state": StateActive, "lease_expires_at": bson.M{"$lte": now}},
 			bson.M{"state": StateStarting, "starting_expires_at": bson.M{"$lte": now}},
 		},

@@ -485,6 +485,10 @@ func (p *Pool) PlayWithFailover(ctx context.Context, req PlayRequest, makeReq fu
 		}
 
 		if err := p.driver.Play(ctx, playReq); err != nil {
+			if failure := ClassifyError(err); failure.Code == "STALE_PLAYBACK" {
+				// A room-level fence is not an assistant outage or a reason to try another account.
+				return nil, &failure
+			}
 			ce := p.RecordError(acc.ID, req.ChatID, err)
 			lastErr = &ce
 			continue

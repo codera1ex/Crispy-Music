@@ -298,10 +298,17 @@ func playVCWithInviteRecovery(ctx context.Context, bot *td.Client, pool *assista
 	acc, playErr := pool.PlayWithFailover(ctx, req, nil)
 	if playErr != nil && strings.Contains(playErr.Error(), "STALE_PLAYBACK") && ctx.Err() == nil {
 		refCtx, cancelRef := context.WithTimeout(ctx, 3*time.Second)
-		if doc, _, curErr := session.Default().Current(refCtx, req.ChatID); curErr == nil && doc != nil && doc.LeaseToken != "" {
-			slog.Warn("[VCFence] Retrying playback with refreshed lease fence", "chat_id", req.ChatID, "track_id", req.TrackID, "version", doc.Version)
-			retryCtx := assistant.WithPlaybackFence(ctx, doc.LeaseToken, doc.Version, 0)
-			retryAcc, retryErr := pool.PlayWithFailover(retryCtx, req, nil)
+		// A renew/commit increments the Mongo document version, not the
+		// acquisition version used by bridge commands. Adopting that version
+		// would defeat generation ordering and strand later controls.
+		token, _, generation, fenced := assistant.PlaybackFence(ctx)
+		r := Manager.getOrCreate(bot, req.ChatID)
+		if doc, engine, curErr := session.Default().Current(refCtx, req.ChatID); fenced && curErr == nil && doc != nil &&
+			engine == session.EngineVCAssistant && doc.OwnerBootID == session.Default().BootID() &&
+			doc.LeaseToken == token && generation > 0 && r.isCurrentGen(generation) {
+			// One replay under the identical still-owned fence. A genuinely
+			// superseding bridge owner will reject it again, which is final.
+			retryAcc, retryErr := pool.PlayWithFailover(ctx, req, nil)
 			if retryAcc != nil {
 				acc = retryAcc
 			}
@@ -472,10 +479,13 @@ func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.Le
 	ctx, cancel := context.WithCancel(context.Background())
 	r.heartbeatCancel = cancel
 	chatID := r.RoomID
-	gen := r.playbackGen
 	go func() {
 		lastRenewed := time.Now()
-		ticker := time.NewTicker(30 * time.Second)
+		period := session.Default().LeaseTTL() / 3
+		if period <= 0 || period > 30*time.Second {
+			period = 30 * time.Second
+		}
+		ticker := time.NewTicker(period)
 		defer ticker.Stop()
 		for {
 			select {
@@ -493,7 +503,7 @@ func (r *RoomState) startLeaseHeartbeatLocked(bot *td.Client, handle *session.Le
 				cancelRenew()
 				if err != nil {
 					if errors.Is(err, session.ErrLeaseLost) || time.Since(lastRenewed) >= session.Default().LeaseTTL() {
-						Manager.stopOwned(bot, chatID, handle, gen)
+						Manager.stopOwnedIf(bot, chatID, handle, 0, nil)
 						return
 					}
 				} else {
@@ -595,13 +605,13 @@ func AcquireWebAppLeaseForPlayback(ctx context.Context, chatID int64, song *util
 
 // StartGroupVCPlayback executes dual-mode group `/play` start/takeover with commit-only-after-start.
 // In groups (`chatID < 0`), VC Assistant is the default engine unless active Mini App listeners exist.
-func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache, requesterID int64, force bool) (*GroupPlayResult, error) {
+func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache, requesterID int64, force bool, onStarted ...func(uint64)) (*GroupPlayResult, error) {
 	if song == nil {
 		return nil, errors.New("nil track")
 	}
 	if chatID >= 0 {
 		// Private chats always run on WebApp mode.
-		if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
+		if err := PlayTrackWithMessage(bot, reply, chatID, song, onStarted...); err != nil {
 			return nil, err
 		}
 		return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
@@ -613,6 +623,10 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	snap := snapshotFromTrack(song, requesterID)
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if activeRoom.Status == "stopping" {
+		activeRoom.mu.Unlock()
+		return nil, errors.New("previous voice chat stop not confirmed")
+	}
 	activeRoom.cancelLingerTimerLocked()
 	gen := activeRoom.nextPlaybackGenLocked()
 	localEngine := activeRoom.activeEngine
@@ -623,7 +637,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.mu.Unlock()
 
 	if localBanned && time.Now().Before(localBanCooldown) {
-		if err := PlayTrackWithMessage(bot, reply, chatID, song); err != nil {
+		if err := PlayTrackWithMessage(bot, reply, chatID, song, onStarted...); err != nil {
 			return nil, err
 		}
 		return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
@@ -733,6 +747,9 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 
 	releaseDisk := disk.Hold(songCopy.FilePath)
 	defer releaseDisk()
+	if err := localAudioReady(songCopy.FilePath, !useVC); err != nil {
+		return nil, fmt.Errorf("cached audio unavailable: %w", err)
+	}
 
 	if songCopy.Duration == 0 {
 		songCopy.Duration = utils.GetMediaDuration(songCopy.FilePath)
@@ -749,7 +766,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 				cancelRel()
 				handle = nil
 			}
-			if err := PlayTrackWithMessage(bot, reply, chatID, songCopy); err != nil {
+			if err := PlayTrackWithMessage(bot, reply, chatID, songCopy, onStarted...); err != nil {
 				return nil, err
 			}
 			return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
@@ -834,7 +851,7 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 				cancelRel()
 				handle = nil
 			}
-			if fbErr := PlayTrackWithMessage(bot, reply, chatID, songCopy); fbErr == nil {
+			if fbErr := PlayTrackWithMessage(bot, reply, chatID, songCopy, onStarted...); fbErr == nil {
 				return &GroupPlayResult{Outcome: OutcomeFallbackWebApp}, nil
 			}
 		}
@@ -895,6 +912,11 @@ func StartGroupVCPlayback(bot *td.Client, reply *td.Message, chatID int64, song 
 	activeRoom.mu.Unlock()
 
 	Manager.playTrack(bot, chatID, songCopy, gen)
+	for _, notify := range onStarted {
+		if notify != nil {
+			notify(gen)
+		}
+	}
 	clearWebAppActiveNoticeCooldown(chatID)
 	prewarmUpcomingOrAutoplay(bot, chatID, songCopy)
 
@@ -1046,7 +1068,7 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 	r := Manager.getOrCreate(bot, chatID)
 	r.mu.Lock()
 	aid, old, gen := r.assistantID, r.leaseHandle, r.playbackGen
-	if r.activeEngine != session.EngineVCAssistant || old == nil || aid == "" ||
+	if r.Status == "stopping" || r.activeEngine != session.EngineVCAssistant || old == nil || aid == "" ||
 		(expected != nil && (old.LeaseToken != expected.LeaseToken || gen != expectedGen)) {
 		r.mu.Unlock()
 		return false
@@ -1449,7 +1471,15 @@ func handleEmptyVCGraceExpired(chatID int64, ticket uint64, handle *session.Leas
 		if !EmptyVCGrace.ClaimExpired(chatID, ticket) {
 			return false
 		}
-		if err != nil || count > 0 || r.activeEngine != session.EngineVCAssistant {
+		if err != nil {
+			// Unknown is not zero. Re-arm one fenced grace ticket, allowing a
+			// later confirmed count to stop or retain this very same call.
+			if r.Status != "stopping" && r.activeEngine == session.EngineVCAssistant {
+				onVCParticipantsLocked(r, chatID, 0)
+			}
+			return false
+		}
+		if count > 0 || r.activeEngine != session.EngineVCAssistant {
 			return false
 		}
 		room.ChatCache.SetAutoplay(chatID, false)

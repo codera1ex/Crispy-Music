@@ -293,6 +293,8 @@ func ClassifyVCFailure(err error) string {
 	case strings.Contains(upper, "KICKED_FROM_CHAT"),
 		strings.Contains(upper, "USER_KICKED"):
 		return "kicked"
+	case strings.Contains(upper, "CHAT_WRITE_FORBIDDEN"), strings.Contains(upper, "VOICE_MESSAGES_FORBIDDEN"):
+		return "permission_denied"
 	case strings.Contains(upper, "TELEGRAMSERVERERROR"),
 		strings.Contains(upper, "TELEGRAM_SERVER_ERROR"):
 		return "telegram_server_error"

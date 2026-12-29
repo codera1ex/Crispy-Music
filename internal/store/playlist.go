@@ -98,38 +98,20 @@ func (db *Database) RenamePlaylist(id string, name string, userID int64) error {
 	return err
 }
 
-func (db *Database) songExists(id string, trackID string) bool {
-	ctx, cancel := db.ctx()
-	defer cancel()
-
-	var playlist Playlist
-	err := db.playlistDB.FindOne(ctx, bson.M{"_id": id}).Decode(&playlist)
-	if err != nil {
-		return false
-	}
-
-	for _, song := range playlist.Songs {
-		if song.TrackID == trackID {
-			return true
-		}
-	}
-	return false
-}
-
 // AddSongToPlaylist adds a song to a playlist.
 func (db *Database) AddSongToPlaylist(id string, song Song, userID int64) error {
 	if userID <= 0 {
 		return fmt.Errorf("unauthorized: valid user ID required")
 	}
 
-	if db.songExists(id, song.TrackID) {
-		return nil
+	if song.TrackID == "" {
+		return fmt.Errorf("track id required")
 	}
 
 	ctx, cancel := db.ctx()
 	defer cancel()
 
-	filter := bson.M{"_id": id, "user_id": userID}
+	filter := bson.M{"_id": id, "user_id": userID, "songs.track_id": bson.M{"$ne": song.TrackID}}
 
 	res, err := db.playlistDB.UpdateOne(
 		ctx,
@@ -140,6 +122,14 @@ func (db *Database) AddSongToPlaylist(id string, song Song, userID int64) error 
 		return err
 	}
 	if res.MatchedCount == 0 {
+		// A replay is a no-op only for the same owner with the same track.
+		err := db.playlistDB.FindOne(ctx, bson.M{"_id": id, "user_id": userID, "songs.track_id": song.TrackID}).Err()
+		if err == nil {
+			return nil
+		}
+		if err != mongo.ErrNoDocuments {
+			return err
+		}
 		return fmt.Errorf("playlist not found or unauthorized")
 	}
 	return nil
@@ -151,14 +141,14 @@ func (db *Database) RemoveSongFromPlaylist(id string, trackID string, userID int
 		return fmt.Errorf("unauthorized: valid user ID required")
 	}
 
-	if !db.songExists(id, trackID) {
-		return fmt.Errorf("track with ID %s not found in playlist", trackID)
+	if trackID == "" {
+		return fmt.Errorf("track id required")
 	}
 
 	ctx, cancel := db.ctx()
 	defer cancel()
 
-	filter := bson.M{"_id": id, "user_id": userID}
+	filter := bson.M{"_id": id, "user_id": userID, "songs.track_id": trackID}
 
 	res, err := db.playlistDB.UpdateOne(
 		ctx,

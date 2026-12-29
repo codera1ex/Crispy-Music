@@ -21,13 +21,13 @@ func TestPlayNextForTrackDoesNotStopOnManualSkipWithQueuedTrack(t *testing.T) {
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
 		TrackID:  "trk-1",
 		Name:     "Current Song",
-		FilePath: "/tmp/trk1.webm",
+		FilePath: repairMediaFixture(t),
 		Duration: 180,
 	})
 	room.ChatCache.AddSong(chatID, &utils.PlayerCache{
 		TrackID:  "trk-2",
 		Name:     "Next Queued Song",
-		FilePath: "/tmp/trk2.webm",
+		FilePath: repairMediaFixture(t),
 		Duration: 200,
 	})
 

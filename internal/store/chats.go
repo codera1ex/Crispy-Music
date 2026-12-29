@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -315,7 +316,7 @@ func (db *Database) GetAllChats() ([]int64, error) {
 			WebAppChatInstance string `bson:"webapp_chat_instance,omitempty"`
 		}
 		if err := cursor.Decode(&raw); err != nil {
-			continue
+			return nil, fmt.Errorf("invalid chat directory record: %w", err)
 		}
 		chatID := extractEntityID(raw.RawID, raw.LegacyChatID)
 		if chatID >= 0 {

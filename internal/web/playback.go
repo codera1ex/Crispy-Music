@@ -19,6 +19,8 @@ import (
 	"html"
 	"log/slog"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +131,18 @@ func playNextForOwnedTrack(bot *td.Client, chatID int64, fromTrackID string, own
 }
 
 func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64, timerGen *uint64) error {
+	return advancePlayback(bot, chatID, fromTrackID, owner, gen, timerGen, fromTrackID != "")
+}
+
+// AdvanceFailed skips only the failing queue head; it never repeats a broken track.
+func AdvanceFailed(bot *td.Client, chatID int64, trackID string) error {
+	if trackID == "" {
+		return nil
+	}
+	return advancePlayback(bot, chatID, trackID, nil, 0, nil, false)
+}
+
+func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *session.LeaseHandle, gen uint64, timerGen *uint64, natural bool) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
 	if timerGen != nil && activeRoom.trackTimerGen != *timerGen {
@@ -144,21 +158,28 @@ func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner
 		return nil
 	}
 
-	if activeRoom.isTransitioning {
+	if activeRoom.isTransitioning || activeRoom.Status == "stopping" {
 		activeRoom.mu.Unlock()
 		return nil
 	}
 	ownedHandle, ownedGen := activeRoom.leaseHandle, activeRoom.playbackGen
 
-	if fromTrackID != "" && activeRoom.currentTrackID != "" && activeRoom.currentTrackID != fromTrackID {
+	if !natural && fromTrackID != "" {
+		head := room.ChatCache.GetPlayingTrack(chatID)
+		if head == nil || head.TrackID != fromTrackID {
+			activeRoom.mu.Unlock()
+			return nil
+		}
+	}
+	if natural && fromTrackID != "" && activeRoom.currentTrackID != "" && activeRoom.currentTrackID != fromTrackID {
 		activeRoom.mu.Unlock()
 		return nil
 	}
-	if fromTrackID != "" && activeRoom.hasFinishedGen && activeRoom.lastFinishedGen == activeRoom.playbackGen {
+	if natural && fromTrackID != "" && activeRoom.hasFinishedGen && activeRoom.lastFinishedGen == activeRoom.playbackGen {
 		activeRoom.mu.Unlock()
 		return nil
 	}
-	if fromTrackID != "" {
+	if natural && fromTrackID != "" {
 		activeRoom.hasFinishedGen = true
 		activeRoom.lastFinishedGen = activeRoom.playbackGen
 	}
@@ -191,7 +212,10 @@ func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner
 	}
 
 	loop := room.ChatCache.GetLoopCount(chatID)
-	if loop > 0 {
+	if !natural {
+		room.ChatCache.SetLoopCount(chatID, 0)
+	}
+	if natural && loop > 0 {
 		room.ChatCache.SetLoopCount(chatID, loop-1)
 		if currentsSong := room.ChatCache.GetPlayingTrack(chatID); currentsSong != nil {
 			activeRoom.currentTrackID = currentsSong.TrackID
@@ -206,7 +230,12 @@ func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner
 
 	var finishedTrack *utils.PlayerCache
 	if current := room.ChatCache.GetPlayingTrack(chatID); current != nil && (fromTrackID == "" || current.TrackID == fromTrackID) {
-		finishedTrack = room.ChatCache.RemoveCurrentSong(chatID)
+		finishedTrack = room.ChatCache.RemoveCurrentSongIf(chatID, current.TrackID)
+		if finishedTrack == nil {
+			activeRoom.isTransitioning = false
+			activeRoom.mu.Unlock()
+			return nil
+		}
 	}
 	finishedID := fromTrackID
 	if finishedTrack != nil && finishedTrack.TrackID != "" {
@@ -219,7 +248,14 @@ func playNextForPlayback(bot *td.Client, chatID int64, fromTrackID string, owner
 
 	if nextSong := activeRoom.nextQueuedOrPrepared(chatID); nextSong != nil {
 		activeRoom.prepareNextLocked(nextSong)
+		// Failure of the initial group request has no established engine
+		// yet. Do not quietly start the next entry in an empty WebApp.
+		startGroup := !natural && fromTrackID != "" && chatID < 0 && activeRoom.leaseHandle == nil && activeRoom.activeEngine != session.EngineWebApp
 		activeRoom.mu.Unlock()
+		if startGroup {
+			_, err := StartGroupVCPlayback(bot, nil, chatID, nextSong, 0, false)
+			return err
+		}
 		return playTrack(bot, chatID, nextSong)
 	}
 
@@ -414,6 +450,31 @@ func setAutoplay(bot *td.Client, chatID int64, enabled bool) {
 	notifyAutoplayChanged(bot, chatID, enabled)
 }
 
+// Apply only a request which actually started this exact generation. A rejected
+// or merely queued group command must not replace the active listener's queue.
+func SetMoodSequenceIfPlaying(bot *td.Client, chatID int64, trackID string, gen uint64, tracks []*utils.PlayerCache) bool {
+	r := Manager.getOrCreate(bot, chatID)
+	r.mu.Lock()
+	if gen == 0 || r.playbackGen != gen || r.currentTrackID != trackID || r.Status != "playing" {
+		r.mu.Unlock()
+		return false
+	}
+	if r.autoplayCancel != nil {
+		r.autoplayCancel()
+		r.autoplayCancel = nil
+	}
+	changed := !room.ChatCache.GetAutoplay(chatID)
+	room.ChatCache.SetAutoplay(chatID, true)
+	r.nextTracks, r.autoplaySeed = tracks, nil
+	r.transitionID++
+	r.mu.Unlock()
+	if changed {
+		notifyAutoplayChanged(bot, chatID, true)
+	}
+	HubInstance.BroadcastRoomState(bot, chatID)
+	return true
+}
+
 func SetPlaybackSequence(bot *td.Client, chatID int64, tracks []*utils.PlayerCache, collection bool) {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
@@ -599,6 +660,54 @@ func handleNoSong(bot *td.Client, chatID int64) error {
 	return nil
 }
 
+// Validate the same file boundary served by /stream. Read one byte as a
+// readiness check; neither this nor a successful bridge RPC proves audibility.
+func localAudioReady(filePath string, web bool) error {
+	if strings.HasPrefix(filePath, "https://") || strings.HasPrefix(filePath, "http://") {
+		return nil
+	}
+	resolved, err := filepath.Abs(filePath)
+	if err != nil {
+		return err
+	}
+	var file *os.File
+	if web {
+		base, err := filepath.Abs(config.DownloadsDir)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(base, resolved)
+		if err != nil || !filepath.IsLocal(rel) || rel == "." {
+			return fmt.Errorf("audio outside configured media directory")
+		}
+		root, err := os.OpenRoot(base)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		file, err = root.Open(rel)
+		if err != nil {
+			return err
+		}
+	} else {
+		file, err = os.Open(resolved)
+		if err != nil {
+			return err
+		}
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("empty or non-regular audio file")
+	}
+	var one [1]byte
+	_, err = file.Read(one[:])
+	return err
+}
+
 func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 	if song == nil {
 		return nil
@@ -616,7 +725,7 @@ func playTrack(bot *td.Client, chatID int64, song *utils.PlayerCache) error {
 	return PlayTrackWithMessage(bot, reply, chatID, song)
 }
 
-func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache) error {
+func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song *utils.PlayerCache, onStarted ...func(uint64)) error {
 	if song == nil {
 		return nil
 	}
@@ -624,6 +733,10 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	song = &value
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if activeRoom.Status == "stopping" {
+		activeRoom.mu.Unlock()
+		return fmt.Errorf("previous voice chat stop not confirmed")
+	}
 	current := room.ChatCache.GetPlayingTrack(chatID)
 	if current == nil || current.TrackID != song.TrackID {
 		activeRoom.mu.Unlock()
@@ -724,11 +837,27 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			} else if bot != nil {
 				_, _ = bot.SendMessage(chatID, "⚠ <b>Stream Unavailable</b> · Skipping to next track…", &td.SendMessageOpts{ParseMode: "HTML"})
 			}
-			return playNextForOwnedTrack(bot, chatID, song.TrackID, currentLease, gen)
+			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
 		}
 	}
 	release := disk.Hold(song.FilePath)
 	defer release()
+	if err := localAudioReady(song.FilePath, currentEngine != session.EngineVCAssistant); err != nil {
+		if webNeedCommit && webHandle != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			relErr := session.Default().Release(ctx, webHandle)
+			cancel()
+			if relErr != nil {
+				return relErr
+			}
+			webNeedCommit = false
+		}
+		nextErr := advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
+		if nextErr != nil {
+			return nextErr
+		}
+		return fmt.Errorf("cached audio unavailable: %w", err)
+	}
 
 	if song.Duration == 0 {
 		song.Duration = utils.GetMediaDuration(song.FilePath)
@@ -789,7 +918,7 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 			}
 			activeRoom.isTransitioning = false
 			activeRoom.mu.Unlock()
-			return playNextForOwnedTrack(bot, chatID, song.TrackID, currentLease, gen)
+			return advancePlayback(bot, chatID, song.TrackID, currentLease, gen, nil, false)
 		}
 		log.Info("[PlaybackTiming]", "chat_id", chatID, "track_id", song.TrackID, "download_ms", downloadMs, "vc_join_ms", vcJoinMs, "queue_transition_ms", time.Since(tStart).Milliseconds())
 		if currentLease != nil {
@@ -875,6 +1004,11 @@ func PlayTrackWithMessage(bot *td.Client, reply *td.Message, chatID int64, song 
 	)
 
 	Manager.playTrack(bot, chatID, song, gen)
+	for _, notify := range onStarted {
+		if notify != nil {
+			notify(gen)
+		}
+	}
 	Manager.CheckListenersCount(bot, chatID)
 	prewarmUpcomingOrAutoplay(bot, chatID, song)
 

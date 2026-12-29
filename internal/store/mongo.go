@@ -127,6 +127,11 @@ func (db *Database) EnsureIndexes(ctx context.Context) error {
 		defer cancel()
 	}
 
+	if db.playlistDB != nil {
+		if _, err := db.playlistDB.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}}}); err != nil {
+			return fmt.Errorf("playlist owner index: %w", err)
+		}
+	}
 	if db.userDB != nil {
 		if _, err := db.userDB.Indexes().CreateOne(ctx, mongo.IndexModel{
 			Keys:    bson.D{{Key: "user_id", Value: 1}},

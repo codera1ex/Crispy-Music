@@ -81,6 +81,8 @@ type RoomState struct {
 	Position            float64 // position at ServerTime
 	ServerTime          int64   // epoch ms
 	BotClient           *td.Client
+	stopInFlight        bool
+	stopRetryCount      int
 	controlMu           sync.Mutex
 	graceTimer          *time.Timer
 	graceGen            uint64
@@ -404,6 +406,17 @@ func (m *RoomPlayerManager) controlPlayback(c *td.Client, chatID int64, action s
 	gen, handle, engine, aid := r.playbackGen, r.leaseHandle, r.activeEngine, r.assistantID
 	status, position, serverTime := r.Status, r.Position, r.ServerTime
 	track := room.ChatCache.GetPlayingTrack(chatID)
+	if (action == "resume" && status == "playing") || (action == "pause" && status == "paused") {
+		pos := position
+		if status == "playing" {
+			pos += float64(time.Now().UnixMilli()-serverTime) / 1000
+		}
+		if track != nil && track.Duration > 0 && pos > float64(track.Duration) {
+			pos = float64(track.Duration)
+		}
+		r.mu.Unlock()
+		return pos, nil
+	}
 	if action == "seek" {
 		if seconds < 0 {
 			seconds = 0
@@ -520,7 +533,7 @@ func (m *RoomPlayerManager) stopOwned(c *td.Client, chatID int64, expected *sess
 func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *session.LeaseHandle, generation uint64, check func() bool) bool {
 	activeRoom := m.getOrCreate(c, chatID)
 	activeRoom.mu.Lock()
-	if expected != nil && (activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || activeRoom.playbackGen != generation) {
+	if expected != nil && (activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || (generation != 0 && activeRoom.playbackGen != generation)) {
 		activeRoom.mu.Unlock()
 		return false
 	}
@@ -532,9 +545,45 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.cancelLingerTimerLocked()
-	activeRoom.stopLeaseHeartbeatLocked()
-	prevEngine := activeRoom.activeEngine
 	prevAssistant := activeRoom.assistantID
+	if activeRoom.stopInFlight {
+		activeRoom.mu.Unlock()
+		return false
+	}
+	if (activeRoom.activeEngine == session.EngineVCAssistant || prevAssistant != "") && handle != nil {
+		activeRoom.Status = "stopping"
+		activeRoom.stopInFlight = true
+		activeRoom.mu.Unlock()
+		var stopErr error
+		if drv := assistant.DefaultPool().Driver(); drv != nil && prevAssistant != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			stopErr = drv.Stop(fencePlayback(ctx, handle, gen), prevAssistant, chatID)
+			cancel()
+		} else {
+			stopErr = fmt.Errorf("voice chat stop transport unavailable")
+		}
+		activeRoom.mu.Lock()
+		activeRoom.stopInFlight = false
+		if activeRoom.leaseHandle != handle || activeRoom.playbackGen != gen {
+			activeRoom.mu.Unlock()
+			return false
+		}
+		if stopErr != nil {
+			// Preserve the fence and assistant assignment. Never release a room
+			// for takeover while the previous call might still be streaming.
+			activeRoom.stopRetryCount++
+			retry := activeRoom.stopRetryCount <= 3
+			activeRoom.mu.Unlock()
+			if retry {
+				time.AfterFunc(3*time.Second, func() { m.stopOwnedIf(c, chatID, handle, gen, func() bool { return activeRoom.Status == "stopping" }) })
+			}
+			slog.Warn("[VC] stop not confirmed", "chat_id", chatID)
+			HubInstance.BroadcastRoomState(c, chatID)
+			return false
+		}
+	}
+	activeRoom.stopRetryCount = 0
+	activeRoom.stopLeaseHeartbeatLocked()
 	if activeRoom.autoplayCancel != nil {
 		activeRoom.autoplayCancel()
 		activeRoom.autoplayCancel = nil
@@ -567,19 +616,8 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 
 	clearWebAppActiveNoticeCooldown(chatID)
 
-	pool := assistant.DefaultPool()
-	if prevEngine == session.EngineVCAssistant || prevAssistant != "" {
-		if drv := pool.Driver(); drv != nil && prevAssistant != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			ctx = fencePlayback(ctx, handle, gen)
-			if err := drv.Stop(ctx, prevAssistant, chatID); err != nil {
-				slog.Warn("[VC] drv.Stop failed", "chat_id", chatID, "assistant_id", prevAssistant, "error", err)
-			}
-			cancel()
-		}
-		if prevAssistant != "" {
-			pool.MarkInactive(prevAssistant, chatID)
-		}
+	if prevAssistant != "" {
+		assistant.DefaultPool().MarkInactive(prevAssistant, chatID)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

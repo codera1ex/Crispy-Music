@@ -336,9 +336,8 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	stopProg1()
 	if err != nil {
 		c.Logger.Errorf("play: Telegram media download failed chat_id=%d file_id=%s: %v", chatId, fileId, err)
-		room.ChatCache.RemoveCurrentSong(chatId)
-		if room.ChatCache.IsActive(chatId) {
-			go func() { _ = web.PlayNext(c, chatId) }()
+		if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
+			slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
 		}
 		_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
 		return err
@@ -386,12 +385,9 @@ func handleTextSearch(c *td.Client, m *td.Message, updater *td.Message, wrapper 
 					URL: tr.Url, Channel: tr.Channel, Views: tr.Views,
 				})
 			}
-			err := handleSingleTrack(c, m, updater, moodTracks[0], "", chatId, force)
-			if err == nil {
-				web.SetAutoplay(c, chatId, true)
-				web.SetPlaybackSequence(c, chatId, nextPrepared, false)
-			}
-			return err
+			return handleSingleTrack(c, m, updater, moodTracks[0], "", chatId, force, func(gen uint64) {
+				web.SetMoodSequenceIfPlaying(c, chatId, moodTracks[0].Id, gen, nextPrepared)
+			})
 		}
 	}
 
@@ -459,7 +455,7 @@ func handleUrl(c *td.Client, m *td.Message, updater *td.Message, trackInfo *util
 	return handleMultipleTracks(c, m, updater, trackInfo.Results, chatId, force)
 }
 
-func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song utils.GetUrlTrack, filePath string, chatId int64, force bool) error {
+func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song utils.GetUrlTrack, filePath string, chatId int64, force bool, onStarted ...func(uint64)) error {
 	if song.Duration > config.SongDurationLimit {
 		_, err := replyOrEditHTML(c, m, updater, fmt.Sprintf("⚠ <b>Duration Limit</b> · Tracks must be under <code>%d min</code>.", config.SongDurationLimit/60), nil)
 		return err
@@ -497,9 +493,8 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		stopProg2()
 		if err != nil {
 			c.Logger.Errorf("play: track download failed chat_id=%d platform=%s track_id=%s: %v", chatId, song.Platform, song.Id, err)
-			room.ChatCache.RemoveCurrentSong(chatId)
-			if room.ChatCache.IsActive(chatId) {
-				go func() { _ = web.PlayNext(c, chatId) }()
+			if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
+				slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
 			}
 			_, err = replyOrEditHTML(c, m, updater, "⚠ <b>Download Failed</b> · Please try again later.", nil)
 			return err
@@ -508,23 +503,22 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 		saveCache.FilePath = dlResult
 	}
 
-	return startResolvedPlayback(c, m, updater, chatId, &saveCache, force)
+	return startResolvedPlayback(c, m, updater, chatId, &saveCache, force, onStarted...)
 }
 
-func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool) error {
+func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, chatId int64, saveCache *utils.PlayerCache, force bool, onStarted ...func(uint64)) error {
 	if chatId >= 0 {
-		return web.PlayTrackWithMessage(c, updater, chatId, saveCache)
+		return web.PlayTrackWithMessage(c, updater, chatId, saveCache, onStarted...)
 	}
 	var senderID int64
 	if m != nil {
 		senderID = m.SenderID()
 	}
-	res, err := web.StartGroupVCPlayback(c, updater, chatId, saveCache, senderID, force)
+	res, err := web.StartGroupVCPlayback(c, updater, chatId, saveCache, senderID, force, onStarted...)
 	if err != nil {
 		c.Logger.Warnf("play: VC playback start failed chat_id=%d: %v", chatId, err)
-		room.ChatCache.RemoveCurrentSong(chatId)
-		if room.ChatCache.IsActive(chatId) {
-			go func() { _ = web.PlayNext(c, chatId) }()
+		if advErr := web.AdvanceFailed(c, chatId, saveCache.TrackID); advErr != nil {
+			slog.Warn("[Playback] Unable to advance failed track", "chat_id", chatId, "error", advErr)
 		}
 		msgText := formatVCStartError(err)
 		if updater != nil && updater.Id != 0 {

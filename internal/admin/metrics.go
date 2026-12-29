@@ -306,6 +306,7 @@ func (m *MetricsRegistry) flushToMongo(ctx context.Context, coll *mongo.Collecti
 var (
 	flusherMu     sync.Mutex
 	flusherCancel context.CancelFunc
+	flusherDone   chan struct{}
 )
 
 // StartMetricsFlusher starts a background goroutine that persists metrics rollups every 45s.
@@ -316,14 +317,17 @@ func StartMetricsFlusher(parent context.Context, db *mongo.Database) {
 	flusherMu.Lock()
 	if flusherCancel != nil {
 		flusherCancel()
+		<-flusherDone
 	}
 	ctx, cancel := context.WithCancel(parent)
-	flusherCancel = cancel
+	done := make(chan struct{})
+	flusherCancel, flusherDone = cancel, done
 	flusherMu.Unlock()
 
 	coll := db.Collection(metricsCollection)
 
 	go func() {
+		defer close(done)
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("[AdminMetrics] Recovered panic in metrics flusher", "panic", r)
@@ -340,7 +344,9 @@ func StartMetricsFlusher(parent context.Context, db *mongo.Database) {
 			select {
 			case <-ctx.Done():
 				flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-				_ = DefaultMetrics.flushToMongo(flushCtx, coll)
+				if err := DefaultMetrics.flushToMongo(flushCtx, coll); err != nil {
+					slog.Warn("[AdminMetrics] final flush failed", "error", err)
+				}
 				flushCancel()
 				return
 			case <-ticker.C:
@@ -357,10 +363,10 @@ func StartMetricsFlusher(parent context.Context, db *mongo.Database) {
 // StopMetricsFlusher stops the background metrics flusher.
 func StopMetricsFlusher() {
 	flusherMu.Lock()
-	cancel := flusherCancel
-	flusherCancel = nil
-	flusherMu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer flusherMu.Unlock()
+	if flusherCancel != nil {
+		flusherCancel()
+		<-flusherDone // final Mongo operation has its own bounded context
+		flusherDone, flusherCancel = nil, nil
 	}
 }

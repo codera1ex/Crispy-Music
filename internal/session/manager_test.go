@@ -195,6 +195,10 @@ func TestCrashRestartStaleLockRecovery(t *testing.T) {
 		Clock:       func() time.Time { return now },
 	})
 
+	if n, err := restartedMgr.RecoverStaleBootLocks(ctx); err != nil || n != 0 {
+		t.Fatalf("fresh lease stolen during overlap: %d %v", n, err)
+	}
+	now = now.Add(91 * time.Second)
 	recovered, err := restartedMgr.RecoverStaleBootLocks(ctx)
 	if err != nil || recovered != 1 {
 		t.Fatalf("expected 1 recovered stale boot lock, got %d (err=%v)", recovered, err)
