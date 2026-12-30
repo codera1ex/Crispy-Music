@@ -152,17 +152,18 @@ func actionFeedbackKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
 	}
 }
 
-func sendActionFeedback(c *td.Client, chatID, userID int64, userName, actionText string) {
+func sendActionFeedback(c *td.Client, chatID, userID int64, userName, actionText string) error {
 	if c == nil || chatID == 0 {
-		return
+		return fmt.Errorf("feedback destination unavailable")
 	}
 	_, botUsername := botIdentity(c)
 	text := fmt.Sprintf("%s ʙʏ %s", actionText, formatUserMention(userID, userName))
-	_, _ = SendHTML(c, chatID, text, &td.SendMessageOpts{
+	_, err := SendHTML(c, chatID, text, &td.SendMessageOpts{
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 		ReplyMarkup:           actionFeedbackKeyboard(botUsername),
 	})
+	return err
 }
 
 func playbackControlsRow(paused bool) []td.InlineKeyboardButton {
@@ -1076,7 +1077,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 	chatID := m.ChatId
 
 	if !room.ChatCache.IsActive(chatID) {
-		_, err := SendHTML(c, 
+		_, err := SendHTML(c,
 			chatID,
 			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
 			&td.SendMessageOpts{
@@ -1090,7 +1091,7 @@ func playingHandler(c *td.Client, m *td.Message) error {
 
 	song := room.ChatCache.GetPlayingTrack(chatID)
 	if song == nil {
-		_, err := SendHTML(c, 
+		_, err := SendHTML(c,
 			chatID,
 			"▸ <b>ɴᴏ ᴀᴄᴛɪᴠᴇ sᴛʀᴇᴀᴍ</b>\nNothing is currently playing in this room.",
 			&td.SendMessageOpts{

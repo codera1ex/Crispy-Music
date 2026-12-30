@@ -127,6 +127,13 @@ func NotifyNewTrackRequested(chatID int64) {
 	EmptyVCGrace.OnNewTrackRequested(chatID)
 }
 
+// Reject additions when a durable unresolved voice transport cannot consume
+// a queue safely. Never change ownership, drain existing entries or start audio here.
+func blockedVCQueue(doc *session.SessionDoc, bootID string, now time.Time) bool {
+	return doc != nil && doc.HasUnresolvedVC() && (doc.VCTransportState == session.VCStopping ||
+		doc.IsExpired(now) || doc.OwnerBootID != bootID || !doc.HasExactVC())
+}
+
 // PrepareGroupCommandPlay checks whether a group `/play` command should proceed with VC Assistant
 // or defer to an active Mini App session with live listeners. If WebApp is active with zero listeners,
 // it cleanly stops the idle Mini App session so VC Assistant can take over.
@@ -136,7 +143,16 @@ func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, 
 	}
 	EmptyVCGrace.OnNewTrackRequested(chatID)
 
-	eff, _ := activeEngineForChat(chatID)
+	mgr := session.Default()
+	ctxRead, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+	doc, eff, err := mgr.Current(ctxRead, chatID)
+	cancelRead()
+	if err != nil {
+		return false, fmt.Errorf("playback state unavailable: %w", err)
+	}
+	if blockedVCQueue(doc, mgr.BootID(), time.Now()) {
+		return false, session.ErrVCCleanupPending
+	}
 	if eff != session.EngineWebApp {
 		return true, nil
 	}

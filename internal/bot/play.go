@@ -13,6 +13,7 @@ import (
 	"github.com/codera1ex/crispy-music/internal/assistant"
 	"github.com/codera1ex/crispy-music/internal/config"
 	"github.com/codera1ex/crispy-music/internal/room"
+	"github.com/codera1ex/crispy-music/internal/session"
 	"github.com/codera1ex/crispy-music/internal/store"
 	"github.com/codera1ex/crispy-music/internal/stream"
 	"github.com/codera1ex/crispy-music/internal/utils"
@@ -139,15 +140,15 @@ func playHandler(c *td.Client, m *td.Message) error {
 		return td.EndGroups
 	}
 
-	return handlePlay(c, m, false)
+	return finishCommand(func() error { return handlePlay(c, m, false) }, func() { deleteCmd(c, m) })
 }
 
 func fPlayHandler(c *td.Client, m *td.Message) error {
-	if !adminMode(c, m) {
+	if !adminModeWithDelete(c, m, false) {
 		return td.EndGroups
 	}
 
-	return handlePlay(c, m, true)
+	return finishCommand(func() error { return handlePlay(c, m, true) }, func() { deleteCmd(c, m) })
 }
 
 func handlePlay(c *td.Client, m *td.Message, force bool) error {
@@ -323,7 +324,11 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
 	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, saveCache.Name); !proceed || prepErr != nil {
-		return prepErr
+		if prepErr != nil {
+			_, replyErr := replyOrEditHTML(c, m, updater, formatPlayPreparationError(prepErr), nil)
+			return replyErr
+		}
+		return nil
 	}
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
@@ -469,7 +474,11 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	recordTrackRequester(chatId, saveCache.TrackID, m.SenderID())
 
 	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, saveCache.Name); !proceed || prepErr != nil {
-		return prepErr
+		if prepErr != nil {
+			_, replyErr := replyOrEditHTML(c, m, updater, formatPlayPreparationError(prepErr), nil)
+			return replyErr
+		}
+		return nil
 	}
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
@@ -534,6 +543,13 @@ func startResolvedPlayback(c *td.Client, m *td.Message, updater *td.Message, cha
 	return nil
 }
 
+func formatPlayPreparationError(err error) string {
+	if errors.Is(err, session.ErrVCCleanupPending) {
+		return "⚠ <b>Voice chat cleanup pending</b>\nPrevious voice transport has not been confirmed stopped. This request was not added to the queue. Admin recovery is required."
+	}
+	return "⚠ <b>Playback state unavailable</b>\nThis request was not added to the queue. Please wait for recovery."
+}
+
 func formatVCStartError(err error) string {
 	switch {
 	case errors.Is(err, assistant.ErrAllAssistantsRestricted):
@@ -587,7 +603,11 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 	}
 
 	if proceed, prepErr := web.PrepareGroupCommandPlay(c, updater, chatId, tracksToAdd[0].Name); !proceed || prepErr != nil {
-		return prepErr
+		if prepErr != nil {
+			_, replyErr := replyOrEditHTML(c, m, updater, formatPlayPreparationError(prepErr), nil)
+			return replyErr
+		}
+		return nil
 	}
 
 	var startLen int

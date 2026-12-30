@@ -65,6 +65,14 @@ func TestSOLStopIntentFailureAndRestartReconciliation(t *testing.T) {
 	if _, _, err := mgr.TryAcquireStarting(context.Background(), session.AcquireRequest{ChatID: id, Engine: session.EngineWebApp}); err == nil {
 		t.Fatal("admitted alternate engine")
 	}
+	// An unresolved persisted attempt must not accept a new group request.
+	before := room.ChatCache.GetQueueLength(id)
+	if proceed, err := PrepareGroupCommandPlay(nil, nil, id, "fixture-next"); proceed || !errors.Is(err, session.ErrVCCleanupPending) {
+		t.Fatalf("stale queue admitted: %v %v", proceed, err)
+	}
+	if room.ChatCache.GetQueueLength(id) != before {
+		t.Fatal("guard modified existing queue")
+	}
 	// Fresh local manager/operator stop uses persisted fenced identity, not new generation.
 	restarted := &RoomPlayerManager{rooms: make(map[int64]*RoomState)}
 	b.fail.Store(false)

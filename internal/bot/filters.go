@@ -53,7 +53,7 @@ func checkBotAdmin(c *td.Client, chatID int64, replyErr func(htmlMsg, plainMsg s
 }
 
 func deleteCmd(c *td.Client, m *td.Message) {
-	if m == nil || m.IsPrivate() {
+	if c == nil || m == nil || m.IsPrivate() || store.Instance == nil {
 		return
 	}
 	if store.Instance.GetCmdDelete(m.ChatId) {
@@ -61,7 +61,9 @@ func deleteCmd(c *td.Client, m *td.Message) {
 	}
 }
 
-func adminMode(c *td.Client, m *td.Message) bool {
+func adminMode(c *td.Client, m *td.Message) bool { return adminModeWithDelete(c, m, true) }
+
+func adminModeWithDelete(c *td.Client, m *td.Message, deleteBefore bool) bool {
 	if !ensureForceSub(c, m) {
 		return false
 	}
@@ -72,7 +74,9 @@ func adminMode(c *td.Client, m *td.Message) bool {
 	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = ReplyHTML(m, c, h, replyOpts) }) {
 		return false
 	}
-	deleteCmd(c, m)
+	if deleteBefore {
+		deleteCmd(c, m)
+	}
 	userID := m.SenderID()
 	switch store.Instance.GetAdminMode(chatID) {
 	case utils.Everyone:
@@ -127,7 +131,6 @@ func playMode(c *td.Client, m *td.Message) bool {
 	if !checkBotAdmin(c, chatID, func(h, _ string) { _, _ = ReplyHTML(m, c, h, replyOpts) }) {
 		return false
 	}
-	deleteCmd(c, m)
 	if store.Instance.GetPlayMode(chatID) {
 		admins, err := room.GetAdmins(c, chatID, false)
 		if err != nil {

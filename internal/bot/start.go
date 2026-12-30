@@ -406,7 +406,10 @@ func groupStartKeyboard(botUsername string) *td.ReplyMarkupInlineKeyboard {
 
 // pingHandler handles the /ping command.
 func pingHandler(c *td.Client, m *td.Message) error {
-	deleteCmd(c, m)
+	return finishCommand(func() error { return pingResponse(c, m) }, func() { deleteCmd(c, m) })
+}
+
+func pingResponse(c *td.Client, m *td.Message) error {
 
 	start := time.Now()
 
@@ -705,15 +708,9 @@ func startHandler(c *td.Client, m *td.Message) error {
 		)
 	}
 
-	deleteCmd(c, m)
-
 	uptime := getFormattedDuration(time.Since(startTime))
-	return sendStartBannerMessage(
-		c,
-		chatID,
-		banner,
-		buildGroupStartCaption(botName, uptime),
-		buildGroupStartRichHTML(banner, botName, uptime),
-		groupStartKeyboard(botUsername),
-	)
+	return finishCommand(func() error {
+		return sendStartBannerMessage(c, chatID, banner, buildGroupStartCaption(botName, uptime),
+			buildGroupStartRichHTML(banner, botName, uptime), groupStartKeyboard(botUsername))
+	}, func() { deleteCmd(c, m) })
 }

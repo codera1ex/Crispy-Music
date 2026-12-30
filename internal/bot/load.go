@@ -28,7 +28,7 @@ func LoadModules(c *gotdbot.Client, cancelCleanup func(int64)) {
 		}
 	}
 	register := func(name string, handler func(*gotdbot.Client, *gotdbot.Message) error) {
-		c.OnCommand(name, handler)
+		c.OnCommand(name, observeSelectedCommand(name, handler))
 	}
 
 	register("reload", reloadAdminCacheHandler)

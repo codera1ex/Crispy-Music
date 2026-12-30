@@ -58,12 +58,14 @@ func playCallbackHandler(c *td.Client, cb *td.UpdateNewCallbackQuery) error {
 	}
 
 	if strings.Contains(data, "play_stop") {
-		clearNowPlayingMessageID(chatID, cb.MessageId)
-		web.StopPlayback(c, chatID)
-		_ = cb.Answer(c, "Stream stopped.", nil)
-		_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
-		sendActionFeedback(c, chatID, cb.SenderUserId, userName, "⏹ <b>sᴛʀᴇᴀᴍ sᴛᴏᴘᴘᴇᴅ</b>")
-		return nil
+		return finishStopCallback(web.StopPlayback(c, chatID), func() error {
+			clearNowPlayingMessageID(chatID, cb.MessageId)
+			_ = cb.Answer(c, "Stream stopped.", nil)
+			_ = c.DeleteMessages(chatID, []int64{cb.MessageId}, &td.DeleteMessagesOpts{Revoke: true})
+			return sendActionFeedback(c, chatID, cb.SenderUserId, userName, "⏹ <b>sᴛʀᴇᴀᴍ sᴛᴏᴘᴘᴇᴅ</b>")
+		}, func() error {
+			return cb.Answer(c, "Stop not confirmed. Playback cleanup pending.", &td.CallbackAnswerOpts{ShowAlert: true})
+		})
 	}
 
 	if !room.ChatCache.IsActive(chatID) && !web.IsRoomPlaybackActiveOrTransitioning(chatID) {
