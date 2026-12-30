@@ -190,3 +190,32 @@ func TestSOLQueueOccurrence(t *testing.T) {
 		t.Fatal("explicit next did not advance")
 	}
 }
+
+// Exercise the mutation boundary directly. A stale pre-start callback may
+// already have passed its caller-side observation while this occurrence started.
+func TestAtomicLateStartFailureCannotRemovePlayingOccurrence(t *testing.T) {
+	for i, status := range []string{"playing", "paused"} {
+		t.Run(status, func(t *testing.T) {
+			id := int64(-910020 - i)
+			auditScope(t, &mockVCDriver{}, id, false)
+			p := repairMediaFixture(t)
+			first := &utils.PlayerCache{TrackID: "fixture-A", Name: "first", FilePath: p, Duration: 90}
+			next := &utils.PlayerCache{TrackID: "fixture-B", Name: "next", FilePath: p, Duration: 90}
+			room.ChatCache.AddSong(id, first)
+			room.ChatCache.AddSong(id, next)
+			h := room.ChatCache.GetPlayingTrack(id)
+			if h == nil || h.QueueEntryID == "" { t.Fatal("missing fixture head identity") }
+			r := Manager.getOrCreate(nil, id)
+			r.mu.Lock()
+			r.Status, r.currentTrackID, r.currentEntryID = status, h.TrackID, h.QueueEntryID
+			r.mu.Unlock()
+			if err := advancePlayback(nil, id, h.TrackID, nil, 0, nil, false, h.QueueEntryID); err != nil { t.Fatal(err) }
+			got := room.ChatCache.GetPlayingTrack(id)
+			if got == nil || got.QueueEntryID != h.QueueEntryID { t.Fatal("late failure removed acknowledged playback") }
+			r.mu.Lock()
+			gotStatus, gotEntry := r.Status, r.currentEntryID
+			r.mu.Unlock()
+			if gotStatus != status || gotEntry != h.QueueEntryID { t.Fatal("late failure mutated acknowledged room state") }
+		})
+	}
+}

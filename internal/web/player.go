@@ -75,52 +75,54 @@ type EventMessage struct {
 }
 
 type RoomState struct {
-	mu                  sync.Mutex
-	lastAccessUnixNano  atomic.Int64
-	RoomID              int64
-	Status              string  // "playing", "paused", "stopped"
-	Position            float64 // position at ServerTime
-	ServerTime          int64   // epoch ms
-	BotClient           *td.Client
-	stopInFlight        bool
-	stopRetryCount      int
-	controlMu           sync.Mutex
-	graceTimer          *time.Timer
-	graceGen            uint64
-	vcGracePlaybackGen  uint64
-	vcGraceLease        string
-	trackEndTimer       *time.Timer
-	trackTimerGen       uint64
-	lingerTimer         *time.Timer
-	lingerGen           uint64
-	currentTrackID      string
-	lastFinishedTrackID string
-	lastFinishedAt      time.Time
-	lastFinishedGen     uint64
-	hasFinishedGen      bool
-	isTransitioning     bool
-	transitionID        uint64
-	playbackGen         uint64
-	nextTracks          []*utils.PlayerCache
-	autoplaySeed        *utils.PlayerCache
-	autoplayCancel      context.CancelFunc
-	recentManualSeeds   []sessionSeed
-	recentPlayedIDs     []string
-	recentPlayedTitles  []string
-	leaseHandle         *session.LeaseHandle
-	startInFlight       bool
-	currentEntryID      string
-	activeEngine        session.EngineType
-	assistantID         string
-	vcMuted             bool
-	mutedTracksEnded    int
-	vcBanned            bool
-	vcStreamActive      bool
-	handoverPending     bool
-	hadMiniAppListeners bool
-	vcBanCooldownUntil  time.Time
-	vcBanRetryCount     int
-	heartbeatCancel     context.CancelFunc
+	mu                           sync.Mutex
+	lastAccessUnixNano           atomic.Int64
+	RoomID                       int64
+	Status                       string  // "playing", "paused", "stopped"
+	Position                     float64 // position at ServerTime
+	ServerTime                   int64   // epoch ms
+	BotClient                    *td.Client
+	stopInFlight                 bool
+	stopRetryCount               int
+	emptyDrainToken              uint64
+	emptyDrainTransportConfirmed bool
+	controlMu                    sync.Mutex
+	graceTimer                   *time.Timer
+	graceGen                     uint64
+	vcGracePlaybackGen           uint64
+	vcGraceLease                 string
+	trackEndTimer                *time.Timer
+	trackTimerGen                uint64
+	lingerTimer                  *time.Timer
+	lingerGen                    uint64
+	currentTrackID               string
+	lastFinishedTrackID          string
+	lastFinishedAt               time.Time
+	lastFinishedGen              uint64
+	hasFinishedGen               bool
+	isTransitioning              bool
+	transitionID                 uint64
+	playbackGen                  uint64
+	nextTracks                   []*utils.PlayerCache
+	autoplaySeed                 *utils.PlayerCache
+	autoplayCancel               context.CancelFunc
+	recentManualSeeds            []sessionSeed
+	recentPlayedIDs              []string
+	recentPlayedTitles           []string
+	leaseHandle                  *session.LeaseHandle
+	startInFlight                bool
+	currentEntryID               string
+	activeEngine                 session.EngineType
+	assistantID                  string
+	vcMuted                      bool
+	mutedTracksEnded             int
+	vcBanned                     bool
+	vcStreamActive               bool
+	handoverPending              bool
+	hadMiniAppListeners          bool
+	vcBanCooldownUntil           time.Time
+	vcBanRetryCount              int
+	heartbeatCancel              context.CancelFunc
 }
 
 func (r *RoomState) cancelLingerTimerLocked() {
@@ -221,7 +223,7 @@ func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, pro
 		}
 		item.room.mu.Lock()
 		idle := item.room.Status != "playing" && item.room.Status != "paused" &&
-			item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil
+			item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil && item.room.emptyDrainToken == 0
 		item.room.mu.Unlock()
 		if !idle || item.room.lastAccessUnixNano.Load() != item.accessed {
 			continue
@@ -230,7 +232,7 @@ func (m *RoomPlayerManager) pruneIdleRooms(now time.Time, ttl time.Duration, pro
 		if m.rooms[item.id] == item.room && item.room.lastAccessUnixNano.Load() == item.accessed {
 			item.room.mu.Lock()
 			idle = item.room.Status != "playing" && item.room.Status != "paused" &&
-				item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil
+				item.room.activeEngine != session.EngineVCAssistant && item.room.leaseHandle == nil && item.room.emptyDrainToken == 0
 			pastTTL := item.accessed < cutoff
 			if idle && pastTTL {
 				noConnectedClients := HubInstance == nil
@@ -594,6 +596,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 		return false
 	}
 	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
+	drainToken := activeRoom.emptyDrainToken
 	activeRoom.cancelGraceTimerLocked()
 	activeRoom.cancelTrackEndTimerLocked()
 	activeRoom.cancelLingerTimerLocked()
@@ -602,7 +605,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 		activeRoom.mu.Unlock()
 		return false
 	}
-	if (activeRoom.activeEngine == session.EngineVCAssistant || prevAssistant != "") && handle != nil {
+	if (activeRoom.activeEngine == session.EngineVCAssistant || prevAssistant != "") && handle != nil && !(drainToken != 0 && activeRoom.emptyDrainTransportConfirmed) {
 		activeRoom.Status = "stopping"
 		activeRoom.stopInFlight = true
 		activeRoom.mu.Unlock()
@@ -636,7 +639,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 		cancel()
 		activeRoom.mu.Lock()
 		activeRoom.stopInFlight = false
-		if activeRoom.leaseHandle != handle || activeRoom.playbackGen != gen {
+		if activeRoom.leaseHandle != handle || activeRoom.playbackGen != gen || activeRoom.emptyDrainToken != drainToken {
 			activeRoom.mu.Unlock()
 			return false
 		}
@@ -652,6 +655,38 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 			slog.Warn("[VC] stop not confirmed", "chat_id", chatID)
 			HubInstance.BroadcastRoomState(c, chatID)
 			return false
+		}
+	}
+	// If this is automatic empty completion, do not discard the exact local
+	// ownership or reopen queue admission until the durable release is known.
+	releasedBeforeReset := false
+	if drainToken != 0 {
+		activeRoom.emptyDrainTransportConfirmed = true
+		if handle != nil {
+			activeRoom.stopInFlight = true
+			activeRoom.mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			releaseErr := session.Default().Release(ctx, handle)
+			cancel()
+			activeRoom.mu.Lock()
+			activeRoom.stopInFlight = false
+			if activeRoom.leaseHandle != handle || activeRoom.playbackGen != gen || activeRoom.emptyDrainToken != drainToken {
+				activeRoom.mu.Unlock()
+				return false
+			}
+			if releaseErr != nil && !errors.Is(releaseErr, session.ErrLeaseLost) {
+				activeRoom.stopRetryCount++
+				retry := activeRoom.stopRetryCount <= 3
+				activeRoom.mu.Unlock()
+				if retry {
+					time.AfterFunc(3*time.Second, func() {
+						m.stopOwnedIf(c, chatID, handle, gen, func() bool { return activeRoom.emptyDrainToken == drainToken && activeRoom.Status == "stopping" })
+					})
+				}
+				HubInstance.BroadcastRoomState(c, chatID)
+				return false
+			}
+			releasedBeforeReset = true
 		}
 	}
 	activeRoom.stopRetryCount = 0
@@ -684,6 +719,11 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 	activeRoom.nextTracks = nil
 	activeRoom.autoplaySeed = nil
 	room.ChatCache.ClearPlayback(chatID)
+	if drainToken != 0 {
+		room.ChatCache.EndEmptyDrain(chatID, drainToken)
+		activeRoom.emptyDrainToken = 0
+		activeRoom.emptyDrainTransportConfirmed = false
+	}
 	EmptyVCGrace.Cancel(chatID)
 	activeRoom.mu.Unlock()
 
@@ -695,7 +735,7 @@ func (m *RoomPlayerManager) stopOwnedIf(c *td.Client, chatID int64, expected *se
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	releaseOK := true
-	if handle != nil {
+	if handle != nil && !releasedBeforeReset {
 		if err := session.Default().Release(ctx, handle); err != nil && !errors.Is(err, session.ErrLeaseLost) {
 			releaseOK = false
 		}

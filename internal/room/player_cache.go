@@ -32,6 +32,7 @@ type ChatMessage struct {
 // VCData contains the state associated with a chat.
 type VCData struct {
 	Queue              []*utils.PlayerCache
+	emptyDrainToken    uint64
 	Autoplay           bool
 	RecommendationSeed string
 	Recommendations    []utils.GetUrlTrack
@@ -41,8 +42,9 @@ type VCData struct {
 }
 
 type ChatCacher struct {
-	mu        sync.RWMutex
-	chatCache map[int64]*VCData
+	mu             sync.RWMutex
+	chatCache      map[int64]*VCData
+	nextEmptyDrain uint64
 }
 
 func newChatCacher() *ChatCacher {
@@ -87,6 +89,9 @@ func (c *ChatCacher) AddSong(chatID int64, song *utils.PlayerCache) int {
 	defer c.mu.Unlock()
 
 	data := c.getOrCreate(chatID)
+	if data.emptyDrainToken != 0 {
+		return QueueAdmissionClosed
+	}
 	data.Queue = append(data.Queue, enqueueCopy(song))
 
 	return len(data.Queue)
@@ -102,6 +107,9 @@ func (c *ChatCacher) AddSongs(chatID int64, songs []*utils.PlayerCache) int {
 	defer c.mu.Unlock()
 
 	data := c.getOrCreate(chatID)
+	if data.emptyDrainToken != 0 {
+		return QueueAdmissionClosed
+	}
 	for _, song := range songs {
 		data.Queue = append(data.Queue, enqueueCopy(song))
 	}
@@ -118,6 +126,9 @@ func (c *ChatCacher) AddSongToFront(chatID int64, song *utils.PlayerCache) int {
 
 	data := c.getOrCreate(chatID)
 
+	if data.emptyDrainToken != 0 {
+		return QueueAdmissionClosed
+	}
 	if len(data.Queue) == 0 {
 		data.Queue = append(data.Queue, enqueueCopy(song))
 		return 1
@@ -317,6 +328,40 @@ func (c *ChatCacher) ClearPlayback(chatID int64) {
 		data.RecommendationSeed = ""
 		data.Recommendations = nil
 	}
+}
+
+// QueueAdmissionClosed is returned without mutating a queue while its empty
+// completion is awaiting confirmed teardown. Callers must not report queued.
+const QueueAdmissionClosed = -1
+
+// BeginEmptyDrain admits only a truly empty queue. All ordinary enqueues
+// share this lock, so either the new item wins or the drain wins, never both.
+func (c *ChatCacher) BeginEmptyDrain(chatID int64) (uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data := c.getOrCreate(chatID)
+	if len(data.Queue) != 0 || data.emptyDrainToken != 0 {
+		return 0, false
+	}
+	c.nextEmptyDrain++
+	if c.nextEmptyDrain == 0 {
+		c.nextEmptyDrain++
+	}
+	data.emptyDrainToken = c.nextEmptyDrain
+	return data.emptyDrainToken, true
+}
+
+// EndEmptyDrain reopens only the exact admitted drain; late acknowledgements
+// for an older token cannot reopen a subsequent drain.
+func (c *ChatCacher) EndEmptyDrain(chatID int64, token uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data := c.chatCache[chatID]
+	if data == nil || token == 0 || data.emptyDrainToken != token {
+		return false
+	}
+	data.emptyDrainToken = 0
+	return true
 }
 
 // GetQueueLength returns the number of queued tracks.

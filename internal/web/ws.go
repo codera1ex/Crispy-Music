@@ -1205,9 +1205,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			if msg.Type == "play_collection" {
 				nextTracks = collectionTracks(msg.Tracks[1:], getClientUserName(client))
 			}
-			SetPlaybackSequence(bot, client.RoomID, nextTracks, msg.Type == "play_collection")
-
 			qLen := room.ChatCache.AddSongToFront(client.RoomID, saveCache)
+			if qLen == room.QueueAdmissionClosed {
+				sendError(client, "Previous playback cleanup pending; track not added. Retry after cleanup.")
+				return
+			}
+			SetPlaybackSequence(bot, client.RoomID, nextTracks, msg.Type == "play_collection")
 			if qLen > 1 {
 				_ = PlayNext(bot, client.RoomID)
 			} else {
@@ -1215,6 +1218,10 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			}
 		} else {
 			qLen := room.ChatCache.AddSong(client.RoomID, saveCache)
+			if qLen == room.QueueAdmissionClosed {
+				sendError(client, "Previous playback cleanup pending; track not added. Retry after cleanup.")
+				return
+			}
 			if qLen == 1 {
 				go func() { _ = playTrack(bot, client.RoomID, saveCache) }()
 			} else {
@@ -1743,8 +1750,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			return
 		}
 		if msg.Type == "play_playlist" {
-			SetPlaybackSequence(bot, client.RoomID, selected[1:], true)
 			qLen := room.ChatCache.AddSongToFront(client.RoomID, selected[0])
+			if qLen == room.QueueAdmissionClosed {
+				sendError(client, "Previous playback cleanup pending; playlist not added. Retry after cleanup.")
+				return
+			}
+			SetPlaybackSequence(bot, client.RoomID, selected[1:], true)
 			if qLen > 1 {
 				_ = PlayNext(bot, client.RoomID)
 			} else {
@@ -1752,7 +1763,12 @@ func handleClientMessage(bot *td.Client, client *Client, msg ClientMessage) {
 			}
 		} else {
 			for _, track := range selected {
-				if room.ChatCache.AddSong(client.RoomID, track) == 1 {
+				qLen := room.ChatCache.AddSong(client.RoomID, track)
+				if qLen == room.QueueAdmissionClosed {
+					sendError(client, "Previous playback cleanup pending; remaining tracks not added. Retry after cleanup.")
+					return
+				}
+				if qLen == 1 {
 					go func() { _ = playTrack(bot, client.RoomID, track) }()
 				}
 			}

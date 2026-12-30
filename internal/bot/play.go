@@ -332,6 +332,9 @@ func handleMedia(c *td.Client, m *td.Message, updater *td.Message, dlMsg *td.Mes
 	}
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
+		if errors.Is(err, session.ErrVCCleanupPending) {
+			_, err = replyOrEditHTML(c, m, updater, formatPlayPreparationError(err), nil)
+		}
 		return err
 	}
 
@@ -482,6 +485,9 @@ func handleSingleTrack(c *td.Client, m *td.Message, updater *td.Message, song ut
 	}
 
 	if queued, err := enqueueTrack(c, updater, chatId, &saveCache, force); queued {
+		if errors.Is(err, session.ErrVCCleanupPending) {
+			_, err = replyOrEditHTML(c, m, updater, formatPlayPreparationError(err), nil)
+		}
 		return err
 	}
 
@@ -613,8 +619,12 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 	var startLen int
 
 	if force {
-		web.SetPlaybackSequence(c, chatId, tracksToAdd[1:], true)
 		qLenAfter := room.ChatCache.AddSongToFront(chatId, tracksToAdd[0])
+		if qLenAfter == room.QueueAdmissionClosed {
+			_, err := replyOrEditHTML(c, m, updater, formatPlayPreparationError(session.ErrVCCleanupPending), nil)
+			return err
+		}
+		web.SetPlaybackSequence(c, chatId, tracksToAdd[1:], true)
 		startLen = qLenAfter - 1
 		if startLen > 0 {
 			if err := web.PlayNext(c, chatId); err != nil {
@@ -628,6 +638,10 @@ func handleMultipleTracks(c *td.Client, m *td.Message, updater *td.Message, trac
 		}
 	} else {
 		qLenAfter := room.ChatCache.AddSongs(chatId, tracksToAdd)
+		if qLenAfter == room.QueueAdmissionClosed {
+			_, err := replyOrEditHTML(c, m, updater, formatPlayPreparationError(session.ErrVCCleanupPending), nil)
+			return err
+		}
 		startLen = qLenAfter - len(tracksToAdd)
 	}
 
@@ -651,10 +665,16 @@ func enqueueTrack(c *td.Client, updater *td.Message, chatId int64, saveCache *ut
 
 	var qLen int
 	if force {
-		web.SetPlaybackSequence(c, chatId, nil, false)
 		qLen = room.ChatCache.AddSongToFront(chatId, saveCache)
+		if qLen == room.QueueAdmissionClosed {
+			return true, session.ErrVCCleanupPending
+		}
+		web.SetPlaybackSequence(c, chatId, nil, false)
 	} else {
 		qLen = room.ChatCache.AddSong(chatId, saveCache)
+		if qLen == room.QueueAdmissionClosed {
+			return true, session.ErrVCCleanupPending
+		}
 		web.PrewarmQueued(c, chatId)
 	}
 

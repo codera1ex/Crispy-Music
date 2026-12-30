@@ -152,13 +152,6 @@ func AdvanceFailedEntry(bot *td.Client, chatID int64, song *utils.PlayerCache) e
 	if song == nil || song.QueueEntryID == "" {
 		return nil
 	}
-	r := Manager.getOrCreate(bot, chatID)
-	r.mu.Lock()
-	alreadyPlaying := (r.Status == "playing" || r.Status == "paused") && r.currentEntryID == song.QueueEntryID
-	r.mu.Unlock()
-	if alreadyPlaying {
-		return nil
-	}
 	return advancePlayback(bot, chatID, song.TrackID, nil, 0, nil, false, song.QueueEntryID)
 }
 
@@ -178,13 +171,22 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 		return nil
 	}
 
-	if activeRoom.isTransitioning || activeRoom.startInFlight || activeRoom.Status == "stopping" {
+	if activeRoom.isTransitioning || activeRoom.startInFlight || activeRoom.stopInFlight || activeRoom.Status == "stopping" {
 		activeRoom.mu.Unlock()
 		return nil
 	}
 	ownedHandle, ownedGen := activeRoom.leaseHandle, activeRoom.playbackGen
 
 	if !natural && fromTrackID != "" {
+		// A pre-start failure callback has no acquired lease or playback generation.
+		// Verify the occurrence and its phase while holding the mutation lock,
+		// not in a separate preliminary check that can race a successful start.
+		if owner == nil && gen == 0 && len(occurrence) > 0 &&
+			(activeRoom.Status == "playing" || activeRoom.Status == "paused") &&
+			activeRoom.currentEntryID == occurrence[0] {
+			activeRoom.mu.Unlock()
+			return nil
+		}
 		head := room.ChatCache.GetPlayingTrack(chatID)
 		if head == nil || head.TrackID != fromTrackID || (len(occurrence) > 0 && head.QueueEntryID != occurrence[0]) {
 			activeRoom.mu.Unlock()
@@ -270,11 +272,11 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 		activeRoom.lastFinishedAt = time.Now()
 	}
 
+	// Failure of the initial group request has no established engine yet.
+	// Carry that same existing choice through the no-next cleanup gap.
+	startGroup := !natural && fromTrackID != "" && chatID < 0 && activeRoom.leaseHandle == nil && activeRoom.activeEngine != session.EngineWebApp
 	if nextSong := activeRoom.nextQueuedOrPrepared(chatID); nextSong != nil {
 		activeRoom.prepareNextLocked(nextSong)
-		// Failure of the initial group request has no established engine
-		// yet. Do not quietly start the next entry in an empty WebApp.
-		startGroup := !natural && fromTrackID != "" && chatID < 0 && activeRoom.leaseHandle == nil && activeRoom.activeEngine != session.EngineWebApp
 		activeRoom.mu.Unlock()
 		if startGroup {
 			_, err := StartGroupVCPlayback(bot, nil, chatID, nextSong, 0, false)
@@ -311,7 +313,7 @@ func advancePlayback(bot *td.Client, chatID int64, fromTrackID string, owner *se
 		return prepareAutoplay(bot, chatID, seedTrack, transitionID, fetchContext)
 	}
 
-	return handleNoSong(bot, chatID)
+	return handleNoSong(bot, chatID, transitionID, startGroup)
 }
 
 func (r *RoomState) nextQueuedOrPrepared(chatID int64) *utils.PlayerCache {
@@ -330,7 +332,9 @@ func (r *RoomState) nextQueuedOrPrepared(chatID int64) *utils.PlayerCache {
 		if next == nil || (next.User == utils.AutoPlay && !room.ChatCache.GetAutoplay(chatID)) {
 			continue
 		}
-		room.ChatCache.AddSong(chatID, next)
+		if room.ChatCache.AddSong(chatID, next) == room.QueueAdmissionClosed {
+			return nil
+		}
 		return next
 	}
 	return nil
@@ -358,8 +362,7 @@ func (r *RoomState) selectUpNext(chatID int64, index int, trackID string) bool {
 	copy(r.nextTracks[index:], r.nextTracks[index+1:])
 	r.nextTracks[len(r.nextTracks)-1] = nil
 	r.nextTracks = r.nextTracks[:len(r.nextTracks)-1]
-	room.ChatCache.AddSongToFront(chatID, next)
-	return true
+	return room.ChatCache.AddSongToFront(chatID, next) != room.QueueAdmissionClosed
 }
 
 func (r *RoomState) shuffleUpNext(chatID int64) bool {
@@ -457,7 +460,7 @@ func recommendationSeed(track *utils.PlayerCache) string {
 func setAutoplay(bot *td.Client, chatID int64, enabled bool) {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
-	if room.ChatCache.GetAutoplay(chatID) == enabled {
+	if activeRoom.emptyDrainToken != 0 || room.ChatCache.GetAutoplay(chatID) == enabled {
 		activeRoom.mu.Unlock()
 		return
 	}
@@ -502,6 +505,10 @@ func SetMoodSequenceIfPlaying(bot *td.Client, chatID int64, trackID string, gen 
 func SetPlaybackSequence(bot *td.Client, chatID int64, tracks []*utils.PlayerCache, collection bool) {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if activeRoom.emptyDrainToken != 0 {
+		activeRoom.mu.Unlock()
+		return
+	}
 	if activeRoom.autoplayCancel != nil {
 		activeRoom.autoplayCancel()
 		activeRoom.autoplayCancel = nil
@@ -621,53 +628,57 @@ func prepareAutoplay(bot *td.Client, chatID int64, finished *utils.PlayerCache, 
 		return playTrack(bot, chatID, next)
 	}
 	activeRoom.mu.Unlock()
-	return handleNoSong(bot, chatID)
+	return handleNoSong(bot, chatID, transitionID, false)
 }
 
 func StopPlayback(c *td.Client, chatID int64) bool { return Manager.Stop(c, chatID) }
 
 const vcIdleLingerDuration = 90 * time.Second
 
-func handleNoSong(bot *td.Client, chatID int64) error {
+func handleNoSong(bot *td.Client, chatID int64, transitionID uint64, startGroup bool) error {
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
-	alreadyStopped := activeRoom.Status == "stopped"
-	shouldLinger := false // Leave VC immediately when queue ends
-
-	activeRoom.Status = "stopped"
-	activeRoom.Position = 0
-	activeRoom.ServerTime = time.Now().UnixMilli()
-	activeRoom.currentTrackID = ""
-	activeRoom.isTransitioning = false
-	activeRoom.vcStreamActive = false
-	disk.SetPlaying(chatID, "")
-	room.ChatCache.ClearPlayback(chatID)
-
-	if shouldLinger {
-		activeRoom.cancelLingerTimerLocked()
-		gen := activeRoom.lingerGen
-		aid := activeRoom.assistantID
-		activeRoom.lingerTimer = time.AfterFunc(vcIdleLingerDuration, func() {
-			activeRoom.mu.Lock()
-			if activeRoom.lingerGen != gen || activeRoom.Status != "stopped" || activeRoom.activeEngine != session.EngineVCAssistant {
-				activeRoom.mu.Unlock()
-				return
-			}
-			activeRoom.lingerTimer = nil
-			b := activeRoom.BotClient
+	if !activeRoom.isTransitioning || activeRoom.transitionID != transitionID || activeRoom.startInFlight || activeRoom.stopInFlight || activeRoom.emptyDrainToken != 0 {
+		activeRoom.mu.Unlock()
+		return nil
+	}
+	// A newly accepted queue occurrence wins over a stale empty decision.
+	token, admitted := room.ChatCache.BeginEmptyDrain(chatID)
+	if !admitted {
+		if room.ChatCache.GetQueueLength(chatID) == 0 {
 			activeRoom.mu.Unlock()
-			slog.Info("[VC] Idle linger expired; leaving Voice Chat", "chat_id", chatID, "assistant_id", aid, "linger_seconds", int(vcIdleLingerDuration.Seconds()))
-			Manager.Stop(b, chatID)
-		})
+			return nil
+		}
+		next := activeRoom.nextQueuedOrPrepared(chatID)
+		if next != nil {
+			activeRoom.prepareNextLocked(next)
+		}
 		activeRoom.mu.Unlock()
-		slog.Info("[VC] Queue ended; keeping assistant in VC during idle linger", "chat_id", chatID, "assistant_id", aid, "linger_seconds", int(vcIdleLingerDuration.Seconds()))
-		HubInstance.BroadcastRoomState(bot, chatID)
-	} else {
-		activeRoom.mu.Unlock()
-		StopPlayback(bot, chatID)
+		if next != nil {
+			if startGroup {
+				_, err := StartGroupVCPlayback(bot, nil, chatID, next, 0, false)
+				return err
+			}
+			return playTrack(bot, chatID, next)
+		}
+		return nil
+	}
+	activeRoom.emptyDrainToken = token
+	activeRoom.emptyDrainTransportConfirmed = false
+	activeRoom.Status = "stopping"
+	handle, gen := activeRoom.leaseHandle, activeRoom.playbackGen
+	activeRoom.mu.Unlock()
+
+	// Stop may await the bridge. The cache drain remains closed through an
+	// ambiguous response, and release/clear are tied to this exact operation.
+	stopped := Manager.stopOwnedIf(bot, chatID, handle, gen, func() bool {
+		return activeRoom.emptyDrainToken == token && activeRoom.transitionID == transitionID && activeRoom.playbackGen == gen
+	})
+	if !stopped {
+		return session.ErrVCCleanupPending
 	}
 
-	if !alreadyStopped && bot != nil {
+	if bot != nil {
 		queueCompleteNotifierMu.RLock()
 		notifier := queueCompleteNotifier
 		queueCompleteNotifierMu.RUnlock()

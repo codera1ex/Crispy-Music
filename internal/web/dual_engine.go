@@ -175,8 +175,14 @@ func PrepareGroupCommandPlay(bot *td.Client, updater *td.Message, chatID int64, 
 	defer cancel()
 	activeRoom := Manager.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
+	if activeRoom.emptyDrainToken != 0 || activeRoom.isTransitioning || activeRoom.startInFlight || activeRoom.stopInFlight {
+		activeRoom.mu.Unlock()
+		return false, session.ErrVCCleanupPending
+	}
+	activeRoom.stopInFlight = true
 	handle := activeRoom.leaseHandle
 	activeRoom.mu.Unlock()
+	defer func() { activeRoom.mu.Lock(); activeRoom.stopInFlight = false; activeRoom.mu.Unlock() }()
 	if handle == nil {
 		return false, session.ErrLeaseLost
 	}
@@ -521,7 +527,7 @@ func (r *RoomState) stopLeaseHeartbeatLocked() {
 func (m *RoomPlayerManager) StopWebAppForTakeover(bot *td.Client, chatID int64, expected *session.LeaseHandle, clearQueue bool) bool {
 	activeRoom := m.getOrCreate(bot, chatID)
 	activeRoom.mu.Lock()
-	if expected == nil || activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || activeRoom.activeEngine != session.EngineWebApp {
+	if activeRoom.emptyDrainToken != 0 || expected == nil || activeRoom.leaseHandle == nil || activeRoom.leaseHandle.LeaseToken != expected.LeaseToken || activeRoom.activeEngine != session.EngineWebApp {
 		activeRoom.mu.Unlock()
 		return false
 	}
@@ -1065,13 +1071,26 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 	r := Manager.getOrCreate(bot, chatID)
 	r.mu.Lock()
 	aid, old, gen := r.assistantID, r.leaseHandle, r.playbackGen
-	if r.Status == "stopping" || r.activeEngine != session.EngineVCAssistant || old == nil || aid == "" ||
+	if r.isTransitioning || r.startInFlight || r.stopInFlight || r.emptyDrainToken != 0 || r.Status == "stopping" || r.activeEngine != session.EngineVCAssistant || old == nil || aid == "" ||
 		(expected != nil && (old.LeaseToken != expected.LeaseToken || gen != expectedGen)) {
 		r.mu.Unlock()
 		return false
 	}
 	track := room.ChatCache.GetPlayingTrack(chatID)
+	// Reserve the same local mutation gate used by empty completion.
+	// A queue-end drain cannot begin while this transport handoff awaits.
+	r.stopInFlight = true
 	r.mu.Unlock()
+	ownsAdmission := true
+	dropAdmission := func() {
+		if ownsAdmission {
+			r.mu.Lock()
+			r.stopInFlight = false
+			r.mu.Unlock()
+			ownsAdmission = false
+		}
+	}
+	defer dropAdmission()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	drv := assistant.DefaultPool().Driver()
@@ -1100,16 +1119,18 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 	}
 	h, _, err := session.Default().TryAcquireStarting(ctx, session.AcquireRequest{ChatID: chatID, Engine: session.EngineWebApp, Track: snap})
 	if err != nil {
+		dropAdmission()
 		Manager.stopOwned(bot, chatID, old, gen)
 		return false
 	}
 	if _, err = session.Default().Commit(ctx, h, "", snap); err != nil {
 		_ = session.Default().Release(ctx, h)
+		dropAdmission()
 		Manager.stopOwned(bot, chatID, old, gen)
 		return false
 	}
 	r.mu.Lock()
-	if r.leaseHandle == nil || r.leaseHandle.LeaseToken != old.LeaseToken || r.playbackGen != gen {
+	if r.emptyDrainToken != 0 || r.leaseHandle == nil || r.leaseHandle.LeaseToken != old.LeaseToken || r.playbackGen != gen {
 		r.mu.Unlock()
 		_ = session.Default().Release(ctx, h)
 		return false
@@ -1125,6 +1146,8 @@ func handoffToMiniAppOwned(bot *td.Client, chatID int64, expected *session.Lease
 		}
 		r.scheduleTrackEndTimerLocked(track.Duration, pos)
 	}
+	r.stopInFlight = false
+	ownsAdmission = false
 	r.mu.Unlock()
 	EmptyVCGrace.Cancel(chatID)
 	HubInstance.BroadcastRoomState(bot, chatID)

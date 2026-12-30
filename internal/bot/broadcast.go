@@ -119,33 +119,37 @@ func getFloodWait(err error) int {
 	return 0
 }
 
-func isUnavailableDeliveryError(err error) bool {
+// Classify only explicit authoritative departures as such. A receipt means the
+// API accepted a message; it does not establish recipient delivery or reading.
+type broadcastAccounting struct {
+	accepted, departed, failed, unconfirmed int
+}
+
+func (a *broadcastAccounting) observe(chatID, msgID int64, err error) {
 	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	markers := []string{
-		"blocked",
-		"deactivated",
-		"kicked",
-		"chat not found",
-		"user not found",
-		"not a member",
-		"have no rights",
-		"chat_write_forbidden",
-		"need administrator rights",
-		"bot was blocked",
-		"user is deactivated",
-		"group chat was deactivated",
-		"channel_private",
-		"peer_id_invalid",
-	}
-	for _, marker := range markers {
-		if strings.Contains(msg, marker) {
-			return true
+		if msgID == 0 {
+			a.unconfirmed++
+		} else {
+			a.accepted++
 		}
+		return
 	}
-	return false
+	var departed bool
+	switch e := err.(type) {
+	case *td.Error:
+		departed = e != nil && authoritativeDeparture(chatID, e.Code, e.Message)
+	case td.Error:
+		departed = authoritativeDeparture(chatID, e.Code, e.Message)
+	}
+	if departed {
+		a.departed++
+	} else {
+		a.failed++
+	}
+}
+
+func (a broadcastAccounting) processed() int {
+	return a.accepted + a.departed + a.failed + a.unconfirmed
 }
 
 func isHTMLParseError(err error) bool {
@@ -449,9 +453,7 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 	defer broadcastInProgress.Store(false)
 
 	total := len(p.Targets)
-	delivered := 0
-	blocked := 0
-	failed := 0
+	var accounting broadcastAccounting
 	startedAt := time.Now()
 	lastEdit := startedAt
 	stopped := false
@@ -466,13 +468,13 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 			"🚀 <b>ʙʀᴏᴀᴅᴄᴀsᴛ ɪɴ ᴘʀᴏɢʀᴇss</b>\n\n"+
 				"<pre>%s %d%%\n"+
 				"✦ ᴘʀᴏᴄᴇssᴇᴅ :- %d / %d\n"+
-				"✦ ᴅᴇʟɪᴠᴇʀᴇᴅ :- %d\n"+
-				"✦ ʙʟᴏᴄᴋᴇᴅ / ꜰᴀɪʟᴇᴅ :- %d</pre>",
-			bar, pct, done, total, delivered, blocked+failed,
+				"✦ Accepted by API :- %d\n"+
+				"✦ Other outcomes :- %d</pre>",
+			bar, pct, done, total, accounting.accepted, accounting.departed+accounting.failed+accounting.unconfirmed,
 		)
 	}
 
-	for idx, targetID := range p.Targets {
+	for _, targetID := range p.Targets {
 		if broadcastCancelFlag.Load() {
 			stopped = true
 			break
@@ -480,6 +482,7 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 
 		var sentMsgID int64
 		var errSend error
+		attempted := false
 
 		for attempt := 0; attempt < 3; attempt++ {
 			if broadcastCancelFlag.Load() {
@@ -487,6 +490,7 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 				break
 			}
 
+			attempted = true
 			sentMsgID, errSend = sendBroadcastPayload(c, targetID, p)
 			if errSend == nil {
 				break
@@ -511,25 +515,24 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 			break
 		}
 
-		if stopped {
+		if !attempted {
 			break
 		}
 
+		accounting.observe(targetID, sentMsgID, errSend)
+		if stopped {
+			break
+		}
 		if errSend == nil {
-			delivered++
 			if p.PinMode && p.GroupSet[targetID] && sentMsgID != 0 {
 				_ = c.PinChatMessage(targetID, sentMsgID, &td.PinChatMessageOpts{
 					DisableNotification: true,
 				})
 			}
-		} else if isUnavailableDeliveryError(errSend) {
-			blocked++
-		} else {
-			failed++
 		}
 
 		if time.Since(lastEdit) >= 3*time.Second {
-			_, _ = c.EditMessageText(chatID, messageID, renderProgress(idx+1), &td.EditMessageTextOpts{
+			_, _ = c.EditMessageText(chatID, messageID, renderProgress(accounting.processed()), &td.EditMessageTextOpts{
 				ParseMode:             "HTML",
 				DisableWebPagePreview: true,
 				ReplyMarkup:           broadcastRunningKeyboard(),
@@ -550,16 +553,20 @@ func executeBroadcastWorker(c *td.Client, chatID, messageID int64, p *pendingBro
 		"%s\n\n"+
 			"<pre>✦ ᴀᴜᴅɪᴇɴᴄᴇ :- %s\n"+
 			"✦ ᴛᴏᴛᴀʟ :- %d\n"+
-			"✦ ᴅᴇʟɪᴠᴇʀᴇᴅ :- %d\n"+
-			"✦ ʙʟᴏᴄᴋᴇᴅ / ᴜɴᴀᴠᴀɪʟᴀʙʟᴇ :- %d\n"+
-			"✦ ꜰᴀɪʟᴇᴅ :- %d\n"+
+			"✦ Accepted by API :- %d\n"+
+			"✦ Confirmed departure :- %d\n"+
+			"✦ Other failed :- %d\n"+
+			"✦ No receipt :- %d\n"+
+			"✦ Not attempted :- %d\n"+
 			"✦ ᴅᴜʀᴀᴛɪᴏɴ :- %s</pre>",
 		statusHeading,
 		p.AudienceLabel,
 		total,
-		delivered,
-		blocked,
-		failed,
+		accounting.accepted,
+		accounting.departed,
+		accounting.failed,
+		accounting.unconfirmed,
+		total-accounting.processed(),
 		elapsed.String(),
 	)
 
